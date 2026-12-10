@@ -1,0 +1,26 @@
+{
+  "id": "msg_test_0002",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "c2lnbmF0dXI="
+    },
+    {
+      "type": "text",
+      "text": "{\"assessment_de\":\"Betrifft dich direkt: Exchange Server mit OWA, die vom Internet erreichbar sind, sind angreifbar. Die Lücke wird aktiv ausgenutzt. Spiele den Patch heute ein.\",\"glossary\":[{\"term\":\"RCE – Remote Code Execution\",\"text\":\"Ein Angreifer kann über das Netz eigenen Code auf dem Gerät ausführen.\"},{\"term\":\"OWA – Outlook Web Access\",\"text\":\"Die Weboberfläche von Exchange, oft vom Internet erreichbar.\"}],\"reading_de\":\"## Was passiert ist\\nMicrosoft meldet eine Lücke in Exchange Server, die bereits ausgenutzt wird.\\n\\n- CVE-2026-1234 (CVSS 9.8)\\n- betrifft Exchange 2019 CU14 und CU15\\n\\n> „Wir sehen gezielte Angriffe“, schreibt Microsoft.\"}"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 3100,
+    "output_tokens": 1900,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 1500
+  }
+}

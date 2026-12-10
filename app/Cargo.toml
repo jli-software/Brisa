@@ -1,0 +1,31 @@
+[package]
+name = "brisa"
+description = "A personal news reader"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "brisa"
+path = "src/main.rs"
+
+[dependencies]
+brisa-core = { path = "../core" }
+# GPUI via gpui-kit (Apache-2.0), same version as Rui.
+gpui-kit = "0.13"
+serde_json = "1"
+# Only for `--features screenshot`.
+anyhow = { version = "1", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+# Screenshots without a screen: renders the window into a texture
+# (`BRISA_SCREENSHOT=bild.png`), see `screenshot.rs`.
+screenshot = ["gpui-kit/test-support", "dep:image", "dep:anyhow"]
+
+[dev-dependencies]
+gpui-kit = { version = "0.13", features = ["test-support"] }
+semver = "1.0.28"
+tempfile = "3"

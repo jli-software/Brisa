@@ -1,0 +1,21 @@
+{
+  "id": "msg_test_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"articles\": [{\"id\": 1, \"title_de\": \"Exchange: Lücke wird aktiv ausgenutzt\", \"rating\": \"critical\", \"reason_de\": \"Betrifft dich: Exchange Server.\", \"topic\": \"vulnerability\"}, {\"id\": 99, \"title_de\": \"Erfunden\", \"rating\": \"critical\", \"reason_de\": \"Gibt es nicht.\", \"topic\": \"news\"}, {\"id\": 1, \"title_de\": \"Doppelt\", \"rating\": \"info\", \"reason_de\": \"Zweites Mal.\", \"topic\": \"news\"}, {\"id\": 2, \"title_de\": \"\", \"rating\": \"info\", \"reason_de\": \"Leerer Titel.\", \"topic\": \"ai\"}]}"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 1200,
+    "output_tokens": 300,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 900
+  }
+}

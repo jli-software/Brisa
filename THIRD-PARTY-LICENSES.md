@@ -1,0 +1,31 @@
+# Third-party licenses
+
+Brisa itself is MIT-licensed (see `LICENSE`). It ships with or is built from
+the following third-party work.
+
+## Embedded in the program
+
+| Component | License | Where |
+|---|---|---|
+| [Inter](https://github.com/rsms/inter) (Inter Variable) | SIL Open Font License 1.1 | `app/assets/fonts/InterVariable.ttf`, license text in `app/assets/fonts/Inter-LICENSE.txt` |
+| [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic) | SIL Open Font License 1.1 | `app/assets/fonts/NotoSans-Regular.ttf`, license text in `app/assets/fonts/NotoSans-LICENSE.txt` |
+| [Lucide](https://lucide.dev) icons (via gpui-kit-assets) | ISC | compiled in |
+
+## Libraries
+
+| Component | License |
+|---|---|
+| [GPUI](https://github.com/zed-industries/zed) (as `gpui-fast` / `gpui-pre`) | Apache-2.0 |
+| [gpui-kit](https://crates.io/crates/gpui-kit), gpui-component, gpui-base | Apache-2.0 |
+| [SQLite](https://sqlite.org) (bundled via rusqlite) | Public domain |
+| [minisign-verify](https://github.com/jedisct1/rust-minisign-verify) | MIT |
+| all other Rust crates in `Cargo.lock` | MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, MPL-2.0, BSL-1.0, CC0 or Unlicense (each crate's own license applies) |
+
+The full list with versions comes from `cargo metadata` or
+[`cargo about`](https://github.com/EmbarkStudios/cargo-about) on `Cargo.lock`.
+Crates under MPL-2.0 (`option-ext`, `dwrote`, build-time `cbindgen`) are
+used unmodified; their source is on crates.io.
+
+## Icon
+
+Brisa's own icon (`packaging/icons/`) is part of Brisa (MIT).

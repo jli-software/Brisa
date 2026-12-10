@@ -1,0 +1,8 @@
+{
+  "type": "error",
+  "error": {
+    "type": "invalid_request_error",
+    "message": "temperature: not supported for this model"
+  },
+  "request_id": "req_test"
+}

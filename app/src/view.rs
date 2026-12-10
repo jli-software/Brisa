@@ -1,0 +1,2809 @@
+//! The window: categories | article list | reader.
+//!
+//! All colors come from `cx.theme()` (see `theme.rs`); category colors are
+//! the theme's `chart.1`–`chart.5`. Images are only ever local files from
+//! Brisa's own image cache (`brisa_core::images`).
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use brisa_core::ai::check::Term;
+use brisa_core::ai::work::{self, Restyle, Stop};
+use brisa_core::ai::{self, AiError, JobState, Keep, Mark, Provider, Rating, Style};
+use brisa_core::db::{Article, ArticleRow, Category, Db, Filter, ImageState, LIST_LIMIT, Source};
+use brisa_core::fetch::{Fetched, Kind};
+use brisa_core::html::Block;
+use brisa_core::images::{self, Cache};
+use brisa_core::refresh::Summary;
+use brisa_core::secret::KeyStore;
+use brisa_core::settings::{AiSettings, Settings};
+use brisa_core::topic::Topic;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::{SelectableText, TextSelection};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::updates::{UpdateState, Updates};
+use crate::{
+    ClearSelection, CopyText, NextArticle, OpenInBrowser, OpenSettings, PrevArticle, Quit, Refresh,
+    ToggleOriginal, ToggleRead,
+};
+
+/// Automatic refresh.
+pub const AUTO_REFRESH: Duration = Duration::from_secs(15 * 60);
+
+/// Height of one line in the article list (thumbnail, two title lines,
+/// source).
+const ROW_HEIGHT: f32 = 88.;
+/// Side of a thumbnail in the list.
+const THUMB: f32 = 64.;
+/// Image steps after a refresh (each one looks at a few pages and loads a
+/// few images, then the list reloads).
+const IMAGE_STEPS: usize = 12;
+/// Decoded images GPUI keeps: thumbnails and large ones.
+const KEEP_THUMBS: usize = 160;
+const KEEP_LARGE: usize = 6;
+
+/// Fetches a URL; in tests a fake without network.
+pub type FetchFn = Arc<dyn Fn(&str, Kind) -> Result<Fetched, String> + Send + Sync>;
+
+/// Makes the AI provider for a key; in tests a fake.
+pub type ProviderFn = Arc<dyn Fn(&str) -> Result<Arc<dyn Provider>, String> + Send + Sync>;
+
+/// AI steps in one run at most (each one a few requests).
+const AI_STEPS: usize = 200;
+/// First pause after a transient AI error; doubles up to `AI_RETRY_MAX`.
+const AI_RETRY: Duration = Duration::from_secs(30);
+const AI_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// What `Brisa::new` needs.
+pub struct Options {
+    pub db_path: PathBuf,
+    /// The image cache (`<data folder>/bilder/`).
+    pub images: Cache,
+    pub fetch: FetchFn,
+    /// Refresh right after the start and then every 15 minutes.
+    pub auto_refresh: bool,
+    /// Draw Brisa's own title bar (Windows).
+    pub title_bar: bool,
+    /// `settings.toml`.
+    pub settings_path: PathBuf,
+    /// Where the AI key lives.
+    pub keys: Arc<dyn KeyStore>,
+    pub provider: ProviderFn,
+    /// Whether and how Brisa updates itself.
+    pub updates: Updates,
+}
+
+/// What the AI is doing, for the status line and the reader.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AiState {
+    pub has_key: bool,
+    /// No keyring on this system (Linux without Secret Service): the
+    /// explanation for the settings.
+    pub no_keyring: Option<String>,
+    pub running: bool,
+    /// Overviews and automatic summaries still to do.
+    pub open: usize,
+    pub month_cost: f64,
+    /// Why it stopped (no key, invalid key, budget, …); `None`: fine.
+    pub problem: Option<Stop>,
+}
+
+/// Everything the left column and the list show, read in one go.
+struct Snapshot {
+    categories: Vec<Category>,
+    sources: Vec<Source>,
+    unread_total: i64,
+    counts: ai::Counts,
+    restyles: Vec<Restyle>,
+    articles: Vec<ArticleRow>,
+}
+
+fn load(db: &Db, filter: Filter, ai: &AiSettings) -> Result<Snapshot, String> {
+    let fail = |e: brisa_core::db::DbError| format!("Datenbank: {e}");
+    let now = brisa_core::now();
+    let mut articles = db.articles(filter, LIST_LIMIT).map_err(fail)?;
+    let keep = match filter {
+        Filter::Mine => Keep::Mine,
+        Filter::Important => Keep::Important,
+        Filter::Mark(mark) => Keep::Mark(mark),
+        Filter::All | Filter::Category(_) | Filter::Source(_) => Keep::All,
+    };
+    ai::arrange(&mut articles, keep, ai, now);
+    Ok(Snapshot {
+        categories: db.categories().map_err(fail)?,
+        sources: db.sources().map_err(fail)?,
+        unread_total: db.unread_total().map_err(fail)?,
+        counts: ai::counts(&db.unread_marks().map_err(fail)?, ai),
+        restyles: work::restyles(db, ai, now)?,
+        articles,
+    })
+}
+
+pub struct Brisa {
+    db: Option<Db>,
+    db_path: PathBuf,
+    images: Cache,
+    fetch: FetchFn,
+    title_bar: bool,
+    pub(crate) categories: Vec<Category>,
+    pub(crate) sources: Vec<Source>,
+    pub(crate) unread_total: i64,
+    /// Unread 🔴/🟡 („Betrifft mich“), ⭐ and per mark.
+    pub(crate) counts: ai::Counts,
+    /// Categories whose articles were prepared in another style: the
+    /// question above the list.
+    pub(crate) restyles: Vec<Restyle>,
+    /// „Nicht jetzt“: no question until the next start or style change.
+    pub(crate) restyle_later: bool,
+    pub(crate) filter: Filter,
+    pub(crate) articles: Vec<ArticleRow>,
+    pub(crate) selected: Option<usize>,
+    pub(crate) current: Option<Article>,
+    /// The reader shows the original instead of the German reading version
+    /// (`t`); back to German with every article opened.
+    pub(crate) show_original: bool,
+    pub(crate) refreshing: bool,
+    /// Images are being looked for and loaded in the background.
+    pub(crate) loading_images: bool,
+    pub(crate) status: SharedString,
+    thumbs: Entity<LruImages>,
+    large: Entity<LruImages>,
+    pruned: bool,
+    list_scroll: UniformListScrollHandle,
+    reader_scroll: ScrollHandle,
+    focus: FocusHandle,
+    measured: bool,
+    refresh_task: Option<Task<()>>,
+    image_task: Option<Task<()>>,
+    _auto_refresh: Option<Task<()>>,
+    settings_path: PathBuf,
+    pub(crate) settings: Settings,
+    keys: Arc<dyn KeyStore>,
+    provider: ProviderFn,
+    pub(crate) ai: AiState,
+    /// The article just opened: the AI does it first.
+    ai_priority: Option<i64>,
+    ai_task: Option<Task<()>>,
+    /// Transient errors in a row; decides the pause.
+    ai_failures: u32,
+    ai_retry_task: Option<Task<()>>,
+    pub(crate) updates: Updates,
+    pub(crate) update: UpdateState,
+    pub(crate) update_loop: Option<Task<()>>,
+    pub(crate) update_task: Option<Task<()>>,
+}
+
+impl Brisa {
+    pub fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut status = SharedString::default();
+        let db = match Db::open(&options.db_path) {
+            Ok(mut db) => {
+                if let Err(e) = db.seed(brisa_core::sources::START) {
+                    status = format!("Startquellen nicht gespeichert: {e}").into();
+                }
+                Some(db)
+            }
+            Err(e) => {
+                status = e.into();
+                None
+            }
+        };
+        let settings = match brisa_core::settings::load(&options.settings_path) {
+            Ok(s) => s,
+            Err(e) => {
+                status = format!("Einstellungen: {e}").into();
+                Settings::default()
+            }
+        };
+        let no_keyring = options.keys.available().err();
+        let has_key = match no_keyring {
+            Some(_) => false,
+            None => match options.keys.get() {
+                Ok(key) => key.is_some(),
+                Err(e) => {
+                    status = e.into();
+                    false
+                }
+            },
+        };
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let auto = options.auto_refresh.then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                        break;
+                    }
+                    cx.background_executor().timer(AUTO_REFRESH).await;
+                }
+            })
+        });
+        let mut this = Self {
+            db,
+            db_path: options.db_path,
+            images: options.images,
+            fetch: options.fetch,
+            title_bar: options.title_bar,
+            categories: Vec::new(),
+            sources: Vec::new(),
+            unread_total: 0,
+            counts: ai::Counts::default(),
+            restyles: Vec::new(),
+            restyle_later: false,
+            filter: Filter::All,
+            articles: Vec::new(),
+            selected: None,
+            show_original: false,
+            current: None,
+            refreshing: false,
+            loading_images: false,
+            status,
+            thumbs: cx.new(|cx| LruImages::new(KEEP_THUMBS, cx)),
+            large: cx.new(|cx| LruImages::new(KEEP_LARGE, cx)),
+            pruned: false,
+            list_scroll: UniformListScrollHandle::new(),
+            reader_scroll: ScrollHandle::new(),
+            focus,
+            measured: false,
+            refresh_task: None,
+            image_task: None,
+            _auto_refresh: auto,
+            settings_path: options.settings_path,
+            settings,
+            keys: options.keys,
+            provider: options.provider,
+            ai: AiState {
+                has_key,
+                no_keyring,
+                ..AiState::default()
+            },
+            ai_priority: None,
+            ai_task: None,
+            ai_failures: 0,
+            ai_retry_task: None,
+            updates: options.updates,
+            update: UpdateState::default(),
+            update_loop: None,
+            update_task: None,
+        };
+        this.reload();
+        this.update_ai_status();
+        if options.auto_refresh {
+            this.start_updates(cx);
+        } else {
+            // Without a refresh at the start: the AI goes on with what is there.
+            this.run_ai(cx);
+        }
+        this
+    }
+
+    // ---- Data ---------------------------------------------------------------
+
+    /// Reads categories, sources, counters and the list again.
+    fn reload(&mut self) {
+        let Some(db) = &self.db else {
+            return;
+        };
+        match load(db, self.filter, &self.settings.ai) {
+            Ok(s) => {
+                self.categories = s.categories;
+                self.sources = s.sources;
+                self.unread_total = s.unread_total;
+                self.counts = s.counts;
+                self.restyles = s.restyles;
+                self.articles = s.articles;
+            }
+            Err(e) => self.status = e.into(),
+        }
+        let current = self.current.as_ref().map(|a| a.id);
+        self.selected = current.and_then(|id| self.articles.iter().position(|a| a.id == id));
+    }
+
+    /// Only the counters (after reading an article).
+    fn reload_counts(&mut self) {
+        let Some(db) = &self.db else {
+            return;
+        };
+        if let (Ok(c), Ok(s), Ok(t), Ok(r)) = (
+            db.categories(),
+            db.sources(),
+            db.unread_total(),
+            db.unread_marks(),
+        ) {
+            self.categories = c;
+            self.sources = s;
+            self.unread_total = t;
+            self.counts = ai::counts(&r, &self.settings.ai);
+        }
+    }
+
+    /// Starts a refresh in the background, unless one is running.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing || self.db.is_none() {
+            return;
+        }
+        self.refreshing = true;
+        self.status = "Aktualisiere …".into();
+        cx.notify();
+        let path = self.db_path.clone();
+        let fetch = self.fetch.clone();
+        let job = cx.background_executor().spawn(async move {
+            brisa_core::refresh::refresh_file(&path, &*fetch, brisa_core::now())
+        });
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| this.refresh_done(result, cx));
+        }));
+    }
+
+    fn refresh_done(&mut self, result: Result<Summary, String>, cx: &mut Context<Self>) {
+        self.refreshing = false;
+        self.status = match result {
+            Ok(s) => {
+                let mut text = format!(
+                    "Aktualisiert {} · {} neu",
+                    brisa_core::time::clock(brisa_core::now()),
+                    s.new_articles
+                );
+                if s.failed > 0 {
+                    text.push_str(&format!(
+                        " · {} {} mit Fehler",
+                        s.failed,
+                        if s.failed == 1 { "Quelle" } else { "Quellen" }
+                    ));
+                }
+                text
+            }
+            Err(e) => format!("Aktualisieren fehlgeschlagen: {e}"),
+        }
+        .into();
+        self.reload();
+        self.load_images(cx);
+        self.run_ai(cx);
+        cx.notify();
+    }
+
+    // ---- AI -----------------------------------------------------------------
+
+    /// Counts what is open and what this month cost.
+    fn update_ai_status(&mut self) {
+        let Some(db) = &self.db else {
+            return;
+        };
+        if let Ok(s) = work::status(db, &self.settings.ai, brisa_core::now()) {
+            self.ai.open = s.open;
+            self.ai.month_cost = s.month_cost_chf;
+        }
+    }
+
+    /// Starts the AI in the background, step by step, unless it runs: the
+    /// running loop takes `ai_priority` with its next step.
+    pub(crate) fn run_ai(&mut self, cx: &mut Context<Self>) {
+        if self.db.is_none() || !self.ai.has_key || self.ai.running {
+            return;
+        }
+        self.ai.running = true;
+        self.ai_retry_task = None;
+        let path = self.db_path.clone();
+        let settings = self.settings.ai.clone();
+        let keys = self.keys.clone();
+        let make = self.provider.clone();
+        cx.notify();
+        self.ai_task = Some(cx.spawn(async move |this, cx| {
+            let mut provider: Option<Arc<dyn Provider>> = None;
+            let mut stop: Option<Stop> = None;
+            for _ in 0..AI_STEPS {
+                let Ok(priority) = this.update(cx, |this, _| this.ai_priority.take()) else {
+                    return;
+                };
+                let (path, settings, keys, make, given) = (
+                    path.clone(),
+                    settings.clone(),
+                    keys.clone(),
+                    make.clone(),
+                    provider.clone(),
+                );
+                let (made, result) = cx
+                    .background_executor()
+                    .spawn(async move { ai_step(&path, given, &*keys, &make, &settings, priority) })
+                    .await;
+                provider = made;
+                let report = match result {
+                    Ok(report) => report,
+                    Err(e) => {
+                        stop = Some(Stop::Error(AiError::BadResponse(e)));
+                        break;
+                    }
+                };
+                let worked = report.saved > 0 || report.refused > 0 || report.requests > 0;
+                let more = report.more;
+                stop = report.stop;
+                if this
+                    .update(cx, |this, cx| {
+                        if worked {
+                            this.reload();
+                            this.reload_current_ai();
+                        }
+                        this.update_ai_status();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if stop.is_some() || !more {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| this.ai_done(stop, cx));
+        }));
+    }
+
+    fn ai_done(&mut self, stop: Option<Stop>, cx: &mut Context<Self>) {
+        self.ai.running = false;
+        self.update_ai_status();
+        let transient = stop.as_ref().is_some_and(Stop::is_transient);
+        if transient {
+            self.ai_failures += 1;
+            let wait = retry_wait(stop.as_ref(), self.ai_failures);
+            self.ai_retry_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| this.run_ai(cx));
+            }));
+        } else {
+            self.ai_failures = 0;
+        }
+        if stop == Some(Stop::NoKey) {
+            self.ai.has_key = false;
+        }
+        self.ai.problem = stop;
+        // An article opened while it was stopping: start again for it.
+        if self.ai_priority.is_some() && self.ai.problem.is_none() {
+            self.run_ai(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the open article again after an AI step.
+    fn reload_current_ai(&mut self) {
+        let (Some(db), Some(current)) = (&self.db, &self.current) else {
+            return;
+        };
+        if let Ok(Some(article)) = db.article(current.id) {
+            self.current = Some(article);
+        }
+    }
+
+    /// The AI should do the open article first (summary on opening).
+    fn ask_ai_for_current(&mut self, cx: &mut Context<Self>) {
+        let Some(article) = &self.current else {
+            return;
+        };
+        let wanted = article.overview == JobState::Pending
+            || (article.overview == JobState::Done && article.summary == JobState::Pending);
+        if wanted && self.ai.has_key {
+            self.ai_priority = Some(article.id);
+            self.run_ai(cx);
+        }
+    }
+
+    /// The settings were saved: store them, then go on with the AI.
+    pub(crate) fn apply_settings(
+        &mut self,
+        ai: AiSettings,
+        update: brisa_core::settings::UpdateSettings,
+        key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if let Some(key) = &key {
+            self.keys.set(key)?;
+            self.ai.has_key = true;
+        }
+        let settings = Settings { ai, update };
+        brisa_core::settings::save(&self.settings_path, &settings)?;
+        let styles = |s: &AiSettings| -> Vec<Style> {
+            self.categories.iter().map(|c| s.style(&c.name)).collect()
+        };
+        if styles(&settings.ai) != styles(&self.settings.ai) {
+            // Another style: ask again.
+            self.restyle_later = false;
+        }
+        self.settings = settings;
+        // A new key or other settings: try again from the start.
+        self.ai.problem = None;
+        self.ai_failures = 0;
+        self.reload();
+        self.update_ai_status();
+        self.run_ai(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn remove_key(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.keys.delete()?;
+        self.ai.has_key = false;
+        self.ai.problem = None;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn ai_parts(&self) -> crate::prefs::AiParts {
+        (
+            self.keys.clone(),
+            self.provider.clone(),
+            self.db_path.clone(),
+        )
+    }
+
+    /// Articles „Neu einstufen“ would rate again.
+    pub(crate) fn rerate_count(&self) -> usize {
+        self.db
+            .as_ref()
+            .and_then(|db| db.count_since(brisa_core::now() - work::WINDOW_SECS).ok())
+            .unwrap_or(0)
+    }
+
+    /// „Neu einstufen“: the last 7 days again.
+    pub(crate) fn rerate(&mut self, cx: &mut Context<Self>) -> Result<usize, String> {
+        let Some(db) = &self.db else {
+            return Ok(0);
+        };
+        let n = db
+            .reset_ai(brisa_core::now() - work::WINDOW_SECS)
+            .map_err(|e| format!("Datenbank: {e}"))?;
+        self.ai.problem = None;
+        self.update_ai_status();
+        self.run_ai(cx);
+        cx.notify();
+        Ok(n)
+    }
+
+    /// The question above the list: what to prepare again, and what it
+    /// costs. `None` when there is nothing to ask (or „Nicht jetzt“).
+    pub(crate) fn restyle_question(&self) -> Option<(String, String)> {
+        if self.restyle_later || !self.ai.has_key || self.restyles.is_empty() {
+            return None;
+        }
+        let articles: usize = self.restyles.iter().map(|r| r.articles).sum();
+        let names = self
+            .restyles
+            .iter()
+            .map(|r| format!("„{}“ ist jetzt {}", r.category, r.style.label()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let detail = format!(
+            "{} Artikel der letzten {} Tage in der neuen Art aufbereiten? Geschätzt {}",
+            articles,
+            work::DAYS,
+            ai::francs(ai::estimate_chf(articles))
+        );
+        Some((names, detail))
+    }
+
+    /// „Neu aufbereiten“: the articles of these categories again, in the
+    /// style they have now.
+    pub(crate) fn restyle(&mut self, cx: &mut Context<Self>) -> Result<usize, String> {
+        let Some(db) = &self.db else {
+            return Ok(0);
+        };
+        let since = brisa_core::now() - work::WINDOW_SECS;
+        let mut n = 0;
+        for r in &self.restyles {
+            n += db
+                .restyle(r.category_id, r.style, since)
+                .map_err(|e| format!("Datenbank: {e}"))?;
+        }
+        self.ai.problem = None;
+        self.reload();
+        self.update_ai_status();
+        self.run_ai(cx);
+        cx.notify();
+        Ok(n)
+    }
+
+    /// „Nicht jetzt“.
+    pub(crate) fn restyle_later(&mut self, cx: &mut Context<Self>) {
+        self.restyle_later = true;
+        cx.notify();
+    }
+
+    /// Looks for and loads images in the background, a few at a time; the
+    /// list reloads after each step, so they appear bit by bit.
+    pub(crate) fn load_images(&mut self, cx: &mut Context<Self>) {
+        if self.loading_images || self.db.is_none() {
+            return;
+        }
+        self.loading_images = true;
+        let path = self.db_path.clone();
+        let cache = self.images.clone();
+        let fetch = self.fetch.clone();
+        let prune = !std::mem::replace(&mut self.pruned, true);
+        self.image_task = Some(cx.spawn(async move |this, cx| {
+            for _ in 0..IMAGE_STEPS {
+                let (path, cache, fetch) = (path.clone(), cache.clone(), fetch.clone());
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let db = Db::open(&path)?;
+                        images::step(
+                            &db,
+                            &cache,
+                            &*fetch,
+                            images::Batch::default(),
+                            brisa_core::now(),
+                        )
+                    })
+                    .await;
+                let go_on = matches!(&result, Ok(r) if r.worked() && !r.offline);
+                let worked = matches!(&result, Ok(r) if r.worked());
+                if this
+                    .update(cx, |this, cx| {
+                        if worked {
+                            this.reload();
+                            this.reload_current();
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if !go_on {
+                    break;
+                }
+            }
+            // Once per start: files no article needs any more.
+            if prune {
+                let cache = cache.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Ok(urls) = Db::open(&path)
+                            .and_then(|db| db.cached_image_urls().map_err(|e| e.to_string()))
+                        {
+                            cache.prune(&urls);
+                        }
+                    })
+                    .await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.loading_images = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Reads the open article again (its image may have arrived).
+    fn reload_current(&mut self) {
+        let (Some(db), Some(current)) = (&self.db, &self.current) else {
+            return;
+        };
+        if current.image_state == ImageState::Pending
+            && let Ok(Some(article)) = db.article(current.id)
+        {
+            self.current = Some(article);
+        }
+    }
+
+    pub(crate) fn select_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.reload();
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Opens article `ix` of the list in the reader and marks it read.
+    pub(crate) fn open_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let (Some(row), Some(db)) = (self.articles.get_mut(ix), &self.db) else {
+            return;
+        };
+        if !row.read {
+            match db.set_read(row.id, true) {
+                Ok(()) => row.read = true,
+                Err(e) => self.status = format!("Datenbank: {e}").into(),
+            }
+        }
+        match db.article(row.id) {
+            Ok(article) => self.current = article,
+            Err(e) => self.status = format!("Datenbank: {e}").into(),
+        }
+        self.selected = Some(ix);
+        self.show_original = false;
+        self.reload_counts();
+        self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        self.reader_scroll.set_offset(point(px(0.), px(0.)));
+        self.ask_ai_for_current(cx);
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.articles.is_empty() {
+            return;
+        }
+        let next = match self.selected {
+            None => 0,
+            Some(ix) => ix.saturating_add_signed(delta).min(self.articles.len() - 1),
+        };
+        if Some(next) != self.selected {
+            self.open_index(next, cx);
+        }
+    }
+
+    pub(crate) fn toggle_read(&mut self, cx: &mut Context<Self>) {
+        let (Some(article), Some(db)) = (self.current.as_mut(), &self.db) else {
+            return;
+        };
+        let read = !article.read;
+        if let Err(e) = db.set_read(article.id, read) {
+            self.status = format!("Datenbank: {e}").into();
+            return;
+        }
+        article.read = read;
+        let id = article.id;
+        if let Some(row) = self.articles.iter_mut().find(|r| r.id == id) {
+            row.read = read;
+        }
+        self.reload_counts();
+        cx.notify();
+    }
+
+    /// Original ↔ German reading version (only if there is one).
+    pub(crate) fn toggle_original(&mut self, cx: &mut Context<Self>) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|a| a.reading_de.is_some())
+        {
+            self.show_original = !self.show_original;
+            self.reader_scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        }
+    }
+
+    /// Scrolls the reader down by `y` pixels (screenshots).
+    #[cfg(feature = "screenshot")]
+    pub(crate) fn scroll_reader(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.reader_scroll.set_offset(point(px(0.), px(-y)));
+        cx.notify();
+    }
+
+    /// The article's source writes in the target language: no reading
+    /// version, the original is the text.
+    fn same_language(&self, article: &Article) -> bool {
+        ai::same_language(
+            &self.settings.ai,
+            article.language.as_deref(),
+            &article.title,
+            &article.content,
+        )
+    }
+
+    /// The AI is still writing the reading version of `article`.
+    fn reading_pending(&self, article: &Article) -> bool {
+        let blocked = self.ai.problem.as_ref().is_some_and(|p| !p.is_transient());
+        article.summary == JobState::Pending
+            && article.overview != JobState::Refused
+            && article.reading_de.is_none()
+            && !self.same_language(article)
+            && self.ai.has_key
+            && !blocked
+    }
+
+    fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+        let Some(article) = &self.current else {
+            return;
+        };
+        match article
+            .link
+            .as_deref()
+            .and_then(brisa_core::links::safe_link)
+        {
+            Some(link) => cx.open_url(&link),
+            None => {
+                self.status = "Kein gültiger Link (nur http/https)".into();
+                cx.notify();
+            }
+        }
+    }
+
+    // ---- Actions ------------------------------------------------------------
+
+    fn on_refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(cx);
+    }
+
+    // The single keys (j/k/m/o/t, arrows, Enter) rest while text is
+    // selected: the selection is kept for copying, Esc or a click ends it.
+
+    fn on_next(&mut self, _: &NextArticle, window: &mut Window, cx: &mut Context<Self>) {
+        if !TextSelection::has_selection(window, cx) {
+            self.step(1, cx);
+        }
+    }
+
+    fn on_prev(&mut self, _: &PrevArticle, window: &mut Window, cx: &mut Context<Self>) {
+        if !TextSelection::has_selection(window, cx) {
+            self.step(-1, cx);
+        }
+    }
+
+    fn on_toggle_read(&mut self, _: &ToggleRead, window: &mut Window, cx: &mut Context<Self>) {
+        if !TextSelection::has_selection(window, cx) {
+            self.toggle_read(cx);
+        }
+    }
+
+    fn on_open_in_browser(
+        &mut self,
+        _: &OpenInBrowser,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !TextSelection::has_selection(window, cx) {
+            self.open_in_browser(cx);
+        }
+    }
+
+    fn on_toggle_original(
+        &mut self,
+        _: &ToggleOriginal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !TextSelection::has_selection(window, cx) {
+            self.toggle_original(cx);
+        }
+    }
+
+    /// Ctrl+C / Cmd+C and „Kopieren“: the selected text, as plain text.
+    fn on_copy(&mut self, _: &CopyText, window: &mut Window, cx: &mut Context<Self>) {
+        let text = TextSelection::selected_text(window, cx);
+        if text.is_empty() {
+            cx.propagate();
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn on_clear_selection(
+        &mut self,
+        _: &ClearSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if TextSelection::has_selection(window, cx) {
+            TextSelection::clear(window, cx);
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        cx.quit();
+    }
+
+    fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+    }
+
+    // ---- Rendering ----------------------------------------------------------
+
+    fn filter_title(&self) -> String {
+        match self.filter {
+            Filter::All => "Alle Artikel".into(),
+            Filter::Mine => "Betrifft mich".into(),
+            Filter::Important => "Wichtig".into(),
+            Filter::Mark(mark) => mark.label().into(),
+            Filter::Category(id) => self
+                .categories
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.clone())
+                .unwrap_or_default(),
+            Filter::Source(id) => self
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.title.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn filter_unread(&self) -> i64 {
+        match self.filter {
+            Filter::All => self.unread_total,
+            Filter::Mine => self.counts.mine,
+            Filter::Important => self.counts.important,
+            Filter::Mark(mark) => self.mark_count(mark),
+            Filter::Category(id) => self
+                .categories
+                .iter()
+                .find(|c| c.id == id)
+                .map_or(0, |c| c.unread),
+            Filter::Source(id) => self
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .map_or(0, |s| s.unread),
+        }
+    }
+
+    fn mark_count(&self, mark: Mark) -> i64 {
+        self.counts
+            .marks
+            .iter()
+            .find(|(m, _)| *m == mark)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// There is a category of style „News“: the news filters make sense.
+    pub(crate) fn has_news(&self) -> bool {
+        self.categories
+            .iter()
+            .any(|c| self.settings.ai.style(&c.name) == Style::News)
+    }
+
+    /// One entry on the left: „Alle“, a category or a source.
+    fn nav_item(&self, item: NavItem, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let NavItem {
+            id,
+            label,
+            count,
+            filter,
+            source,
+            warning,
+            lead,
+        } = item;
+        let active = self.filter == filter;
+        let warning_id = ElementId::from(SharedString::from(format!("{id}-warning")));
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .flex()
+            .items_center()
+            .gap_2()
+            .mx_2()
+            .h(px(if source { 26. } else { 30. }))
+            .pl(px(if source { 20. } else { 10. }))
+            .pr_2()
+            .rounded_md()
+            .cursor_pointer()
+            .when(source, |d| d.text_xs())
+            .when(!source, |d| d.font_weight(FontWeight::MEDIUM))
+            .text_color(if source && !active {
+                theme.muted_foreground
+            } else {
+                theme.sidebar_foreground
+            })
+            .when(active, |d| {
+                d.bg(theme.list_active).text_color(theme.foreground)
+            })
+            .when(!active, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_filter(filter, cx)))
+            .children(lead)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+            .when_some(warning, |d, message| {
+                d.child(
+                    div()
+                        .id(warning_id)
+                        .flex_none()
+                        .text_color(theme.warning)
+                        .child(Icon::new(IconName::TriangleAlert).xsmall())
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("Letzter Abruf fehlgeschlagen: {message}"))
+                                .build(window, cx)
+                        }),
+                )
+            })
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if active {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(count.to_string()),
+                )
+            })
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut items: Vec<AnyElement> = vec![
+            self.nav_item(
+                NavItem {
+                    id: "nav-all".into(),
+                    label: "Alle".into(),
+                    count: self.unread_total,
+                    filter: Filter::All,
+                    source: false,
+                    warning: None,
+                    lead: Some(
+                        Icon::new(IconName::Inbox)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground)
+                            .into_any_element(),
+                    ),
+                },
+                cx,
+            )
+            .into_any_element(),
+            self.nav_item(
+                NavItem {
+                    id: "nav-mine".into(),
+                    label: "Betrifft mich".into(),
+                    count: self.counts.mine,
+                    filter: Filter::Mine,
+                    source: false,
+                    warning: None,
+                    lead: Some(
+                        Icon::new(Lucide::Flame)
+                            .xsmall()
+                            .text_color(cx.theme().danger)
+                            .into_any_element(),
+                    ),
+                },
+                cx,
+            )
+            .into_any_element(),
+        ];
+        if self.has_news() {
+            items.push(
+                self.nav_item(
+                    NavItem {
+                        id: "nav-important".into(),
+                        label: "Wichtig".into(),
+                        count: self.counts.important,
+                        filter: Filter::Important,
+                        source: false,
+                        warning: None,
+                        lead: Some(
+                            Icon::new(Lucide::Star)
+                                .xsmall()
+                                .text_color(cx.theme().warning)
+                                .into_any_element(),
+                        ),
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            );
+            for mark in Mark::ALL {
+                let color = if mark == Mark::NewModel {
+                    cx.theme().primary
+                } else {
+                    cx.theme().muted_foreground
+                };
+                items.push(
+                    self.nav_item(
+                        NavItem {
+                            id: format!("nav-mark-{}", mark.key()),
+                            label: mark.label().into(),
+                            count: self.mark_count(mark),
+                            filter: Filter::Mark(mark),
+                            source: true,
+                            warning: None,
+                            lead: Some(
+                                Icon::new(mark_icon(mark))
+                                    .size(px(13.))
+                                    .text_color(color)
+                                    .into_any_element(),
+                            ),
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        for (position, category) in self.categories.iter().enumerate() {
+            let color = crate::theme::category_color(position, cx);
+            items.push(div().h(px(8.)).into_any_element());
+            items.push(
+                self.nav_item(
+                    NavItem {
+                        id: format!("nav-category-{}", category.id),
+                        label: category.name.clone(),
+                        count: category.unread,
+                        filter: Filter::Category(category.id),
+                        source: false,
+                        warning: None,
+                        lead: Some(
+                            div()
+                                .debug_selector({
+                                    let id = category.id;
+                                    move || format!("dot-category-{id}")
+                                })
+                                .flex_none()
+                                .mx(px(2.))
+                                .size(px(9.))
+                                .rounded_full()
+                                .bg(color)
+                                .into_any_element(),
+                        ),
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            );
+            for source in self.sources.iter().filter(|s| s.category_id == category.id) {
+                let badge = self.source_badge(source, color, 14.).into_any_element();
+                items.push(
+                    self.nav_item(
+                        NavItem {
+                            id: format!("nav-source-{}", source.id),
+                            label: source.title.clone(),
+                            count: source.unread,
+                            filter: Filter::Source(source.id),
+                            source: true,
+                            warning: source.last_error.clone(),
+                            lead: Some(badge),
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        let theme = cx.theme();
+        div()
+            .w(px(250.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                div()
+                    .h(px(44.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.primary)
+                            .child("Brisa"),
+                    )
+                    .child(
+                        div().debug_selector(|| "open-settings".into()).child(
+                            Button::new("open-settings")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(Lucide::Settings))
+                                .tooltip("Einstellungen (Ctrl+,)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(window, cx)
+                                })),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "refresh".into()).child(
+                            Button::new("refresh")
+                                .ghost()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .loading(self.refreshing)
+                                .tooltip("Aktualisieren (Ctrl+R)")
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("nav")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pb_2()
+                    .children(items),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme.sidebar_border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().debug_selector(|| "status".into()).child(
+                        if self.status.is_empty() {
+                            SharedString::from("Bereit")
+                        } else {
+                            self.status.clone()
+                        },
+                    ))
+                    .child(self.render_ai_status(cx))
+                    .children(self.render_update_note(cx)),
+            )
+    }
+
+    /// „Update 0.4.1 installiert …“ with „Jetzt neu starten“.
+    fn render_update_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let version = self.update.installed.clone()?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .debug_selector(|| "update-note".into())
+                .mt_1()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .p_2()
+                .rounded_md()
+                .bg(theme.primary.opacity(0.12))
+                .text_color(theme.foreground)
+                .child(format!(
+                    "Update {version} installiert – beim nächsten Start aktiv"
+                ))
+                .child(
+                    div().debug_selector(|| "update-restart".into()).child(
+                        Button::new("update-restart")
+                            .primary()
+                            .xsmall()
+                            .label("Jetzt neu starten")
+                            .on_click(cx.listener(|this, _, _, cx| this.restart_now(cx))),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// „KI: 12 offen · 0.42 Fr. diesen Monat“, or the problem; a click opens
+    /// the settings.
+    pub(crate) fn ai_status_text(&self) -> (SharedString, bool) {
+        let cost = ai::francs(self.ai.month_cost);
+        if self.ai.no_keyring.is_some() {
+            return ("KI aus: kein Schlüsselbund – Einstellungen".into(), true);
+        }
+        if !self.ai.has_key {
+            return ("KI aus: kein API-Schlüssel – Einstellungen".into(), true);
+        }
+        if let Some(problem) = &self.ai.problem {
+            let waiting = problem.is_transient();
+            return (
+                format!("KI: {} · {cost}", problem.describe()).into(),
+                !waiting,
+            );
+        }
+        let text = match (self.ai.running, self.ai.open) {
+            (true, open) => format!("KI arbeitet: {open} offen · {cost} diesen Monat"),
+            (false, 0) => format!("KI: alles eingestuft · {cost} diesen Monat"),
+            (false, open) => format!("KI: {open} offen · {cost} diesen Monat"),
+        };
+        (text.into(), false)
+    }
+
+    fn render_ai_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (text, alarm) = self.ai_status_text();
+        let theme = cx.theme();
+        div()
+            .id("ai-status")
+            .debug_selector(|| "ai-status".into())
+            .flex()
+            .items_start()
+            .gap_1p5()
+            .cursor_pointer()
+            .text_color(if alarm {
+                theme.warning
+            } else {
+                theme.muted_foreground
+            })
+            .hover(|s| s.text_color(theme.foreground))
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+            .child(
+                div().flex_none().pt(px(2.)).child(
+                    Icon::new(Lucide::Sparkles)
+                        .size(px(12.))
+                        .when(self.ai.running, |i| i.text_color(theme.primary)),
+                ),
+            )
+            .child(div().flex_1().min_w_0().child(text))
+    }
+
+    /// Position of a category: decides its color.
+    fn category_position(&self, category_id: i64) -> usize {
+        self.categories
+            .iter()
+            .position(|c| c.id == category_id)
+            .unwrap_or(0)
+    }
+
+    fn source(&self, id: i64) -> Option<&Source> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+
+    /// The icon of a source, or its initials in the category color.
+    fn source_badge(&self, source: &Source, color: Hsla, size: f32) -> AnyElement {
+        let initials = brisa_core::sources::initials(&source.title);
+        let fallback = move || initials_badge(&initials, color, size);
+        match (source.icon_state, &source.icon_url) {
+            (ImageState::Ok, Some(url)) => img(self.images.icon(url))
+                .flex_none()
+                .size(px(size))
+                .rounded(px(3.))
+                .object_fit(ObjectFit::Contain)
+                .with_fallback(fallback)
+                .into_any_element(),
+            _ => fallback(),
+        }
+    }
+
+    /// The thumbnail of a row: the image, else the topic picture.
+    fn thumbnail(&self, ix: usize, row: &ArticleRow, color: Hsla) -> AnyElement {
+        let topic = row.topic;
+        match (row.image_state, &row.image_url) {
+            (ImageState::Ok, Some(url)) => div()
+                .debug_selector(move || format!("thumb-{ix}-bild"))
+                .flex_none()
+                .size(px(THUMB))
+                .child(
+                    img(self.images.small(url))
+                        .size_full()
+                        .rounded_lg()
+                        .object_fit(ObjectFit::Cover)
+                        .with_fallback(move || topic_tile(topic, color, THUMB, 26.)),
+                )
+                .into_any_element(),
+            _ => div()
+                .debug_selector(move || format!("thumb-{ix}-thema"))
+                .flex_none()
+                .child(topic_tile(topic, color, THUMB, 26.))
+                .into_any_element(),
+        }
+    }
+
+    fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = brisa_core::now();
+        range
+            .filter_map(|ix| self.articles.get(ix).map(|row| (ix, row)))
+            .map(|(ix, row)| {
+                let selected = self.selected == Some(ix);
+                let color =
+                    crate::theme::category_color(self.category_position(row.category_id), cx);
+                let badge = self
+                    .source(row.source_id)
+                    .map(|s| self.source_badge(s, color, 14.));
+                let thumb = self.thumbnail(ix, row, color);
+                let theme = cx.theme();
+                div()
+                    .id(("article", row.id as u64))
+                    .debug_selector(move || format!("article-{ix}"))
+                    .relative()
+                    // Full width: selection and separator line end flush.
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .pl_4()
+                    .pr_4()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .when(selected, |d| {
+                        d.bg(theme.list_active).child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(3.))
+                                .bg(theme.list_active_border),
+                        )
+                    })
+                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_index(ix, cx)))
+                    .child(thumb)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_sm()
+                                    .line_height(px(19.))
+                                    .max_h(px(38.))
+                                    .line_clamp(2)
+                                    .text_color(if row.read {
+                                        theme.muted_foreground
+                                    } else {
+                                        theme.foreground
+                                    })
+                                    .when(!row.read, |d| d.font_weight(FontWeight::BOLD))
+                                    .child(row.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .children(rating_mark(ix, row.rating, cx))
+                                    .children(news_marks(ix, row, cx))
+                                    .children(badge)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(row.source_title.clone()),
+                                    )
+                                    .child("·")
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .child(brisa_core::time::age_label(row.published, now)),
+                                    )
+                                    .when(!row.read, |d| {
+                                        d.child(div().flex_1()).child(
+                                            div()
+                                                .flex_none()
+                                                .size(px(7.))
+                                                .rounded_full()
+                                                .bg(theme.primary),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let unread = self.filter_unread();
+        let body = if self.articles.is_empty() {
+            empty_state(
+                if self.refreshing {
+                    "Artikel werden geholt …"
+                } else {
+                    "Keine Artikel"
+                },
+                "Ctrl+R holt neue",
+                cx,
+            )
+            .into_any_element()
+        } else {
+            uniform_list(
+                "articles",
+                self.articles.len(),
+                cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+            )
+            .track_scroll(&self.list_scroll)
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+        };
+        let theme = cx.theme();
+        let header = div()
+            .h(px(44.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| "list-title".into())
+                    .child(self.filter_title()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if unread > 0 {
+                        format!("{unread} ungelesen")
+                    } else {
+                        String::new()
+                    }),
+            );
+        let question = self.restyle_question().map(|q| self.render_restyle(q, cx));
+        let theme = cx.theme();
+        div()
+            .w(px(420.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .image_cache(self.thumbs.clone())
+            .bg(theme.colors.list)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(header)
+            .children(question)
+            .child(body)
+    }
+
+    /// The question before preparing articles again in another style.
+    fn render_restyle(
+        &self,
+        (names, detail): (String, String),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .debug_selector(|| "restyle".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .m_3()
+            .px_4()
+            .py_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.primary.opacity(0.5))
+            .bg(theme.primary.opacity(0.08))
+            .text_sm()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(
+                        Icon::new(Lucide::Sparkles)
+                            .size(px(14.))
+                            .text_color(theme.primary),
+                    )
+                    .child(div().flex_1().min_w_0().child(names)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "restyle-detail".into())
+                    .text_color(theme.muted_foreground)
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div().debug_selector(|| "restyle-later".into()).child(
+                            Button::new("restyle-later")
+                                .ghost()
+                                .small()
+                                .label("Nicht jetzt")
+                                .on_click(cx.listener(|this, _, _, cx| this.restyle_later(cx))),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "restyle-go".into()).child(
+                            Button::new("restyle-go")
+                                .primary()
+                                .small()
+                                .label("Neu aufbereiten")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Err(e) = this.restyle(cx) {
+                                        this.status = e.into();
+                                    }
+                                })),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// What the AI says about an article, for the reader. `None` while
+    /// there is nothing to say (no AI, no hit of the safety net).
+    fn ai_info(&self, article: &Article, cx: &App) -> Option<AiInfo> {
+        // As it was prepared; not prepared yet: as its category is now.
+        let style = article
+            .ai_style
+            .unwrap_or_else(|| self.settings.ai.style(&article.category_name));
+        let news = style == Style::News;
+        let products = &self.settings.ai.products;
+        let (rating, product) = if news {
+            (None, None)
+        } else {
+            ai::net::effective(
+                article.rating,
+                &article.title,
+                article.title_de.as_deref(),
+                products,
+            )
+        };
+        let blocked = self.ai.problem.as_ref().is_some_and(|p| !p.is_transient());
+        let declined =
+            article.overview == JobState::Refused || article.summary == JobState::Refused;
+        // „Für dich“ / „Kurz gesagt“; for old data (0.3.0/0.3.1) the summary
+        // in its place.
+        let old = article.summary_de.as_ref().filter(|_| !news);
+        let assessment: Option<(SharedString, bool)> = match article.assessment_de.as_ref().or(old)
+        {
+            Some(text) => Some((text.clone().into(), false)),
+            None if declined => Some((
+                "Die KI hat diesen Artikel nicht bearbeitet (Sicherheitsfilter). Der \
+                     Originaltext steht unten."
+                    .into(),
+                true,
+            )),
+            None if article.summary == JobState::Failed => Some((
+                "Keine Lesehilfe: die Antwort der KI war unbrauchbar.".into(),
+                true,
+            )),
+            None if self.ai.has_key && !blocked => Some((
+                if news {
+                    "Zusammenfassung wird geschrieben …"
+                } else {
+                    "Einschätzung wird geschrieben …"
+                }
+                .into(),
+                true,
+            )),
+            None => None,
+        };
+        let concerns = rating.is_some_and(Rating::concerns_me);
+        // The AI's reason; the safety net's own when it raised the rating.
+        // ⚪: no reason line (no „Betrifft dich“).
+        let raised = product.is_some() && !article.rating.is_some_and(Rating::concerns_me);
+        let reason: Option<String> = match (&product, raised) {
+            (Some(p), true) => Some(format!("Betrifft dich: {p} (steht in „Was ich einsetze“).")),
+            _ if news || concerns || rating.is_none() => article.reason_de.clone(),
+            _ => None,
+        };
+        let prepared = article.overview == JobState::Done;
+        if rating.is_none() && assessment.is_none() && reason.is_none() && !(news && prepared) {
+            return None;
+        }
+        let theme = cx.theme();
+        let (color, label) = if news {
+            match (article.important, prepared) {
+                (true, _) => (theme.warning, "Wichtig"),
+                (false, true) => (theme.muted_foreground, "News"),
+                (false, false) if declined => (theme.muted_foreground, "Nicht eingestuft"),
+                (false, false) => (theme.muted_foreground, "Noch nicht eingestuft"),
+            }
+        } else {
+            (
+                rating_color(rating, cx),
+                match rating {
+                    Some(r) => r.label(),
+                    None if declined => "Nicht eingestuft",
+                    None => "Noch nicht eingestuft",
+                },
+            )
+        };
+        Some(AiInfo {
+            color,
+            label,
+            star: news && article.important,
+            heading: if concerns { "FÜR DICH" } else { "KURZ GESAGT" },
+            assessment,
+            technical: article.technical_de.clone().filter(|_| news),
+            glossary: article.glossary.clone(),
+            marks: if news {
+                article.marks.clone()
+            } else {
+                Vec::new()
+            },
+            reason,
+            news,
+        })
+    }
+
+    /// The rating as a pill: dot and word in the rating color.
+    fn rating_pill(info: &AiInfo) -> Div {
+        div()
+            .debug_selector(|| "ai-rating".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1p5()
+            .h(px(26.))
+            .px_2p5()
+            .rounded_full()
+            .bg(info.color.opacity(0.16))
+            .text_color(info.color)
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
+            .map(|d| {
+                if info.star {
+                    d.child(Icon::new(Lucide::Star).size(px(12.)))
+                } else {
+                    d.child(div().size(px(7.)).rounded_full().bg(info.color))
+                }
+            })
+            .child(info.label.to_uppercase())
+    }
+
+    /// „Für dich“ / „Kurz gesagt“ (or the placeholder) as the subtitle
+    /// under the headline, with its small heading.
+    fn assessment_text(sel: &Sel, info: &AiInfo, color: Hsla, cx: &App) -> Option<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let (text, placeholder) = info.assessment.clone()?;
+        let heading = info.heading;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .when(!placeholder, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("ai-heading-{heading}"))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(muted)
+                            .child(heading),
+                    )
+                })
+                .child(
+                    div()
+                        .debug_selector(move || {
+                            if placeholder {
+                                "ai-placeholder".into()
+                            } else {
+                                "ai-assessment".into()
+                            }
+                        })
+                        .text_size(px(19.))
+                        .line_height(relative(1.55))
+                        .text_color(color)
+                        .when(placeholder, |d| d.italic().text_color(muted))
+                        .child(sel.text("sel-assessment", text, Sel::ASSESSMENT)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// „Technisch erklärt“ (news): a quiet block like „Kurz erklärt“.
+    fn technical_block(sel: &Sel, info: &AiInfo, cx: &App) -> Option<AnyElement> {
+        let text = info.technical.clone()?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .debug_selector(|| "ai-technical".into())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .rounded_lg()
+                .bg(theme.secondary)
+                .text_sm()
+                .line_height(relative(1.5))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(Lucide::Cpu).size(px(12.)))
+                        .child("TECHNISCH ERKLÄRT"),
+                )
+                .child(
+                    div()
+                        .text_color(theme.foreground.opacity(0.86))
+                        .child(sel.text("sel-technical", text, Sel::TECHNICAL)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// „Kurz erklärt“: a small, quiet block of terms, one line each.
+    fn glossary_block(sel: &Sel, info: &AiInfo, cx: &App) -> Option<AnyElement> {
+        if info.glossary.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(
+            div()
+                .debug_selector(|| "ai-glossary".into())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .rounded_lg()
+                .bg(theme.secondary)
+                .text_sm()
+                .line_height(relative(1.5))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(Lucide::BookOpen).size(px(12.)))
+                        .child("KURZ ERKLÄRT"),
+                )
+                .children(info.glossary.iter().enumerate().map(|(i, t)| {
+                    div().text_color(theme.muted_foreground).child(
+                        sel.text(
+                            ("sel-glossary", i),
+                            format!("{} – {}", t.term, t.text),
+                            Sel::GLOSSARY + i as u64,
+                        )
+                        .highlights([(
+                            0..t.term.len(),
+                            HighlightStyle {
+                                color: Some(theme.foreground),
+                                font_weight: Some(FontWeight::SEMIBOLD),
+                                ..Default::default()
+                            },
+                        )]),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// „Betrifft dich: …“ in the rating color; for news the reason in
+    /// quieter text, without the flame.
+    fn reason_line(sel: &Sel, info: &AiInfo, cx: &App) -> Option<AnyElement> {
+        let reason = info.reason.clone()?;
+        let color = if info.news {
+            cx.theme().foreground.opacity(0.8)
+        } else {
+            info.color
+        };
+        Some(
+            div()
+                .debug_selector(|| "ai-reason".into())
+                .flex()
+                .items_start()
+                .gap_2()
+                .text_sm()
+                .line_height(relative(1.5))
+                .text_color(color)
+                .when(!info.news, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .pt(px(3.))
+                            .child(Icon::new(Lucide::Flame).size(px(13.))),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(sel.text("sel-reason", reason, Sel::REASON)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The picture on top of the reader: the image (16:9), else a banner
+    /// with the topic picture.
+    fn render_hero(&self, article: &Article, color: Hsla) -> AnyElement {
+        let topic = article.topic;
+        // The topic's name only where it says more than the category.
+        let label =
+            (!topic.label().eq_ignore_ascii_case(&article.category_name)).then_some(topic.label());
+        let banner = move || topic_banner(topic, label, color);
+        match (article.image_state, &article.image_url) {
+            // The frame keeps 16:9; the image fills it, cut at the edges.
+            // `overflow_hidden`: a picture of another shape is cut at the
+            // frame instead of painting over the text below it.
+            (ImageState::Ok, Some(url)) => div()
+                .debug_selector(|| "hero-bild".into())
+                .w_full()
+                .aspect_ratio(16. / 9.)
+                .overflow_hidden()
+                .rounded_xl()
+                .child(
+                    img(self.images.large(url))
+                        .size_full()
+                        .rounded_xl()
+                        .object_fit(ObjectFit::Cover)
+                        .with_fallback(banner),
+                )
+                .into_any_element(),
+            _ => div()
+                .debug_selector(|| "hero-thema".into())
+                .w_full()
+                .child(banner())
+                .into_any_element(),
+        }
+    }
+
+    fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(article) = &self.current else {
+            let theme = cx.theme();
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(theme.background)
+                .child(empty_state(
+                    "Artikel auswählen",
+                    "j/k blättern · m gelesen/ungelesen · o im Browser · Ctrl+R aktualisieren",
+                    cx,
+                ))
+                .into_any_element();
+        };
+        let has_link = article
+            .link
+            .as_deref()
+            .and_then(brisa_core::links::safe_link)
+            .is_some();
+        let read = article.read;
+        let sel = Sel;
+        let open = Button::new("open-browser")
+            .primary()
+            .small()
+            .icon(IconName::ExternalLink)
+            .label("Im Browser öffnen")
+            .disabled(!has_link)
+            .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
+        let toggle = Button::new("toggle-read")
+            .ghost()
+            .small()
+            .label(if read {
+                "Als ungelesen markieren (m)"
+            } else {
+                "Als gelesen markieren (m)"
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_read(cx)));
+        let color = crate::theme::category_color(self.category_position(article.category_id), cx);
+        let hero = self.render_hero(article, color);
+        let source_badge = self
+            .source(article.source_id)
+            .map(|s| self.source_badge(s, color, 16.));
+        let theme = cx.theme();
+        let pill = || {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1p5()
+                .h(px(26.))
+                .px_2p5()
+                .rounded_full()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+        };
+        let badges = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                pill()
+                    .debug_selector(|| "badge-source".into())
+                    .bg(theme.secondary)
+                    .text_color(theme.foreground)
+                    .children(source_badge)
+                    .child(article.source_title.clone()),
+            )
+            .child(
+                pill()
+                    .debug_selector(|| "badge-category".into())
+                    .bg(color.opacity(0.14))
+                    .text_color(color)
+                    .child(div().size(px(7.)).rounded_full().bg(color))
+                    .child(article.category_name.clone()),
+            );
+        // The text: the German reading version, unless the original is
+        // wanted (`t`) or there is none (yet).
+        let german = article
+            .reading_de
+            .as_deref()
+            .filter(|_| !self.show_original);
+        let text = german.unwrap_or(&article.content);
+        let minutes = brisa_core::html::reading_minutes(text);
+        let meta = format!(
+            "{} · {} Min. Lesezeit",
+            brisa_core::time::date_time(article.published),
+            minutes
+        );
+        let mut body: Vec<AnyElement> = Vec::new();
+        if self.reading_pending(article) {
+            body.push(
+                div()
+                    .debug_selector(|| "reading-pending".into())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .italic()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(Lucide::Languages).size(px(14.)))
+                    .child("Deutsche Fassung wird geschrieben … Bis dahin das Original.")
+                    .into_any_element(),
+            );
+        }
+        if text.trim().is_empty() {
+            body.push(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child("Der Feed liefert keinen Text. Der ganze Artikel steht im Browser.")
+                    .into_any_element(),
+            );
+        } else {
+            body.extend(render_blocks(&sel, text, color, cx));
+        }
+        // The reading version covers what the AI got: the start of a very
+        // long article.
+        if german.is_some() && article.content.chars().count() > ai::prompt::READING_TEXT_CHARS {
+            body.push(
+                div()
+                    .text_sm()
+                    .italic()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Die deutsche Fassung umfasst den Anfang des Artikels; der Rest steht \
+                         im Original (t).",
+                    )
+                    .into_any_element(),
+            );
+        }
+        let theme = cx.theme();
+        let info = self.ai_info(article, cx);
+        let title = div()
+            .text_size(px(28.))
+            .font_weight(FontWeight::BOLD)
+            .line_height(relative(1.25))
+            .debug_selector(|| "reader-title".into())
+            .child(
+                sel.text(
+                    "sel-title",
+                    article
+                        .title_de
+                        .clone()
+                        .unwrap_or_else(|| article.title.clone()),
+                    Sel::TITLE,
+                ),
+            );
+        let original = article
+            .title_de
+            .as_ref()
+            .is_some_and(|t| *t != article.title)
+            .then(|| {
+                div()
+                    .mt_2()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .debug_selector(|| "reader-original".into())
+                    .child(sel.text(
+                        "sel-original",
+                        format!("Original: {}", article.title),
+                        Sel::ORIGINAL,
+                    ))
+            });
+        let meta = div()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .debug_selector(|| "reader-meta".into())
+            .child(meta);
+        let language = article.reading_de.is_some().then(|| {
+            div().debug_selector(|| "reading-toggle".into()).child(
+                Button::new("reading-toggle")
+                    .outline()
+                    .small()
+                    .icon(Icon::new(Lucide::Languages))
+                    .label(if self.show_original {
+                        "Deutsch (t)"
+                    } else {
+                        "Original (t)"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_original(cx))),
+            )
+        });
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(div().debug_selector(|| "open-browser".into()).child(open))
+            .children(language)
+            .child(div().debug_selector(|| "toggle-read".into()).child(toggle));
+        let fg = theme.foreground;
+        // Which text follows: only worth saying when there is a choice.
+        let text_label = article.reading_de.is_some().then(|| {
+            div()
+                .debug_selector(|| "reading-label".into())
+                .mb_4()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.muted_foreground)
+                .child(if german.is_some() {
+                    "DEUTSCHE FASSUNG · KI"
+                } else {
+                    "ORIGINAL"
+                })
+        });
+        // The picture on top (0.3.3: text – picture – text was
+        // confusing), then rating and reason, headline, „Für dich“ as the
+        // subtitle, „Kurz erklärt“, source, buttons, and the text.
+        let mut column: Vec<AnyElement> = vec![hero];
+        if let Some(info) = &info {
+            let marks: Vec<AnyElement> = info
+                .marks
+                .iter()
+                .map(|m| mark_badge(*m, true, cx))
+                .collect();
+            let row = div()
+                .mt_6()
+                .debug_selector(|| "ai-box".into())
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(Self::rating_pill(info));
+            column.push(if info.news {
+                // Pill and marks in one line, the reason below.
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(row.children(marks))
+                    .children(Self::reason_line(&sel, info, cx).map(|r| div().mt_3().child(r)))
+                    .into_any_element()
+            } else {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .children(Self::reason_line(&sel, info, cx)),
+                )
+                .into_any_element()
+            });
+        }
+        column.push(
+            title
+                .when(info.is_some(), |d| d.mt_4())
+                .when(info.is_none(), |d| d.mt_6())
+                .into_any_element(),
+        );
+        column.extend(original.map(IntoElement::into_any_element));
+        if let Some(info) = &info {
+            column.extend(
+                Self::assessment_text(&sel, info, fg.opacity(0.86), cx)
+                    .map(|t| div().mt_4().child(t).into_any_element()),
+            );
+            column.extend(
+                Self::technical_block(&sel, info, cx)
+                    .map(|t| div().mt_4().child(t).into_any_element()),
+            );
+            column.extend(
+                Self::glossary_block(&sel, info, cx)
+                    .map(|g| div().mt_4().child(g).into_any_element()),
+            );
+        }
+        column.push(
+            div()
+                .mt_5()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(badges)
+                .child(meta)
+                .into_any_element(),
+        );
+        column.push(buttons.mt_5().into_any_element());
+        div()
+            .image_cache(self.large.clone())
+            .id("reader")
+            .debug_selector(|| "reader".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(theme.background)
+            .overflow_y_scroll()
+            .track_scroll(&self.reader_scroll)
+            .child(
+                // One readable column (~70 characters), centered.
+                div()
+                    .w_full()
+                    .max_w(px(720.))
+                    .mx_auto()
+                    .px_10()
+                    .pt_8()
+                    .pb_16()
+                    .flex()
+                    .flex_col()
+                    .children(column)
+                    .child(div().my_8().h(px(1.)).bg(theme.border))
+                    .children(text_label)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(22.))
+                            .text_size(px(17.))
+                            .line_height(relative(1.75))
+                            .children(body),
+                    ),
+            )
+            .context_menu({
+                let focus = self.focus.clone();
+                move |menu, window, cx| {
+                    let none = !TextSelection::has_selection(window, cx);
+                    menu.action_context(focus.clone()).menu_with_disabled(
+                        "Kopieren",
+                        Box::new(CopyText),
+                        none,
+                    )
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_title_bar(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        gpui_kit::component::TitleBar::new()
+            .bg(theme.title_bar)
+            .border_color(theme.title_bar_border)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if self.unread_total > 0 {
+                        format!("Brisa – {} ungelesen", self.unread_total)
+                    } else {
+                        "Brisa".into()
+                    }),
+            )
+    }
+}
+
+/// One AI step on its own connection (background thread). Makes the
+/// provider from the key on the first step and hands it back for the next.
+fn ai_step(
+    path: &std::path::Path,
+    provider: Option<Arc<dyn Provider>>,
+    keys: &dyn KeyStore,
+    make: &ProviderFn,
+    settings: &AiSettings,
+    priority: Option<i64>,
+) -> (Option<Arc<dyn Provider>>, Result<work::StepReport, String>) {
+    let provider = match provider {
+        Some(p) => p,
+        None => {
+            let key = match keys.get() {
+                Ok(Some(key)) => key,
+                Ok(None) => {
+                    let report = work::StepReport {
+                        stop: Some(Stop::NoKey),
+                        ..Default::default()
+                    };
+                    return (None, Ok(report));
+                }
+                Err(e) => return (None, Err(e)),
+            };
+            match make(&key) {
+                Ok(p) => p,
+                Err(e) => return (None, Err(e)),
+            }
+        }
+    };
+    let result = Db::open(path)
+        .and_then(|db| work::step(&db, &*provider, settings, priority, brisa_core::now()));
+    (Some(provider), result)
+}
+
+/// The pause after the `failures`-th transient error in a row: what the
+/// API asks for (`retry-after`), at least 30 s doubling up to 15 min.
+fn retry_wait(stop: Option<&Stop>, failures: u32) -> Duration {
+    let asked = match stop {
+        Some(Stop::Error(AiError::RateLimited { retry_after }))
+        | Some(Stop::Error(AiError::Busy { retry_after, .. })) => *retry_after,
+        _ => None,
+    };
+    let grown = AI_RETRY.saturating_mul(1 << failures.saturating_sub(1).min(5));
+    asked.unwrap_or_default().max(grown).min(AI_RETRY_MAX)
+}
+
+/// The theme color of a rating: 🔴 danger, 🟡 warning, ⚪ muted.
+pub(crate) fn rating_color(rating: Option<Rating>, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match rating {
+        Some(Rating::Critical) => theme.danger,
+        Some(Rating::Relevant) => theme.warning,
+        _ => theme.muted_foreground,
+    }
+}
+
+/// What the reader shows from the AI.
+pub(crate) struct AiInfo {
+    color: Hsla,
+    label: &'static str,
+    /// The pill shows a star (⭐ news) instead of a dot.
+    star: bool,
+    /// „FÜR DICH“ (🔴/🟡) or „KURZ GESAGT“ (⚪ and news).
+    heading: &'static str,
+    /// „Für dich“ / „Kurz gesagt“, and whether it is only a placeholder.
+    assessment: Option<(SharedString, bool)>,
+    /// „Technisch erklärt“ (news).
+    technical: Option<String>,
+    /// „Kurz erklärt“.
+    glossary: Vec<Term>,
+    /// News marks.
+    marks: Vec<Mark>,
+    reason: Option<String>,
+    news: bool,
+}
+
+/// Input for [`Brisa::nav_item`].
+struct NavItem {
+    id: String,
+    label: String,
+    count: i64,
+    filter: Filter,
+    /// A source (smaller, indented) instead of a category.
+    source: bool,
+    /// Error of the last fetch: warning sign with tooltip.
+    warning: Option<String>,
+    /// In front of the label: color dot, source icon.
+    lead: Option<AnyElement>,
+}
+
+/// The reader's selectable text (gpui-kit's window-wide text selection):
+/// every run gets its place in reading order, so a drag from one block
+/// into the next selects and copies in that order. Copied is always the
+/// plain text, never markup.
+pub(crate) struct Sel;
+
+impl Sel {
+    /// Reading order of the parts above the article text.
+    pub const REASON: u64 = 10;
+    pub const TITLE: u64 = 20;
+    pub const ORIGINAL: u64 = 30;
+    pub const ASSESSMENT: u64 = 40;
+    pub const TECHNICAL: u64 = 50;
+    pub const GLOSSARY: u64 = 60;
+    /// The article text: block `n`, line `i`.
+    pub fn body(n: usize, i: usize) -> u64 {
+        1000 + n as u64 * 1000 + i as u64
+    }
+
+    fn text(
+        &self,
+        id: impl Into<ElementId>,
+        text: impl Into<SharedString>,
+        order: u64,
+    ) -> SelectableText {
+        SelectableText::new(id, text).document_order(order)
+    }
+}
+
+/// One line in the reader, selectable; link targets `(https://…)` quieter
+/// than the text.
+fn reader_line(sel: &Sel, line: &str, muted: Hsla, n: usize, i: usize) -> AnyElement {
+    let quiet = HighlightStyle {
+        color: Some(muted),
+        ..Default::default()
+    };
+    let links = brisa_core::html::link_ranges(line);
+    let id = ElementId::Name(format!("sel-{n}-{i}").into());
+    div()
+        .child(
+            sel.text(id, line.to_string(), Sel::body(n, i))
+                .highlights(links.into_iter().map(move |r| (r, quiet))),
+        )
+        .into_any_element()
+}
+
+/// The stored text as blocks: headings, paragraphs (the first one as the
+/// lead), lists and quotes, each set apart.
+fn render_blocks(sel: &Sel, content: &str, color: Hsla, cx: &App) -> Vec<AnyElement> {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let body = theme.foreground.opacity(0.88);
+    brisa_core::html::blocks(content)
+        .into_iter()
+        .enumerate()
+        .map(|(n, block)| match block {
+            Block::Heading(text) => div()
+                .debug_selector(move || format!("block-{n}-titel"))
+                .mt_3()
+                .text_size(px(21.))
+                .font_weight(FontWeight::BOLD)
+                .line_height(relative(1.35))
+                .text_color(theme.foreground)
+                .child(sel.text(("sel-heading", n), text, Sel::body(n, 0)))
+                .into_any_element(),
+            Block::Paragraph(lines) => div()
+                .debug_selector(move || format!("block-{n}-absatz"))
+                .flex()
+                .flex_col()
+                .when(n == 0, |d| {
+                    // The lead: larger and brighter.
+                    d.text_size(px(19.)).font_weight(FontWeight::MEDIUM)
+                })
+                .when(n > 0, |d| d.text_color(body))
+                .children(
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| reader_line(sel, l, muted, n, i)),
+                )
+                .into_any_element(),
+            Block::List(items) => div()
+                .debug_selector(move || format!("block-{n}-liste"))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_color(body)
+                .children(items.iter().enumerate().map(|(i, item)| {
+                    div()
+                        .flex()
+                        .gap_3()
+                        .pl_1()
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(12.))
+                                .text_color(color)
+                                .font_weight(FontWeight::BOLD)
+                                .child("•"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(reader_line(sel, item, muted, n, i)),
+                        )
+                }))
+                .into_any_element(),
+            Block::Quote(lines) => div()
+                .debug_selector(move || format!("block-{n}-zitat"))
+                .flex()
+                .flex_col()
+                .pl_5()
+                .py_1()
+                .border_l(px(3.))
+                .border_color(color.opacity(0.7))
+                .italic()
+                .text_color(muted)
+                .children(
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| reader_line(sel, l, muted, n, i)),
+                )
+                .into_any_element(),
+        })
+        .collect()
+}
+
+/// The rating in a list row: dot and word for 🔴/🟡, a quiet dot for ⚪.
+/// The icon of a news mark.
+pub(crate) fn mark_icon(mark: Mark) -> Lucide {
+    match mark {
+        Mark::NewModel => Lucide::BrainCircuit,
+        Mark::Feature => Lucide::Puzzle,
+        Mark::Research => Lucide::FlaskConical,
+        Mark::Security => Lucide::ShieldAlert,
+        Mark::Business => Lucide::Coins,
+        Mark::Law => Lucide::Scale,
+    }
+}
+
+/// A mark as a small badge; „Neues Modell“ in the accent color. `large`:
+/// in the reader.
+fn mark_badge(mark: Mark, large: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (bg, fg) = match mark {
+        Mark::NewModel => (theme.primary.opacity(0.18), theme.primary),
+        _ => (theme.secondary, theme.muted_foreground),
+    };
+    div()
+        .debug_selector(move || format!("mark-{}", mark.key()))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .h(px(if large { 26. } else { 18. }))
+        .px(px(if large { 10. } else { 6. }))
+        .rounded_full()
+        .bg(bg)
+        .text_color(fg)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .when(large, |d| d.child(Icon::new(mark_icon(mark)).size(px(12.))))
+        .child(mark.label())
+        .into_any_element()
+}
+
+/// News in the list: ⭐ „Wichtig“ and the marks. With two marks only the
+/// star, so source and age still fit.
+fn news_marks(ix: usize, row: &ArticleRow, cx: &App) -> Vec<AnyElement> {
+    let mut out: Vec<AnyElement> = Vec::new();
+    if row.important {
+        let color = cx.theme().warning;
+        out.push(
+            div()
+                .debug_selector(move || format!("important-{ix}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .text_color(color)
+                .font_weight(FontWeight::BOLD)
+                .child(Icon::new(Lucide::Star).size(px(12.)))
+                .when(row.marks.len() < 2, |d| d.child("Wichtig"))
+                .into_any_element(),
+        );
+    }
+    out.extend(row.marks.iter().map(|m| mark_badge(*m, false, cx)));
+    if !out.is_empty() {
+        out.push(div().flex_none().child("·").into_any_element());
+    }
+    out
+}
+
+fn rating_mark(ix: usize, rating: Option<Rating>, cx: &App) -> Option<AnyElement> {
+    let rating = rating?;
+    let color = rating_color(Some(rating), cx);
+    let mark = div()
+        .debug_selector(move || format!("rating-{ix}-{}", rating.key()))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1();
+    Some(if rating.concerns_me() {
+        mark.child(div().size(px(8.)).rounded_full().bg(color))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(color)
+                    .child(rating.label()),
+            )
+            .child(div().pl_0p5().child("·"))
+            .into_any_element()
+    } else {
+        mark.child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .border_1()
+                .border_color(color.opacity(0.7)),
+        )
+        .into_any_element()
+    })
+}
+
+/// The Lucide symbol of a topic.
+pub(crate) fn topic_icon(topic: Topic) -> Lucide {
+    match topic {
+        Topic::Ransomware => Lucide::LockKeyhole,
+        Topic::Phishing => Lucide::MailWarning,
+        Topic::Malware => Lucide::Bug,
+        Topic::Leak => Lucide::DatabaseZap,
+        Topic::Outage => Lucide::CloudOff,
+        Topic::Vulnerability => Lucide::ShieldAlert,
+        Topic::Ai => Lucide::Sparkles,
+        Topic::Hardware => Lucide::Cpu,
+        Topic::Security => Lucide::Shield,
+        Topic::Microsoft => Lucide::Cloud,
+        Topic::News => Lucide::Newspaper,
+    }
+}
+
+/// The topic picture as a square: category color, large symbol.
+fn topic_tile(topic: Topic, color: Hsla, size: f32, icon: f32) -> AnyElement {
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .bg(color.opacity(0.16))
+        .child(
+            Icon::new(topic_icon(topic))
+                .size(px(icon))
+                .text_color(color),
+        )
+        .into_any_element()
+}
+
+/// The topic picture as a banner on top of the reader.
+fn topic_banner(topic: Topic, label: Option<&'static str>, color: Hsla) -> AnyElement {
+    div()
+        .w_full()
+        .h(px(132.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .rounded_xl()
+        .bg(color.opacity(0.14))
+        .text_color(color)
+        .child(Icon::new(topic_icon(topic)).size(px(48.)))
+        .children(label.map(|label| {
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label)
+        }))
+        .into_any_element()
+}
+
+/// Initials of a source in its category color.
+fn initials_badge(initials: &str, color: Hsla, size: f32) -> AnyElement {
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .bg(color.opacity(0.22))
+        .text_color(color)
+        .text_size(px((size * 0.5).max(7.)))
+        .font_weight(FontWeight::BOLD)
+        .child(initials.to_string())
+        .into_any_element()
+}
+
+/// Decoded images GPUI keeps, at most `max`; the least recently drawn one
+/// goes first. Without it GPUI would keep every image ever shown.
+pub struct LruImages {
+    max: usize,
+    /// Most recently used first.
+    order: Vec<u64>,
+    items: HashMap<u64, ImageCacheItem>,
+}
+
+impl LruImages {
+    fn new(max: usize, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            for (_, item) in std::mem::take(&mut this.items) {
+                if let Some(Ok(image)) = item.get() {
+                    cx.drop_image(image, None);
+                }
+            }
+        })
+        .detach();
+        Self {
+            max,
+            order: Vec::with_capacity(max),
+            items: HashMap::with_capacity(max),
+        }
+    }
+}
+
+impl ImageCache for LruImages {
+    fn load(
+        &mut self,
+        resource: &Resource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        let key = hash(resource);
+        if let Some(item) = self.items.get(&key) {
+            if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                self.order.remove(pos);
+            }
+            self.order.insert(0, key);
+            return item.use_image(window);
+        }
+        while self.order.len() >= self.max {
+            let Some(oldest) = self.order.pop() else {
+                break;
+            };
+            if let Some(item) = self.items.remove(&oldest)
+                && let Some(Ok(image)) = item.get()
+            {
+                cx.drop_image(image, Some(window));
+            }
+        }
+        let item = ImageCacheItem::new(resource, cx);
+        let result = item.use_image(window);
+        self.items.insert(key, item);
+        self.order.insert(0, key);
+        result
+    }
+}
+
+fn empty_state(title: &'static str, hint: &'static str, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .p_6()
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(IconName::Inbox).large())
+        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+        .child(div().text_xs().text_center().child(hint))
+}
+
+impl Render for Brisa {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.measured && std::env::var_os("BRISA_MEASURE").is_some() {
+            self.measured = true;
+            window.on_next_frame(|_, cx| {
+                let ms = crate::START
+                    .get()
+                    .map(|s| s.elapsed().as_millis())
+                    .unwrap_or(0);
+                eprintln!("measure first_frame_ms={ms}");
+                if std::env::var_os("BRISA_QUIT").is_some() {
+                    cx.quit();
+                }
+            });
+        }
+        let theme = cx.theme();
+        div()
+            .id("brisa")
+            .key_context("Brisa")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .text_sm()
+            .on_action(cx.listener(Self::on_refresh))
+            .on_action(cx.listener(Self::on_next))
+            .on_action(cx.listener(Self::on_prev))
+            .on_action(cx.listener(Self::on_toggle_read))
+            .on_action(cx.listener(Self::on_open_in_browser))
+            .on_action(cx.listener(Self::on_toggle_original))
+            .on_action(cx.listener(Self::on_quit))
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_clear_selection))
+            .when(self.title_bar, |d| d.child(self.render_title_bar(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_list(cx))
+                    .child(self.render_reader(cx)),
+            )
+    }
+}

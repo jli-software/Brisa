@@ -1,0 +1,1032 @@
+//! The AI work in the background, one step at a time.
+//!
+//! A step does one of these, in this order:
+//!
+//! 1. the article the user just opened (`priority`): overview and reading
+//!    help in one request if it has no overview yet, else its reading help;
+//! 2. the overview: articles of the last 7 days without one, Security
+//!    first, then the newest, in packets of 25 of one style („Sicherheit“
+//!    first, then „News“), two packets at the same time. A declined packet
+//!    is halved until the single article; a single declined article is
+//!    marked and never asked again;
+//! 3. reading help for 🔴, 🟡 and ⭐ (🔴 first), two at the same time: „Für
+//!    dich“ or „Kurz gesagt“ (news: with „Technisch erklärt“), „Kurz
+//!    erklärt“ and – unless the article is in the target language – the
+//!    reading version. Cut off in the reading version, the rest is kept and
+//!    the reader shows the original.
+//!
+//! Articles prepared in another style than their category has now (the
+//! style was changed) are left as they are until the user agrees to
+//! prepare them again ([`restyles`], `Db::restyle`) – never silently.
+//!
+//! Before each step the monthly budget is checked. Every answer is counted
+//! (tokens and francs per month) – declined and cut-off ones too, they are
+//! billed. The app calls [`step`] again while it reports `more`, and waits
+//! after a transient error (rate limit, overload, network).
+
+use super::check::{self, Overview};
+use super::prompt::{self, Input};
+use super::{AiError, Answer, JobState, Provider, Rating, Style, Task, TaskKind, Usage, net};
+use crate::db::{AiRow, Db};
+use crate::settings::AiSettings;
+use crate::topic::{self, Topic};
+
+/// Articles per overview request.
+pub const PACKET: usize = 25;
+/// Requests at the same time.
+pub const PARALLEL: usize = 2;
+/// The overview covers this many days.
+pub const DAYS: i64 = 7;
+pub const WINDOW_SECS: i64 = DAYS * 86_400;
+
+/// Why a step stopped early.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    /// The monthly budget is used up.
+    Budget,
+    /// No key in the keyring.
+    NoKey,
+    Error(AiError),
+}
+
+impl Stop {
+    pub fn describe(&self) -> String {
+        match self {
+            Stop::Budget => "Monatsbudget aufgebraucht".into(),
+            Stop::NoKey => "kein API-Schlüssel".into(),
+            Stop::Error(e) => e.describe(),
+        }
+    }
+
+    /// Waiting and trying again may help.
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Stop::Error(e) if e.is_transient())
+    }
+}
+
+/// What a step did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StepReport {
+    pub requests: usize,
+    /// Articles with a new overview or reading help.
+    pub saved: usize,
+    /// Articles the AI declined.
+    pub refused: usize,
+    /// There is more to do: call [`step`] again.
+    pub more: bool,
+    pub stop: Option<Stop>,
+}
+
+/// The month an answer counts for: `2026-12` (local time).
+pub fn month_key(now: i64) -> String {
+    use chrono::TimeZone as _;
+    chrono::Local
+        .timestamp_opt(now, 0)
+        .single()
+        .map(|d| d.format("%Y-%m").to_string())
+        .unwrap_or_default()
+}
+
+/// The AI's state for the status line.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Status {
+    /// Overviews and automatic reading helps still to do.
+    pub open: usize,
+    pub month_cost_chf: f64,
+}
+
+/// How much is open and what this month cost so far.
+pub fn status(db: &Db, settings: &AiSettings, now: i64) -> Result<Status, String> {
+    let rows = db.ai_rows(now - WINDOW_SECS).map_err(fail)?;
+    let overviews = rows
+        .iter()
+        .filter(|r| r.overview == JobState::Pending)
+        .count();
+    let summaries = summary_jobs(&rows, settings).len();
+    let month = db.month_usage(&month_key(now)).map_err(fail)?;
+    Ok(Status {
+        open: overviews + summaries,
+        month_cost_chf: month.cost_chf,
+    })
+}
+
+/// The budget is used up.
+pub fn budget_used_up(db: &Db, settings: &AiSettings, now: i64) -> Result<bool, String> {
+    let month = db.month_usage(&month_key(now)).map_err(fail)?;
+    Ok(month.cost_chf >= settings.budget_chf)
+}
+
+fn fail(e: rusqlite::Error) -> String {
+    format!("Datenbank: {e}")
+}
+
+/// One step of AI work (see the module documentation).
+pub fn step(
+    db: &Db,
+    provider: &dyn Provider,
+    settings: &AiSettings,
+    priority: Option<i64>,
+    now: i64,
+) -> Result<StepReport, String> {
+    let mut report = StepReport::default();
+    if budget_used_up(db, settings, now)? {
+        report.stop = Some(Stop::Budget);
+        return Ok(report);
+    }
+    let system = system_text(db, settings)?;
+    let ctx = Ctx {
+        db,
+        provider,
+        settings,
+        system: &system,
+        now,
+    };
+    if let Some(id) = priority
+        && let Some(row) = db.ai_article(id).map_err(fail)?
+        && ctx.priority(&row, &mut report)?
+    {
+        report.more = true;
+        return Ok(report);
+    }
+    let rows = db.ai_rows(now - WINDOW_SECS).map_err(fail)?;
+    let mut pending: Vec<&AiRow> = rows
+        .iter()
+        .filter(|r| r.overview == JobState::Pending)
+        .collect();
+    // Style „Sicherheit“ first, Security first, then the newest (`ai_rows`
+    // is newest first). A packet holds one style (one schema).
+    pending.sort_by_key(|r| {
+        (
+            settings.style(&r.category) != Style::Security,
+            topic::from_category(&r.category) != Topic::Security,
+        )
+    });
+    if !pending.is_empty() {
+        let mut packets: Vec<Vec<Input>> = Vec::new();
+        for row in pending {
+            let input = ctx.input(row);
+            let fits = packets
+                .last()
+                .is_some_and(|last| last.len() < PACKET && last[0].style == input.style);
+            if fits {
+                packets.last_mut().expect("checked").push(input);
+            } else if packets.len() == PARALLEL {
+                break;
+            } else {
+                packets.push(vec![input]);
+            }
+        }
+        let outcomes = crate::parallel_n(&packets, PARALLEL, |inputs| {
+            let mut out = PacketOutcome::default();
+            run_packet(provider, &system, inputs, &mut out);
+            out
+        });
+        for out in outcomes {
+            ctx.save_packet(out, &mut report)?;
+        }
+        report.more = report.stop.is_none();
+        return Ok(report);
+    }
+    let jobs = summary_jobs(&rows, settings);
+    if !jobs.is_empty() {
+        let take: Vec<Input> = jobs.iter().take(PARALLEL).map(|r| ctx.input(r)).collect();
+        let replies = crate::parallel_n(&take, PARALLEL, |input| {
+            let task = reading_task(&system, input, false);
+            (
+                input.id,
+                task.translate,
+                input.style,
+                provider.complete(&task),
+            )
+        });
+        for (id, translate, style, reply) in replies {
+            ctx.save_reading(id, translate, style, reply, &mut report)?;
+        }
+        report.more = report.stop.is_none();
+    }
+    Ok(report)
+}
+
+/// „Verbindung testen“: the smallest request. Counts like any other.
+pub fn ping(db: &Db, provider: &dyn Provider, now: i64) -> Result<(), AiError> {
+    let reply = provider.complete(&Task {
+        kind: TaskKind::Ping,
+        system: "Du antwortest knapp.".into(),
+        user: prompt::PING.into(),
+        ids: Vec::new(),
+        translate: false,
+        style: Style::Security,
+    })?;
+    let _ = db.add_usage(&month_key(now), reply.usage, super::cost_chf(reply.usage));
+    match reply.answer {
+        Answer::Text(_) | Answer::Truncated(_) => Ok(()),
+        Answer::Refused(_) => Err(AiError::BadResponse("Testanfrage abgelehnt".into())),
+    }
+}
+
+/// The system text for the categories as they are now.
+fn system_text(db: &Db, settings: &AiSettings) -> Result<String, String> {
+    let categories: Vec<String> = db
+        .categories()
+        .map_err(fail)?
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    Ok(prompt::system(settings, &categories))
+}
+
+/// A category whose articles of the last days were prepared in another
+/// style than it has now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restyle {
+    pub category_id: i64,
+    pub category: String,
+    /// The style it has now.
+    pub style: Style,
+    /// Articles of the window to prepare again.
+    pub articles: usize,
+}
+
+/// Categories to ask about before preparing again (a style was changed,
+/// or „KI“ on the first start with 0.3.5).
+pub fn restyles(db: &Db, settings: &AiSettings, now: i64) -> Result<Vec<Restyle>, String> {
+    let mut out: Vec<Restyle> = Vec::new();
+    for count in db.style_counts(now - WINDOW_SECS).map_err(fail)? {
+        let style = settings.style(&count.category);
+        if count.style == Some(style) {
+            continue;
+        }
+        match out.iter_mut().find(|r| r.category_id == count.category_id) {
+            Some(r) => r.articles += count.articles,
+            None => out.push(Restyle {
+                category_id: count.category_id,
+                category: count.category,
+                style,
+                articles: count.articles,
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// The request for the reading help of `input` (`full`: with its
+/// overview). A source in the target language gets no reading version.
+fn reading_task(system: &str, input: &Input, full: bool) -> Task {
+    Task {
+        kind: if full {
+            TaskKind::Full
+        } else {
+            TaskKind::Reading
+        },
+        system: system.to_string(),
+        user: prompt::reading(input, full),
+        ids: vec![input.id],
+        translate: !input.same_language,
+        style: input.style,
+    }
+}
+
+/// Articles of the window whose reading help comes automatically: overview
+/// done in the style their category has now, none yet; „Sicherheit“ 🔴 or
+/// 🟡 (with the safety net), „News“ ⭐. 🔴 first, then 🟡 and ⭐.
+fn summary_jobs<'a>(rows: &'a [AiRow], settings: &AiSettings) -> Vec<&'a AiRow> {
+    let mut jobs: Vec<(u8, &AiRow)> = rows
+        .iter()
+        .filter(|r| r.overview == JobState::Done && r.summary == JobState::Pending)
+        .filter_map(|r| {
+            let style = settings.style(&r.category);
+            if r.ai_style != Some(style) {
+                return None;
+            }
+            let rank = match style {
+                Style::Security => {
+                    let (rating, _) = net::effective(
+                        r.rating,
+                        &r.title,
+                        r.title_de.as_deref(),
+                        &settings.products,
+                    );
+                    match rating? {
+                        Rating::Critical => 0,
+                        Rating::Relevant => 1,
+                        Rating::Info => return None,
+                    }
+                }
+                Style::News => {
+                    if !r.important {
+                        return None;
+                    }
+                    1
+                }
+            };
+            Some((rank, r))
+        })
+        .collect();
+    jobs.sort_by_key(|(rank, _)| *rank);
+    jobs.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Asks for an overview of `inputs`; halves on a refusal or a cut-off
+/// answer down to the single article.
+fn run_packet(provider: &dyn Provider, system: &str, inputs: &[Input], out: &mut PacketOutcome) {
+    if out.error.is_some() || inputs.is_empty() {
+        return;
+    }
+    let ids: Vec<i64> = inputs.iter().map(|i| i.id).collect();
+    let style = inputs[0].style;
+    let task = Task {
+        kind: TaskKind::Overview,
+        system: system.to_string(),
+        user: prompt::overview(inputs),
+        ids: ids.clone(),
+        translate: false,
+        style,
+    };
+    let reply = match provider.complete(&task) {
+        Ok(reply) => reply,
+        Err(e) => {
+            out.error = Some(e);
+            return;
+        }
+    };
+    out.usages.push(reply.usage);
+    let refused = matches!(reply.answer, Answer::Refused(_));
+    let checked = match reply.answer {
+        Answer::Text(text) => check::overview(&text, &ids, style).ok(),
+        Answer::Refused(_) | Answer::Truncated(_) => None,
+    };
+    match checked {
+        Some(items) => {
+            out.missing
+                .extend(ids.iter().filter(|id| !items.iter().any(|i| i.id == **id)));
+            out.items.extend(items);
+        }
+        None if inputs.len() == 1 => {
+            if refused {
+                out.refused.push(ids[0]);
+            } else {
+                out.failed.push(ids[0]);
+            }
+        }
+        None => {
+            let (left, right) = inputs.split_at(inputs.len().div_ceil(2));
+            run_packet(provider, system, left, out);
+            run_packet(provider, system, right, out);
+        }
+    }
+}
+
+/// What one packet (with its halves) brought.
+#[derive(Default)]
+struct PacketOutcome {
+    usages: Vec<Usage>,
+    items: Vec<Overview>,
+    /// In an answer, but not (validly) for these.
+    missing: Vec<i64>,
+    refused: Vec<i64>,
+    /// A single article whose answer was cut off or broken.
+    failed: Vec<i64>,
+    error: Option<AiError>,
+}
+
+struct Ctx<'a> {
+    db: &'a Db,
+    provider: &'a dyn Provider,
+    settings: &'a AiSettings,
+    system: &'a str,
+    now: i64,
+}
+
+impl Ctx<'_> {
+    fn input(&self, row: &AiRow) -> Input {
+        Input {
+            id: row.id,
+            title: row.title.clone(),
+            content: row.content.clone(),
+            source: row.source_title.clone(),
+            category: row.category.clone(),
+            same_language: self.same_language(row),
+            style: self.settings.style(&row.category),
+            rating: row.rating,
+        }
+    }
+
+    /// The article is in the target language (as its feed says, or as
+    /// guessed): keep its title, no reading version.
+    fn same_language(&self, row: &AiRow) -> bool {
+        super::same_language(
+            self.settings,
+            row.language.as_deref(),
+            &row.title,
+            &row.content,
+        )
+    }
+
+    fn count(&self, usage: Usage) -> Result<(), String> {
+        self.db
+            .add_usage(&month_key(self.now), usage, super::cost_chf(usage))
+            .map_err(fail)
+    }
+
+    /// The opened article. `true` if it asked something. Prepared in
+    /// another style and still without reading help: both again in the
+    /// style it has now (the user opened it).
+    fn priority(&self, row: &AiRow, report: &mut StepReport) -> Result<bool, String> {
+        let input = self.input(row);
+        let other_style = row.ai_style != Some(input.style);
+        match (row.overview, row.summary) {
+            (JobState::Pending, _) | (JobState::Done, JobState::Pending) if other_style => {
+                let task = reading_task(self.system, &input, true);
+                let reply = self.provider.complete(&task);
+                self.save_full(row, task.translate, input.style, reply, report)?;
+                Ok(true)
+            }
+            (JobState::Done, JobState::Pending) => {
+                let task = reading_task(self.system, &input, false);
+                let reply = self.provider.complete(&task);
+                self.save_reading(row.id, task.translate, input.style, reply, report)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn save_packet(&self, out: PacketOutcome, report: &mut StepReport) -> Result<(), String> {
+        report.requests += out.usages.len();
+        for usage in out.usages {
+            self.count(usage)?;
+        }
+        for item in &out.items {
+            let keep = self
+                .db
+                .ai_article(item.id)
+                .map_err(fail)?
+                .is_some_and(|row| self.same_language(&row));
+            self.db.save_overview(item, keep, self.now).map_err(fail)?;
+            report.saved += 1;
+        }
+        for id in out.missing.iter().chain(&out.failed) {
+            self.db.missed_overview(*id, self.now).map_err(fail)?;
+        }
+        for id in &out.refused {
+            self.db
+                .set_overview_state(*id, JobState::Refused, self.now)
+                .map_err(fail)?;
+            report.refused += 1;
+        }
+        if let Some(e) = out.error {
+            report.stop = Some(Stop::Error(e));
+        }
+        Ok(())
+    }
+
+    fn save_reading(
+        &self,
+        id: i64,
+        translate: bool,
+        style: Style,
+        reply: Result<super::Reply, AiError>,
+        report: &mut StepReport,
+    ) -> Result<(), String> {
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(e) => {
+                report.stop = Some(Stop::Error(e));
+                return Ok(());
+            }
+        };
+        report.requests += 1;
+        self.count(reply.usage)?;
+        let help = match reply.answer {
+            Answer::Text(text) => check::reading(&text, translate, style).ok(),
+            // Cut off in the reading version: „Für dich“ stays, the reader
+            // shows the original (not asked again: it would be cut again).
+            Answer::Truncated(text) => text
+                .as_deref()
+                .and_then(|t| check::salvage(t, None, style))
+                .map(|(_, help)| help),
+            Answer::Refused(_) => {
+                report.refused += 1;
+                return self
+                    .db
+                    .set_summary_state(id, JobState::Refused, self.now)
+                    .map_err(fail);
+            }
+        };
+        match help {
+            Some(help) => {
+                self.db.save_reading(id, &help, self.now).map_err(fail)?;
+                report.saved += 1;
+                Ok(())
+            }
+            None => self
+                .db
+                .set_summary_state(id, JobState::Failed, self.now)
+                .map_err(fail),
+        }
+    }
+
+    fn save_full(
+        &self,
+        row: &AiRow,
+        translate: bool,
+        style: Style,
+        reply: Result<super::Reply, AiError>,
+        report: &mut StepReport,
+    ) -> Result<(), String> {
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(e) => {
+                report.stop = Some(Stop::Error(e));
+                return Ok(());
+            }
+        };
+        report.requests += 1;
+        self.count(reply.usage)?;
+        let checked = match reply.answer {
+            Answer::Text(text) => check::full(&text, row.id, translate, style).ok(),
+            Answer::Truncated(text) => text
+                .as_deref()
+                .and_then(|t| check::salvage(t, Some(row.id), style))
+                .and_then(|(overview, help)| Some((overview?, help))),
+            Answer::Refused(_) => {
+                self.db
+                    .set_overview_state(row.id, JobState::Refused, self.now)
+                    .map_err(fail)?;
+                self.db
+                    .set_summary_state(row.id, JobState::Refused, self.now)
+                    .map_err(fail)?;
+                report.refused += 1;
+                return Ok(());
+            }
+        };
+        match checked {
+            Some((overview, help)) => {
+                self.db
+                    .save_overview(&overview, self.same_language(row), self.now)
+                    .map_err(fail)?;
+                self.db
+                    .save_reading(row.id, &help, self.now)
+                    .map_err(fail)?;
+                report.saved += 1;
+            }
+            None => {
+                self.db.missed_overview(row.id, self.now).map_err(fail)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Runs [`step`] until nothing is left or it stops (tests, `ai_probe`).
+pub fn run_all(
+    db: &Db,
+    provider: &dyn Provider,
+    settings: &AiSettings,
+    now: i64,
+    max_steps: usize,
+) -> Result<StepReport, String> {
+    let mut total = StepReport::default();
+    for _ in 0..max_steps {
+        let r = step(db, provider, settings, None, now)?;
+        total.requests += r.requests;
+        total.saved += r.saved;
+        total.refused += r.refused;
+        total.stop = r.stop;
+        total.more = r.more;
+        if !r.more || total.stop.is_some() {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::fake::Fake;
+    use crate::db::{NewArticle, SeedCategory};
+
+    const SEED: &[SeedCategory] = &[
+        SeedCategory {
+            name: "KI",
+            sources: &[("KI-Blog", "https://ki.example/feed")],
+        },
+        SeedCategory {
+            name: "Security",
+            sources: &[("Sec-News", "https://sec.example/feed")],
+        },
+    ];
+    const NOW: i64 = 1_800_000_000;
+
+    fn article(n: usize, title: &str, age_secs: i64) -> NewArticle {
+        NewArticle {
+            guid: format!("g{n}"),
+            link: None,
+            title: title.into(),
+            content: format!("Text zu {title}. Zweiter Satz."),
+            published: Some(NOW - age_secs),
+            image: None,
+        }
+    }
+
+    /// `ki` articles in source 1 (KI), `sec` in source 2 (Security), all
+    /// within the window, plus one old one.
+    fn db_with(ki: usize, sec: usize) -> Db {
+        let mut db = Db::open_in_memory().unwrap();
+        db.seed(SEED).unwrap();
+        let ki: Vec<_> = (0..ki)
+            .map(|n| article(n, &format!("Modell {n}"), n as i64 * 60))
+            .collect();
+        let sec: Vec<_> = (0..sec)
+            .map(|n| article(1000 + n, &format!("Lücke {n}"), 3600 + n as i64 * 60))
+            .collect();
+        db.insert_articles(1, &ki, NOW).unwrap();
+        db.insert_articles(2, &sec, NOW).unwrap();
+        db.insert_articles(1, &[article(9999, "Alt", WINDOW_SECS + 10)], NOW)
+            .unwrap();
+        db
+    }
+
+    fn settings() -> AiSettings {
+        AiSettings {
+            products: vec!["Exchange".into()],
+            ..AiSettings::default()
+        }
+    }
+
+    #[test]
+    fn pakete_zu_25_security_zuerst_nur_7_tage() {
+        let db = db_with(40, 30);
+        let fake = Fake::inventing();
+        let report = step(&db, &fake, &settings(), None, NOW).unwrap();
+        assert!(report.more);
+        assert_eq!(report.requests, 2);
+        // Ein Paket hält nur eine Art: zuerst die 30 aus „Security“.
+        assert_eq!(report.saved, 30);
+        let tasks = fake.tasks();
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks.iter().all(|t| t.kind == TaskKind::Overview));
+        assert!(tasks.iter().all(|t| t.style == Style::Security));
+        let mut sizes: Vec<usize> = tasks.iter().map(|t| t.ids.len()).collect();
+        sizes.sort();
+        assert_eq!(sizes, [5, 25]);
+        let rows = db.ai_rows(0).unwrap();
+        let sec_done = rows
+            .iter()
+            .filter(|r| r.category == "Security" && r.overview == JobState::Done)
+            .count();
+        assert_eq!(sec_done, 30);
+        // Dann „KI“ als News: 25 + 15.
+        step(&db, &fake, &settings(), None, NOW).unwrap();
+        let tasks = fake.tasks();
+        assert!(tasks[2..].iter().all(|t| t.style == Style::News));
+        assert!(tasks[2].user.contains("Art „News“"));
+        let mut sizes: Vec<usize> = tasks[2..].iter().map(|t| t.ids.len()).collect();
+        sizes.sort();
+        assert_eq!(sizes, [15, 25]);
+        // Der Rest (auch die Lesehilfen für 40 ⭐), dann nichts mehr; der
+        // alte Artikel bleibt offen.
+        let total = run_all(&db, &fake, &settings(), NOW, 60).unwrap();
+        assert!(!total.more);
+        let rows = db.ai_rows(0).unwrap();
+        let old = rows.iter().find(|r| r.title == "Alt").unwrap();
+        assert_eq!(old.overview, JobState::Pending);
+        assert!(
+            rows.iter()
+                .filter(|r| r.title != "Alt")
+                .all(|r| r.overview == JobState::Done)
+        );
+        // Verbrauch gezählt.
+        let month = db.month_usage(&month_key(NOW)).unwrap();
+        assert_eq!(month.requests as usize, fake.tasks().len());
+        assert!(month.cost_chf > 0.0);
+    }
+
+    #[test]
+    fn ablehnung_halbiert_bis_zum_einzelnen() {
+        let db = db_with(0, 8);
+        let fake = Fake::inventing().refuse_titles("Lücke 5");
+        let report = step(&db, &fake, &settings(), None, NOW).unwrap();
+        // 8 → 4+4 → (2+2) → (1+1): 1 + 2 + 2 + 2 = 7 Anfragen.
+        assert_eq!(report.requests, 7);
+        assert_eq!(report.refused, 1);
+        assert_eq!(report.saved, 7);
+        let rows = db.ai_rows(0).unwrap();
+        let refused = rows.iter().find(|r| r.title == "Lücke 5").unwrap();
+        assert_eq!(refused.overview, JobState::Refused);
+        // Wird nicht wiederholt.
+        let before = fake.tasks().len();
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        assert!(
+            fake.tasks()[before..]
+                .iter()
+                .all(|t| !t.ids.contains(&refused.id))
+        );
+    }
+
+    #[test]
+    fn lesehilfe_fuer_rot_und_gelb_rot_zuerst() {
+        let mut db = db_with(0, 0);
+        db.insert_articles(
+            2,
+            &[
+                article(1, "Neue Funktion in Teams", 10),
+                article(2, "Exchange: Lücke wird aktiv ausgenutzt", 20),
+                article(3, "Patch für Exchange", 30),
+                article(4, "Wetterbericht", 40),
+            ],
+            NOW,
+        )
+        .unwrap();
+        let fake = Fake::inventing();
+        // Nach dem Überblick: 🔴 vor 🟡 (zwei laufen gleichzeitig, die
+        // Reihenfolge der Anfragen selbst ist daher offen).
+        step(&db, &fake, &settings(), None, NOW).unwrap();
+        let rows = db.ai_rows(0).unwrap();
+        let jobs: Vec<&str> = summary_jobs(&rows, &settings())
+            .iter()
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(
+            jobs,
+            [
+                "Exchange: Lücke wird aktiv ausgenutzt",
+                "Patch für Exchange"
+            ]
+        );
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let tasks = fake.tasks();
+        let summaries: Vec<&Task> = tasks
+            .iter()
+            .filter(|t| t.kind == TaskKind::Reading)
+            .collect();
+        assert_eq!(summaries.len(), 2, "nur 🔴 und 🟡");
+        assert!(summaries.iter().all(|t| t.translate), "englische Quelle");
+        let rows = db.ai_rows(0).unwrap();
+        let by_title = |t: &str| rows.iter().find(|r| r.title == t).unwrap();
+        let critical = by_title("Exchange: Lücke wird aktiv ausgenutzt");
+        assert_eq!(critical.rating, Some(Rating::Critical));
+        assert_eq!(critical.summary, JobState::Done);
+        let a = db.article(critical.id).unwrap().unwrap();
+        assert!(a.assessment_de.unwrap().starts_with("Betrifft dich"));
+        assert!(a.reading_de.unwrap().starts_with("## "));
+        assert_eq!(by_title("Patch für Exchange").summary, JobState::Done);
+        assert_eq!(by_title("Wetterbericht").summary, JobState::Pending);
+    }
+
+    #[test]
+    fn geoeffneter_artikel_zuerst_und_ganz() {
+        let db = db_with(3, 0);
+        let old = db
+            .ai_rows(0)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.title == "Alt")
+            .unwrap();
+        let fake = Fake::inventing();
+        let report = step(&db, &fake, &settings(), Some(old.id), NOW).unwrap();
+        assert_eq!(report.requests, 1);
+        assert!(report.more);
+        assert_eq!(fake.tasks()[0].kind, TaskKind::Full);
+        let a = db.article(old.id).unwrap().unwrap();
+        assert_eq!(a.overview, JobState::Done);
+        assert_eq!(a.summary, JobState::Done);
+        assert!(a.assessment_de.is_some());
+        assert!(a.reading_de.is_some());
+        assert_eq!(a.summary_de, None, "keine Kurzfassung mehr");
+        // Nochmals geöffnet: nichts mehr zu tun, es geht mit dem Rest weiter.
+        let report = step(&db, &fake, &settings(), Some(old.id), NOW).unwrap();
+        assert_eq!(fake.tasks()[1].kind, TaskKind::Overview);
+        assert_eq!(report.saved, 3);
+    }
+
+    #[test]
+    fn budget_aufgebraucht_keine_anfragen() {
+        let db = db_with(5, 0);
+        let fake = Fake::inventing();
+        let mut s = settings();
+        s.budget_chf = 0.0;
+        let report = step(&db, &fake, &s, None, NOW).unwrap();
+        assert_eq!(report.stop, Some(Stop::Budget));
+        assert!(fake.tasks().is_empty());
+        // Budget knapp: ein Schritt, dann Schluss.
+        s.budget_chf = 0.000_001;
+        run_all(&db, &fake, &s, NOW, 10).unwrap();
+        assert_eq!(fake.tasks().len(), 1);
+        // Neuer Monat: es geht weiter.
+        let next_month = NOW + 31 * 86_400;
+        assert!(!budget_used_up(&db, &s, next_month).unwrap());
+    }
+
+    #[test]
+    fn fehler_stoppt_und_laesst_offen() {
+        let db = db_with(5, 0);
+        let fake = Fake::inventing();
+        fake.fail_with(AiError::Unauthorized);
+        let report = step(&db, &fake, &settings(), None, NOW).unwrap();
+        assert_eq!(report.stop, Some(Stop::Error(AiError::Unauthorized)));
+        assert!(!report.more);
+        assert_eq!(status(&db, &settings(), NOW).unwrap().open, 5);
+        assert_eq!(db.month_usage(&month_key(NOW)).unwrap().requests, 0);
+    }
+
+    #[test]
+    fn fehlende_und_abgeschnittene_werden_wiederholt_dann_aufgegeben() {
+        let db = db_with(1, 0);
+        let fake = Fake::inventing().truncate_titles("Modell 0");
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let row = db
+            .ai_rows(0)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.title == "Modell 0")
+            .unwrap();
+        assert_eq!(row.overview, JobState::Failed);
+        assert_eq!(fake.tasks().len(), crate::db::MAX_TRIES as usize);
+    }
+
+    #[test]
+    fn deutsche_quelle_behaelt_titel() {
+        let db = db_with(1, 0);
+        db.set_source_language(1, Some("de")).unwrap();
+        let fake = Fake::inventing();
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        assert!(fake.tasks()[0].user.contains("same_language=\"yes\""));
+        let list = db.articles(crate::db::Filter::All, 10).unwrap();
+        let row = list
+            .iter()
+            .find(|r| r.original_title == "Modell 0")
+            .unwrap();
+        assert_eq!(row.title_de, None);
+        assert_eq!(row.title, "Modell 0");
+    }
+
+    #[test]
+    fn deutsche_quelle_ohne_lesefassung() {
+        let mut db = db_with(0, 0);
+        db.set_source_language(2, Some("de")).unwrap();
+        db.insert_articles(
+            2,
+            &[article(1, "Exchange: Lücke wird aktiv ausgenutzt", 10)],
+            NOW,
+        )
+        .unwrap();
+        let fake = Fake::inventing();
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let reading: Vec<Task> = fake
+            .tasks()
+            .into_iter()
+            .filter(|t| t.kind == TaskKind::Reading)
+            .collect();
+        assert_eq!(reading.len(), 1);
+        assert!(!reading[0].translate);
+        assert!(reading[0].user.contains("ohne Lesefassung"));
+        let id = reading[0].ids[0];
+        let a = db.article(id).unwrap().unwrap();
+        assert_eq!(a.summary, JobState::Done);
+        assert!(a.assessment_de.is_some());
+        assert_eq!(a.reading_de, None);
+    }
+
+    #[test]
+    fn abgeschnittene_lesefassung_behaelt_einschaetzung() {
+        let mut db = db_with(0, 0);
+        db.insert_articles(
+            2,
+            &[
+                article(1, "Exchange: Lücke wird aktiv ausgenutzt (lang)", 10),
+                article(2, "Veraltet (lang)", WINDOW_SECS + 100),
+            ],
+            NOW,
+        )
+        .unwrap();
+        let fake = Fake::inventing().truncate_reading("(lang)");
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let rows = db.ai_rows(0).unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r.title.starts_with("Exchange"))
+            .unwrap();
+        let a = db.article(row.id).unwrap().unwrap();
+        assert_eq!(a.summary, JobState::Done, "nicht nochmals fragen");
+        assert!(a.assessment_de.is_some());
+        assert_eq!(a.reading_de, None, "Original zeigen");
+        // Geöffnet (Überblick und Lesehilfe zusammen): genauso.
+        let old = rows
+            .iter()
+            .find(|r| r.title.starts_with("Veraltet"))
+            .unwrap();
+        step(&db, &fake, &settings(), Some(old.id), NOW).unwrap();
+        let a = db.article(old.id).unwrap().unwrap();
+        assert_eq!(a.overview, JobState::Done);
+        assert_eq!(a.summary, JobState::Done);
+        assert!(a.assessment_de.is_some());
+        assert_eq!(a.reading_de, None);
+    }
+
+    #[test]
+    fn status_zaehlt_offenes_und_kosten() {
+        let db = db_with(3, 2);
+        let s = status(&db, &settings(), NOW).unwrap();
+        assert_eq!(s.open, 5);
+        assert_eq!(s.month_cost_chf, 0.0);
+        let fake = Fake::inventing();
+        ping(&db, &fake, NOW).unwrap();
+        assert!(status(&db, &settings(), NOW).unwrap().month_cost_chf > 0.0);
+        assert_eq!(month_key(NOW).len(), 7);
+    }
+
+    #[test]
+    fn news_wichtige_bekommen_lesehilfe() {
+        let mut db = db_with(0, 0);
+        db.insert_articles(
+            1,
+            &[
+                article(1, "Neues Modell Claude 9 ist da", 10),
+                article(2, "Studie zu Chatbots", 20),
+                article(3, "Exchange: Lücke wird aktiv ausgenutzt", 30),
+            ],
+            NOW,
+        )
+        .unwrap();
+        let fake = Fake::inventing();
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let rows = db.ai_rows(0).unwrap();
+        let by_title = |t: &str| rows.iter().find(|r| r.title == t).unwrap();
+        let model = by_title("Neues Modell Claude 9 ist da");
+        assert!(model.important);
+        assert_eq!(model.ai_style, Some(Style::News));
+        assert_eq!(model.summary, JobState::Done, "⭐ bekommt Lesehilfe");
+        let a = db.article(model.id).unwrap().unwrap();
+        assert!(a.marks.contains(&crate::ai::Mark::NewModel));
+        assert!(a.technical_de.is_some());
+        assert_eq!(a.rating, None);
+        assert_eq!(by_title("Studie zu Chatbots").summary, JobState::Pending);
+        // News kennen kein Profil und kein Sicherheitsnetz.
+        let exchange = by_title("Exchange: Lücke wird aktiv ausgenutzt");
+        assert_eq!(exchange.rating, None);
+        assert_eq!(exchange.summary, JobState::Pending);
+        let readings: Vec<Task> = fake
+            .tasks()
+            .into_iter()
+            .filter(|t| t.kind == TaskKind::Reading)
+            .collect();
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].style, Style::News);
+    }
+
+    #[test]
+    fn wechsel_der_art_nur_nach_rueckfrage() {
+        let db = db_with(3, 2);
+        let fake = Fake::inventing();
+        // Wie vor 0.3.5: alles als Sicherheit.
+        let mut old = settings();
+        old.set_category("KI", Style::Security, "");
+        run_all(&db, &fake, &old, NOW, 10).unwrap();
+        assert!(restyles(&db, &old, NOW).unwrap().is_empty());
+        // Mit 0.3.5 ist „KI“ News: fragen, nicht still neu machen.
+        let now_settings = settings();
+        let asked = restyles(&db, &now_settings, NOW).unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].category, "KI");
+        assert_eq!(asked[0].style, Style::News);
+        assert_eq!(asked[0].articles, 3, "der alte zählt nicht");
+        let before = fake.tasks().len();
+        let report = run_all(&db, &fake, &now_settings, NOW, 10).unwrap();
+        assert_eq!(report.requests, 0, "nichts ohne Rückfrage");
+        assert_eq!(fake.tasks().len(), before);
+        assert_eq!(status(&db, &now_settings, NOW).unwrap().open, 0);
+        // Geöffnet: der Artikel kommt in der neuen Art, ganz.
+        let rows = db.ai_rows(0).unwrap();
+        let opened = rows
+            .iter()
+            .find(|r| r.title == "Modell 0" && r.summary == JobState::Pending)
+            .unwrap();
+        step(&db, &fake, &now_settings, Some(opened.id), NOW).unwrap();
+        let last = fake.tasks().pop().unwrap();
+        assert_eq!(last.kind, TaskKind::Full);
+        assert_eq!(last.style, Style::News);
+        let a = db.article(opened.id).unwrap().unwrap();
+        assert_eq!(a.ai_style, Some(Style::News));
+        assert_eq!(restyles(&db, &now_settings, NOW).unwrap()[0].articles, 2);
+        // Ja gesagt: die übrigen kommen in der neuen Art.
+        for r in restyles(&db, &now_settings, NOW).unwrap() {
+            db.restyle(r.category_id, r.style, NOW - WINDOW_SECS)
+                .unwrap();
+        }
+        run_all(&db, &fake, &now_settings, NOW, 10).unwrap();
+        assert!(restyles(&db, &now_settings, NOW).unwrap().is_empty());
+        let rows = db.ai_rows(0).unwrap();
+        assert!(
+            rows.iter()
+                .filter(|r| r.category == "KI" && r.title != "Alt")
+                .all(|r| r.ai_style == Some(Style::News))
+        );
+        assert!(
+            rows.iter()
+                .filter(|r| r.category == "Security")
+                .all(|r| r.ai_style == Some(Style::Security))
+        );
+    }
+}

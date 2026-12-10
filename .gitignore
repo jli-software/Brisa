@@ -1,0 +1,14 @@
+/target/
+*.exe
+.env
+.claude/
+release-output/
+/dist/
+
+# Agent files and the private plan live outside the repository
+# (symlinked locally): AGENTS.md, CLAUDE.md, SESSION_HANDOFF.md, plans, prompts.
+/AGENTS.md
+/CLAUDE.md
+/SESSION_HANDOFF.md
+/docs/plan-*.md
+/docs/prompts/

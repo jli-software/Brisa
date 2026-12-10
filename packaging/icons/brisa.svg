@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Brisa: three lines of a breeze, the middle one ends in a red dot
+       (something brisant). Colors from the theme „Brisa Dunkel“. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#212730"/>
+      <stop offset="1" stop-color="#14181d"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <rect x="16.5" y="16.5" width="479" height="479" rx="107.5" fill="none" stroke="#2b323c" stroke-width="3"/>
+  <g fill="none" stroke-linecap="round" stroke-width="38">
+    <path d="M104 190 H300 a52 52 0 1 0 -52 -52" stroke="#5cb8c4"/>
+    <path d="M104 268 H340" stroke="#5cb8c4" opacity="0.85"/>
+    <path d="M104 346 H286 a52 52 0 1 1 -52 52" stroke="#5cb8c4" opacity="0.7"/>
+  </g>
+  <circle cx="410" cy="268" r="30" fill="#e5736b"/>
+</svg>

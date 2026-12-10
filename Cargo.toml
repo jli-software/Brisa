@@ -1,0 +1,19 @@
+# Brisa: `core` (sources, fetching, parsing, database – no GUI) and `app`
+# (GPUI interface, binary `brisa`).
+[workspace]
+resolver = "3"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/jli-software/Brisa"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = true
+panic = "abort"

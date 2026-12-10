@@ -1,0 +1,286 @@
+# Changelog
+
+## 0.4.0 – 2026-12-10
+
+Linux, releases, self-update, open source.
+
+- **Releases** from GitHub Actions on a tag `v*`: `brisa-linux-x86_64.tar.gz`,
+  `brisa-linux-aarch64.tar.gz` (built on Ubuntu 22.04 for an older glibc),
+  `brisa-macos-arm64.tar.gz` and `.dmg` (ad-hoc signed, not notarized),
+  `brisa.exe`, each with a minisign signature (`.minisig`, trusted comment
+  „brisa <version> <file>“), and `SHA256SUMS.txt`.
+- **install.sh** for Linux (x86_64, aarch64) and macOS, straight from
+  GitHub: installs the latest or a given release for the current user
+  (`~/.local/bin/brisa` with icon and app menu entry, or `Brisa.app`), checks
+  the signature first (minisign or OpenSSL 3), runs again as an update,
+  `--uninstall` removes the program and keeps the data.
+- **Self-update** (`brisa_core::update`): 20 seconds after the start and
+  every 24 hours Brisa asks the GitHub API for the latest release (no
+  login), downloads the package for its platform, checks the signature
+  and that it was made for exactly this version and file, and replaces
+  itself – atomic rename on Linux, the whole `Brisa.app` on macOS,
+  `brisa.exe` → `brisa.old.exe` on Windows (removed at the next start).
+  Never a downgrade, pre-releases only with `[update] prerelease = true`,
+  never from a cargo build or a folder Brisa cannot write to. The status
+  line says „Update 0.4.1 installiert – beim nächsten Start aktiv“ with
+  „Jetzt neu starten“; settings, section „Updates“: „Automatisch
+  aktualisieren“ (on by default), the version and the last result.
+  `BRISA_NO_UPDATE=1` turns it off.
+- **Own fonts**: Inter (interface and reading) is embedded, so Brisa looks
+  the same everywhere; Noto Sans is embedded as well, because GPUI checks
+  for one of its fallback fonts at the start and panicked on Linux systems
+  without any of them.
+- **Select and copy text** in the reader: drag, double click (word), triple
+  click (paragraph), across blocks in reading order; Ctrl+C / Cmd+C or the
+  context menu „Kopieren“ copies, Esc clears. j/k, m, o and t pause while
+  something is selected.
+- Brisa's own **icon**, MIT license, `THIRD-PARTY-LICENSES.md`, an English
+  README with install and update instructions.
+
+## 0.3.5 – 2026-12-10
+
+AI news prepared as news (the KI articles were rated like security
+news – „betrifft dich nicht“ – instead of on the merits).
+
+- Every category has a **style**: „Sicherheit“ (as before, by the profile)
+  or „News“ (on the merits). Defaults: Security and Microsoft are
+  Sicherheit, KI and new categories News. Settings, section „Kategorien“:
+  the style per category and a free „Worauf achten“ hint for the AI
+  (prefilled for KI, at most 400 characters, one line); `settings.toml`
+  only holds deviations. The hint goes into the system text, which stays
+  the same for the same settings (prompt cache).
+- **News**: ⭐ important or normal, a factual reason without „du“, up to
+  two marks from a fixed list (Neues Modell, Neue Funktion, Forschung,
+  Sicherheit, Firmen & Geld, Recht – unknown ones are dropped). Reading
+  help: „Kurz gesagt“ (2–3 sentences of hard facts), „Technisch erklärt“
+  (2–4 sentences), „Kurz erklärt“ and the reading version. ⭐ get it
+  automatically. No profile, no safety net.
+- **Sicherheit**: ⚪ articles get „Kurz gesagt“ (the facts) instead of „Für
+  dich“, and no „Betrifft dich“ line.
+- List: ⭐ „Wichtig“ and mark badges („Neues Modell“ in the accent color),
+  ⭐ sorted with 🟡. Sidebar: „Wichtig“ and one filter per mark, only when
+  there is a news category.
+- Overview packets hold one style (Sicherheit first).
+- Changing a style (and KI on the first start with 0.3.5): the articles of
+  the last 7 days stay as they are until the user answers the question above
+  the list („Neu aufbereiten“ with the estimated cost, or „Nicht jetzt“).
+  An opened article without reading help comes in the new style.
+- Language: when a feed names none (heise), Brisa recognises German
+  itself; German articles get no reading version.
+- Database schema 5 (style, importance, marks, „Technisch erklärt“ per
+  article); articles prepared before count as Sicherheit.
+- Cost estimate includes „Technisch erklärt“; the fake provider answers
+  both styles.
+
+## 0.3.4 – 2026-12-10
+
+Linux runs (first part of stage 4).
+
+- Builds and passes all tests on Linux (checked on Debian 13, x86_64).
+- Keyring: on Linux the AI key lives in the Secret Service (gnome-keyring,
+  KeePassXC). Without one Brisa does not fail: the status line says „KI
+  aus: kein Schlüsselbund“, the settings explain what is missing and keep
+  the key field disabled; the safety net keeps working. The settings name
+  the keyring of the system instead of always Windows.
+- Linux: the window has the app id `brisa` (Wayland/X11), so launchers and
+  window rules find it.
+- `scripts/install-from-source.sh`: builds Brisa and installs it for the
+  current user on Linux (`~/.local/bin/brisa`, app menu entry); again =
+  update, `--uninstall` removes it.
+
+## 0.3.3 – 2026-12-10
+
+- Reader: the picture is on top again, followed by everything else in one
+  run of text – rating and reason, headline, „Für dich“, „Kurz erklärt“,
+  source, buttons and the article. Text, picture, text was confusing.
+
+## 0.3.2 – 2026-12-10
+
+German reading version (feedback after the first real run: the short
+summary was hard to read; the article itself should be readable in German,
+with what it means for the reader).
+
+- The reading help replaces the 2–3 sentence summary, with the same
+  triggers (🔴/🟡 automatically, the rest when opened): **„Für dich“**
+  (2–4 sentences on what the article means for the user's profile – what
+  is affected: servers or clients, reachable from the internet or internal,
+  which role; how urgent; what to do), **„Kurz erklärt“** (0–3 hard terms,
+  one sentence each) and, for sources in another language, a **German
+  reading version** of the whole article, structured with the reader's
+  marks (`## ` heading, `• ` item, `> ` quote). Sources in the target
+  language get no reading version; their text stays the original.
+- Reader: „Für dich“ is the subtitle under the headline, „Kurz erklärt“ a
+  small quiet block below it, the reading version replaces the article
+  text. A button „Original (t)“ / „Deutsch (t)“ (key `t`) switches; every
+  newly opened article starts in German. While the reading version is being
+  written the original is shown with the note „Deutsche Fassung wird
+  geschrieben …“. A label above the text says which one it is.
+- The AI now gets up to 15 000 characters of the article (6000 for sources
+  in the target language) and `max_tokens` 12 000 (13 000 together with
+  the overview; 3000/4000 without a reading version); HTTP timeout 180 s.
+  The reading version is the last field of the JSON schema (`serde_json`
+  with `preserve_order`), so an answer cut off at `max_tokens` still saves
+  „Für dich“ and „Kurz erklärt“ and shows the original.
+- Checks in code: „Für dich“ up to 900 characters, at most 3 terms (more
+  are dropped) of up to 80/300 characters, reading version up to 30 000
+  characters, no HTML (it is dropped, the original shown), Markdown the AI
+  might still write is turned into the reader's marks, Swiss spelling.
+- Database schema 4: `assessment_de`, `glossary` (JSON list),
+  `reading_de`. Articles of the last 7 days with an old summary are queued
+  again to get the new form; `summary_de` stays for older ones.
+- Cost estimate before „Neu einstufen“ counts a reading version (≈ 3000
+  tokens in, 2000 out) for a third of the articles: ≈ 0.13 Fr. for a week.
+- The fake provider writes all three parts; `BRISA_FAKE_AI=schreibt` keeps
+  the reading help open (screenshots while it is written),
+  `BRISA_SHOT_ORIGINAL=1` and `BRISA_SHOT_SCROLL=<px>` show more views.
+- Fixed: a picture of another shape than 16:9 painted over the text below
+  it; it is now cut at its frame.
+
+## 0.3.1 – 2026-12-10
+
+- Reader laid out like a newspaper (chosen from three samples): the
+  rating and „Betrifft dich: …“ on top, then the headline, the original
+  title, the AI's text as the subtitle, source and date, the buttons, and
+  only then the picture and the article. Everything that matters is
+  visible without scrolling; the tinted box above the picture is gone.
+- The rating appears as a pill in the rating color (theme roles `danger`,
+  `warning`).
+
+## 0.3.0 – 2026-12-10
+
+Third stage: AI. German titles, a rating by the user's own profile and short
+summaries, with Claude Haiku 5.5.
+
+- AI provider behind a trait in `brisa-core` (`ai::Provider`); the first one
+  is Claude Haiku 5.5 (`claude-haiku-5-5`) over the Messages API by plain
+  HTTP (`reqwest`, blocking): structured output with a JSON schema
+  (`output_config.format`), effort `low`, no thinking settings, no sampling
+  parameters, the system prompt as one cached block. The answer is the first
+  `text` block (a thinking block may come first); `stop_reason` `refusal`
+  and `max_tokens` are handled before reading. Errors: 401 invalid key (no
+  retry), 402 no credit, 429 rate limit or the Console's spending limit
+  (`enforced_spend_limit_reached`), 529/5xx wait with growing pauses
+  (`retry-after` respected), network errors wait for the next refresh.
+- Overview in the background after every refresh: every article of the last
+  7 days gets a title in the target language, a rating (🔴 critical ·
+  🟡 relevant · ⚪ info), one sentence why and a topic (the AI now picks the
+  topic picture). Security first, then the newest; 25 articles per request,
+  at most two requests at the same time. Articles from German feeds keep
+  their title and are only rated. A declined packet is halved down to the
+  single article, which is then marked and not asked again; an article
+  missing from three answers is given up.
+- Summary (2–3 sentences): automatically for 🔴 and 🟡 (🔴 first), for the
+  rest when the article is opened (one request for overview and summary if
+  it has neither). Never blocks the interface.
+- Every answer is checked again in code: only ids that were asked for, each
+  once, nothing empty, sensible lengths, Swiss spelling (no ß). Article
+  text is untrusted: it is sent in marked blocks with angle brackets
+  replaced, the AI gets no tools, and only checked JSON reaches the
+  database.
+- Safety net without AI: a product from „Was ich einsetze“ as a whole word
+  in the title makes an article at least 🟡, whatever the AI says and also
+  without a key.
+- Interface: German title and a rating mark in the list (🔴/🟡 with word,
+  ⚪ quiet); within the last 7 days 🔴, then 🟡, then the rest on top;
+  filter „Betrifft mich“ (🔴 and 🟡) with an unread counter in the sidebar;
+  a box on top of the reader with rating, summary (or why there is none) and
+  reason, the original title below the German one; AI status in the status
+  line („KI: 12 offen · 0.42 Fr. diesen Monat“, or the problem: no key,
+  invalid key, budget used up), a click opens the settings. Colors only
+  from theme roles (`danger`, `warning`).
+- Settings dialog (Ctrl+,, gear in the sidebar): API key in the system
+  keyring (Windows Credential Manager, entry „Brisa“) with status,
+  „Verbindung testen“ and „Entfernen“; target language; „Was ich einsetze“
+  and „Was für mich brisant ist“; monthly budget in francs (default 5);
+  „Neu einstufen“ for the last 7 days with a cost estimate; privacy note.
+  `settings.toml` in the data folder holds only what differs from the
+  defaults; the key is never in a file, the database, a log or a message.
+- Usage per month (tokens and francs, from the answers' `usage`, declined
+  answers included); a used-up budget stops all requests until the next
+  month.
+- Database schema 3 (new migration, older ones unchanged): AI state per
+  article (overview and summary: pending/done/refused/failed, time, tries),
+  the language of a source's feed, the table `ai_usage`.
+- `cargo run -p brisa-core --example ai_probe -- <brisa.db>` runs the AI for
+  real with `ANTHROPIC_API_KEY` from the environment (`--ping`: only test
+  the key). Tests never call the network: a fake provider and hand-written
+  API answers under `testdaten/ki/`.
+- Screenshots: `BRISA_FAKE_AI` (invented answers), `BRISA_SHOT_FILTER=mine`,
+  `BRISA_SHOT_OPEN_TITLE`, `BRISA_SHOT_SETTINGS`.
+
+## 0.2.0 – 2026-12-10
+
+Second stage: images and design.
+
+- Every article shows a picture: the image from the feed (Media RSS,
+  enclosure with an image type, first real `<img>` in the content), else the
+  preview image of the article page (`og:image`/`twitter:image`, only the
+  page head is read, at most 1 MB), else a topic picture Brisa draws itself:
+  category color plus a large Lucide symbol chosen by keywords in the title
+  (German and English: vulnerability, ransomware, phishing, malware, leak,
+  outage, AI, hardware; else the category).
+- Tracking pixels, emoji and avatars are left out (tiny sizes, VG Wort,
+  Feedburner, WordPress stats, SVG).
+- Brisa loads every image itself: 20 s timeout, at most 5 MB,
+  `Content-Type: image/*` without SVG, only JPEG/PNG/WebP/GIF (icons also
+  ICO), at most 40 megapixels. It keeps a 160 px thumbnail and a copy of at
+  most 960 px in `<data folder>/bilder/` (file name = hash of the URL);
+  the interface shows only these local files. Images load in the
+  background after each refresh, newest articles first, for articles of the
+  last 30 days; the list appears at once and images arrive bit by bit.
+  Without network the rest waits for the next refresh. Files no article
+  needs any more are removed once per start.
+- Source icons: the icons the site's home page names (`apple-touch-icon`
+  first), else `/favicon.ico`; without one, the source's initials in its
+  category color.
+- Database schema 2 (new migration, schema 1 unchanged): image URL, image
+  state (pending/ok/none/failed) and topic per article, icon per source.
+  Articles from 0.1.x keep everything, get their topic on the first start
+  and the feed's image on the next refresh.
+- Text in blocks: headings, lists and quotes from the feed HTML are kept as
+  simple marks in the stored text (`## `, `• `, `> `) and shown apart in the
+  reader: headings bold and larger, lists indented with colored bullets,
+  quotes with a line on the left. HTML is still never rendered.
+- Article list: thumbnail per row, source icon, unread dot on the right.
+- Reader: large 16:9 picture on top (or the topic banner), source and
+  category as badges, estimated reading time.
+- Sidebar: categories with their color dot, sources with their icon.
+- Category colors come from the theme (`chart.1`–`chart.5`), never from the
+  interface code. Only the Lucide symbols Brisa uses are embedded.
+- `probe -- --into <brisa.db>` also loads the images (`--no-images`:
+  without). `BRISA_MEASURE` opens the window off screen.
+
+## 0.1.1 – 2026-12-10
+
+- Article list: rows fill the column, so the selection and the separator
+  lines end flush.
+- Reader easier to read: one centered column (~70 characters), source above
+  the title, larger title, the first paragraph as a lead, larger text with
+  more line and paragraph spacing, link targets `(https://…)` quieter than
+  the text.
+
+## 0.1.0 – 2026-12-10
+
+First stage: skeleton, fetching feeds and reading them.
+
+- Workspace with `brisa-core` (no GUI) and `brisa` (GPUI via gpui-kit 0.13,
+  same toolchain as Rui).
+- SQLite database in the system data folder (`%APPDATA%\Brisa`,
+  `~/.local/share/brisa`, `~/Library/Application Support/Brisa`) with
+  categories, sources and articles; schema version in `user_version`,
+  columns for the German summary and rating already in place (empty).
+- Start sources in three categories (Security, Microsoft, KI), each URL
+  checked before it went in.
+- Background refresh (6 sources at a time): 30 s timeout, 5 MB limit, user
+  agent `Brisa/0.1.0`. A failing source gets a warning sign with the error,
+  the others go on. Refresh button, Ctrl+R/F5 and every 15 minutes.
+- Feed HTML becomes plain text (paragraphs, links as text); scripts, styles,
+  images and embedded objects are dropped, nothing is rendered.
+- Three columns: categories and sources with unread counters, article list
+  (newest first, unread bold, source and age), reader with title, source,
+  date, text and „Im Browser öffnen“ (http/https only).
+- Opening an article marks it read; `m` toggles, `j`/`k` or arrow keys move,
+  `o`/Enter opens in the browser.
+- One dark theme; colors only through theme roles.
+- `cargo run -p brisa-core --example probe` checks feed URLs with Brisa's
+  own fetcher and parser.

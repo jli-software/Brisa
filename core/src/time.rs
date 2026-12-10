@@ -1,0 +1,71 @@
+//! Dates for the interface: age in the article list, date in the reader.
+
+use chrono::{Datelike as _, Local, TimeZone as _};
+
+/// Short age for the article list: `jetzt`, `5 Min.`, `3 Std.`, `2 T.`,
+/// older than a week the date (`03.11.` or `03.11.25` in another year).
+pub fn age_label(published: i64, now: i64) -> String {
+    let secs = (now - published).max(0);
+    match secs {
+        0..60 => "jetzt".into(),
+        60..3_600 => format!("{} Min.", secs / 60),
+        3_600..86_400 => format!("{} Std.", secs / 3_600),
+        86_400..604_800 => format!("{} T.", secs / 86_400),
+        _ => {
+            let (Some(date), Some(today)) = (local(published), local(now)) else {
+                return String::new();
+            };
+            if date.year() == today.year() {
+                date.format("%d.%m.").to_string()
+            } else {
+                date.format("%d.%m.%y").to_string()
+            }
+        }
+    }
+}
+
+/// Date and time for the reader: `10.12.2026, 14:32`.
+pub fn date_time(ts: i64) -> String {
+    local(ts)
+        .map(|d| d.format("%d.%m.%Y, %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// Time only: `14:32`.
+pub fn clock(ts: i64) -> String {
+    local(ts)
+        .map(|d| d.format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn local(ts: i64) -> Option<chrono::DateTime<Local>> {
+    Local.timestamp_opt(ts, 0).single()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alter_in_kurzform() {
+        // Mitte Juli 2026: 30 Tage zurück bleibt im selben Jahr.
+        let now = 1_784_000_000;
+        assert_eq!(age_label(now, now), "jetzt");
+        assert_eq!(age_label(now + 30, now), "jetzt", "Zukunft zählt als jetzt");
+        assert_eq!(age_label(now - 5 * 60, now), "5 Min.");
+        assert_eq!(age_label(now - 3 * 3600 - 59, now), "3 Std.");
+        assert_eq!(age_label(now - 2 * 86_400, now), "2 T.");
+        let old = age_label(now - 30 * 86_400, now);
+        assert!(old.len() == 6 && old.ends_with('.'), "{old}");
+        let older = age_label(now - 400 * 86_400, now);
+        assert_eq!(older.len(), 8, "{older}");
+    }
+
+    #[test]
+    fn datum_mit_zeit() {
+        let text = date_time(1_800_000_000);
+        assert_eq!(text.len(), "15.01.2027, 08:00".len(), "{text}");
+        assert!(text.contains(", "));
+        assert_eq!(clock(1_800_000_000).len(), 5);
+    }
+}

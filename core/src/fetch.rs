@@ -1,0 +1,239 @@
+//! Fetching over HTTP: timeout, size limit, neutral user agent.
+//!
+//! Three kinds of requests ([`Kind`]): feeds, the head of an article page
+//! (for its preview image) and images.
+
+use std::io::Read as _;
+use std::time::Duration;
+
+/// Largest answer Brisa accepts (feeds, images).
+pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Most of an article page Brisa reads, looking for its head.
+pub const PAGE_MAX_BYTES: u64 = 1024 * 1024;
+/// Whole request, including the body.
+pub const TIMEOUT: Duration = Duration::from_secs(30);
+/// Pages and images: shorter, they only decorate.
+pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(20);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a request is for: decides the accepted types and the limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// RSS/Atom/JSON Feed, at most [`MAX_BYTES`].
+    Feed,
+    /// An HTML page, read only up to `</head>` (at most [`PAGE_MAX_BYTES`]).
+    Page,
+    /// An image: `Content-Type: image/*` without SVG, at most [`MAX_BYTES`].
+    Image,
+}
+
+/// An answer: its `Content-Type` and body.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fetched {
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// Fetches a URL; in the app [`Fetcher::fetch`], in tests a fake.
+pub type FetchFn<'a> = dyn Fn(&str, Kind) -> Result<Fetched, String> + Sync + 'a;
+
+/// Errors that mean „no network right now“: try again later instead of
+/// giving up on an image.
+pub fn is_offline(error: &str) -> bool {
+    error == OFFLINE_TIMEOUT || error == OFFLINE_CONNECT
+}
+
+const OFFLINE_TIMEOUT: &str = "Zeitüberschreitung";
+const OFFLINE_CONNECT: &str = "Keine Verbindung";
+
+/// An HTTP client for feeds. Blocking: call it from a background thread.
+pub struct Fetcher {
+    client: reqwest::blocking::Client,
+}
+
+impl Fetcher {
+    pub fn new() -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .user_agent(crate::user_agent())
+            .timeout(TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .https_only(false)
+            .build()
+            .map_err(|e| format!("HTTP-Client: {e}"))?;
+        Ok(Self { client })
+    }
+
+    /// The body of a feed at `url`, at most [`MAX_BYTES`].
+    pub fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.fetch(url, Kind::Feed).map(|f| f.body)
+    }
+
+    /// Fetches `url` as `kind`.
+    pub fn fetch(&self, url: &str, kind: Kind) -> Result<Fetched, String> {
+        if crate::links::safe_link(url).is_none() {
+            return Err("Nur http- und https-Adressen".into());
+        }
+        let (accept, timeout) = match kind {
+            Kind::Feed => (
+                "application/rss+xml, application/atom+xml, application/feed+json, \
+                 application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5",
+                TIMEOUT,
+            ),
+            Kind::Page => ("text/html, application/xhtml+xml;q=0.9", IMAGE_TIMEOUT),
+            Kind::Image => (
+                "image/webp, image/jpeg, image/png, image/gif;q=0.9",
+                IMAGE_TIMEOUT,
+            ),
+        };
+        let response = self
+            .client
+            .get(url)
+            .header(reqwest::header::ACCEPT, accept)
+            .timeout(timeout)
+            .send()
+            .map_err(describe)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {}", status.as_u16()));
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_ascii_lowercase());
+        check_type(kind, content_type.as_deref())?;
+        let body = match kind {
+            Kind::Page => read_head(response, PAGE_MAX_BYTES)?,
+            Kind::Feed | Kind::Image => {
+                if response.content_length().is_some_and(|n| n > MAX_BYTES) {
+                    return Err(too_big());
+                }
+                read_limited(response, MAX_BYTES)?
+            }
+        };
+        Ok(Fetched { content_type, body })
+    }
+}
+
+/// Is `content_type` right for `kind`? Feeds: anything (servers send all
+/// sorts). Pages: HTML. Images: `image/*`, but never SVG.
+pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> {
+    let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    match kind {
+        Kind::Feed => Ok(()),
+        Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
+        Kind::Page => Err(format!("Keine HTML-Seite ({ct})")),
+        Kind::Image if ct.starts_with("image/") && !ct.contains("svg") => Ok(()),
+        Kind::Image => Err(format!(
+            "Kein Rasterbild ({})",
+            if ct.is_empty() { "ohne Typ" } else { &ct }
+        )),
+    }
+}
+
+/// Reads a page up to its `</head>` (or `<body`), at most `limit` bytes.
+/// A longer page is not an error: the head is what counts.
+pub fn read_head(mut reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    while (body.len() as u64) < limit {
+        let want = chunk.len().min((limit - body.len() as u64) as usize);
+        let n = reader
+            .read(&mut chunk[..want])
+            .map_err(|e| format!("Lesen abgebrochen: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        // Look only at the new part (plus a little before it).
+        let from = body.len().saturating_sub(8);
+        body.extend_from_slice(&chunk[..n]);
+        let window = String::from_utf8_lossy(&body[from..]).to_ascii_lowercase();
+        if window.contains("</head") || window.contains("<body") {
+            break;
+        }
+    }
+    Ok(body)
+}
+
+/// Reads at most `limit` bytes; more is an error, not a cut.
+pub fn read_limited(reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("Lesen abgebrochen: {e}"))?;
+    if body.len() as u64 > limit {
+        return Err(too_big());
+    }
+    Ok(body)
+}
+
+fn too_big() -> String {
+    format!("Antwort grösser als {} MB", MAX_BYTES / 1024 / 1024)
+}
+
+fn describe(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        OFFLINE_TIMEOUT.into()
+    } else if e.is_connect() {
+        OFFLINE_CONNECT.into()
+    } else if e.is_redirect() {
+        "Zu viele Weiterleitungen".into()
+    } else {
+        // Without the URL: it is already in the source.
+        e.without_url().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grenze_wird_eingehalten() {
+        let data = [b'x'; 100];
+        assert_eq!(read_limited(&data[..], 100).unwrap().len(), 100);
+        let err = read_limited(&data[..], 99).unwrap_err();
+        assert!(err.contains("grösser als"), "{err}");
+    }
+
+    #[test]
+    fn seitenkopf_reicht() {
+        let mut page =
+            b"<html><head><meta property=\"og:image\" content=\"x\"></head><body>".to_vec();
+        page.extend(std::iter::repeat_n(b'x', 100_000));
+        let head = read_head(&page[..], 1024 * 1024).unwrap();
+        assert!(head.len() < 40_000, "{}", head.len());
+        assert!(String::from_utf8_lossy(&head).contains("</head>"));
+        // Ohne </head>: höchstens bis zur Grenze, kein Fehler.
+        let long = vec![b'y'; 50_000];
+        assert_eq!(read_head(&long[..], 20_000).unwrap().len(), 20_000);
+    }
+
+    #[test]
+    fn nur_rasterbilder() {
+        assert!(check_type(Kind::Image, Some("image/jpeg")).is_ok());
+        assert!(check_type(Kind::Image, Some("image/webp")).is_ok());
+        assert!(check_type(Kind::Image, Some("image/svg+xml")).is_err());
+        assert!(check_type(Kind::Image, Some("text/html; charset=utf-8")).is_err());
+        assert!(check_type(Kind::Image, None).is_err());
+        assert!(check_type(Kind::Page, Some("text/html; charset=utf-8")).is_ok());
+        assert!(check_type(Kind::Page, Some("application/pdf")).is_err());
+        assert!(check_type(Kind::Feed, Some("text/plain")).is_ok());
+        assert!(is_offline("Keine Verbindung"));
+        assert!(!is_offline("HTTP 404"));
+    }
+
+    #[test]
+    fn nur_web_adressen() {
+        let fetcher = Fetcher::new().unwrap();
+        assert!(fetcher.get("file:///C:/Windows/win.ini").is_err());
+        assert!(fetcher.get("ftp://example.com/feed").is_err());
+    }
+
+    #[test]
+    fn user_agent_ohne_persoenliche_daten() {
+        assert_eq!(crate::user_agent(), format!("Brisa/{}", crate::VERSION));
+    }
+}

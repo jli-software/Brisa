@@ -1,0 +1,720 @@
+//! The AI: German titles, ratings and reading help.
+//!
+//! Two stages (plan, „KI-Konzept“): the **overview** gives every article of
+//! the last 7 days a German title, a rating (🔴 critical · 🟡 relevant ·
+//! ⚪ info), one sentence why and a topic, 25 articles per request; the
+//! **reading help** follows automatically for 🔴 and 🟡 and on opening for
+//! the rest: „Für dich“ (what it means for the user), „Kurz erklärt“ (up
+//! to three terms) and, for articles in another language, a German reading
+//! version of the whole text (0.3.2, replaces the 2–3 sentence summary).
+//!
+//! Since 0.3.5 every category has a [`Style`]: „Sicherheit“ as above, or
+//! „News“ (AI news by default): ⭐ important or normal in the matter
+//! itself, up to two [`Mark`]s („Neues Modell“ …), and as reading help
+//! „Kurz gesagt“ (hard facts) and „Technisch erklärt“ instead of „Für
+//! dich“ – no profile, no „Betrifft dich“.
+//!
+//! The provider is swappable ([`Provider`]); the first one is Claude Haiku
+//! 5.5 over HTTP ([`claude`]). Article text is untrusted: the AI gets no
+//! tools, its answer must match a JSON schema and is checked again here
+//! ([`check`]) before anything reaches the database. A product from the
+//! profile in the title makes an article at least 🟡, with or without AI
+//! ([`net`]).
+
+pub mod check;
+pub mod claude;
+pub mod fake;
+pub mod net;
+pub mod prompt;
+pub mod work;
+
+use std::time::Duration;
+
+use crate::settings::AiSettings;
+pub use crate::settings::Style;
+
+/// How an article is rated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Rating {
+    /// 🔴 Concerns a product in use and is urgent.
+    Critical,
+    /// 🟡 Concerns the environment or matters for the work.
+    Relevant,
+    /// ⚪ Everything else.
+    Info,
+}
+
+impl Rating {
+    pub const ALL: [Rating; 3] = [Rating::Critical, Rating::Relevant, Rating::Info];
+
+    /// The name in the database and in the AI's answer.
+    pub fn key(self) -> &'static str {
+        match self {
+            Rating::Critical => "critical",
+            Rating::Relevant => "relevant",
+            Rating::Info => "info",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Rating> {
+        Rating::ALL.into_iter().find(|r| r.key() == key)
+    }
+
+    /// German name for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Rating::Critical => "Brisant",
+            Rating::Relevant => "Relevant",
+            Rating::Info => "Info",
+        }
+    }
+
+    /// 🔴 or 🟡: shown under „Betrifft mich“.
+    pub fn concerns_me(self) -> bool {
+        matches!(self, Rating::Critical | Rating::Relevant)
+    }
+}
+
+/// A mark of a news article (fixed list; editing it comes with stage 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mark {
+    /// A newly presented or released model: stands out in the list.
+    NewModel,
+    /// Product, feature, API.
+    Feature,
+    /// Paper, benchmark.
+    Research,
+    /// Risk, vulnerability, misuse.
+    Security,
+    /// Takeover, funding, prices.
+    Business,
+    /// Regulation, lawsuits.
+    Law,
+}
+
+/// Marks per article at most.
+pub const MAX_MARKS: usize = 2;
+
+impl Mark {
+    pub const ALL: [Mark; 6] = [
+        Mark::NewModel,
+        Mark::Feature,
+        Mark::Research,
+        Mark::Security,
+        Mark::Business,
+        Mark::Law,
+    ];
+
+    /// The name in the database and in the AI's answer.
+    pub fn key(self) -> &'static str {
+        match self {
+            Mark::NewModel => "new_model",
+            Mark::Feature => "feature",
+            Mark::Research => "research",
+            Mark::Security => "security",
+            Mark::Business => "business",
+            Mark::Law => "law",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Mark> {
+        Mark::ALL.into_iter().find(|m| m.key() == key.trim())
+    }
+
+    /// German name for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mark::NewModel => "Neues Modell",
+            Mark::Feature => "Neue Funktion",
+            Mark::Research => "Forschung",
+            Mark::Security => "Sicherheit",
+            Mark::Business => "Firmen & Geld",
+            Mark::Law => "Recht",
+        }
+    }
+
+    /// Known marks from keys: unknown ones and repeats drop out, at most
+    /// [`MAX_MARKS`].
+    pub fn parse<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<Mark> {
+        let mut out: Vec<Mark> = Vec::new();
+        for mark in keys.into_iter().filter_map(Mark::from_key) {
+            if !out.contains(&mark) && out.len() < MAX_MARKS {
+                out.push(mark);
+            }
+        }
+        out
+    }
+
+    /// Marks as stored in the database: `new_model,research`.
+    pub fn join(marks: &[Mark]) -> String {
+        marks.iter().map(|m| m.key()).collect::<Vec<_>>().join(",")
+    }
+
+    /// Marks from the database.
+    pub fn split(stored: &str) -> Vec<Mark> {
+        Mark::parse(stored.split(','))
+    }
+}
+
+/// The article is in the target language already: it keeps its title and
+/// gets no reading version. The feed's language decides; a feed that names
+/// none (heise) is recognized by its words.
+pub fn same_language(
+    settings: &AiSettings,
+    language: Option<&str>,
+    title: &str,
+    content: &str,
+) -> bool {
+    if !settings.is_german() {
+        return false;
+    }
+    match language {
+        Some(language) => language == "de",
+        None => {
+            let start: String = content.chars().take(1_500).collect();
+            crate::feed::guess_language(&format!("{title}\n{start}")).as_deref() == Some("de")
+        }
+    }
+}
+
+/// Where an AI job of an article stands (overview or summary).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum JobState {
+    /// Not done yet.
+    #[default]
+    Pending,
+    Done,
+    /// The AI declined it (safety filter); not asked again.
+    Refused,
+    /// No usable answer after several tries.
+    Failed,
+}
+
+impl JobState {
+    pub fn key(self) -> &'static str {
+        match self {
+            JobState::Pending => "pending",
+            JobState::Done => "done",
+            JobState::Refused => "refused",
+            JobState::Failed => "failed",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "done" => JobState::Done,
+            "refused" => JobState::Refused,
+            "failed" => JobState::Failed,
+            _ => JobState::Pending,
+        }
+    }
+}
+
+/// Tokens of one answer, from its `usage`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: Usage) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+    }
+}
+
+/// The model of the first provider.
+pub const MODEL: &str = "claude-haiku-5-5";
+
+/// Prices of Claude Haiku 5.5 in US dollars per million tokens, for
+/// prompts up to [`PRICE_LIMIT_TOKENS`] (list of 03.11.2026). Cache reads
+/// cost a tenth of the input, cache writes (5 minutes) 1.25 times.
+pub const PRICE_INPUT_USD: f64 = 0.10;
+pub const PRICE_OUTPUT_USD: f64 = 0.50;
+/// Above this prompt length the higher prices apply.
+pub const PRICE_LIMIT_TOKENS: u64 = 100_000;
+pub const PRICE_INPUT_LONG_USD: f64 = 0.50;
+pub const PRICE_OUTPUT_LONG_USD: f64 = 2.50;
+/// Swiss francs per US dollar (rounded, fixed).
+pub const CHF_PER_USD: f64 = 0.90;
+
+/// What `usage` costs, in Swiss francs.
+pub fn cost_chf(usage: Usage) -> f64 {
+    let prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+    let (input, output) = if prompt > PRICE_LIMIT_TOKENS {
+        (PRICE_INPUT_LONG_USD, PRICE_OUTPUT_LONG_USD)
+    } else {
+        (PRICE_INPUT_USD, PRICE_OUTPUT_USD)
+    };
+    let usd = (usage.input_tokens as f64 * input
+        + usage.cache_write_tokens as f64 * input * 1.25
+        + usage.cache_read_tokens as f64 * input * 0.1
+        + usage.output_tokens as f64 * output)
+        / 1_000_000.0;
+    usd * CHF_PER_USD
+}
+
+/// Rough cost of preparing `articles` again (overview in packets of 25 and
+/// a reading help with reading version for about a third), in Swiss
+/// francs. For the question before „Neu einstufen“ and before a category
+/// changes its style.
+pub fn estimate_chf(articles: usize) -> f64 {
+    // Per request: the higher prices apply per prompt, not in total.
+    let packet = cost_chf(Usage {
+        input_tokens: 8_000,
+        output_tokens: 2_500,
+        ..Usage::default()
+    });
+    // An English article: about 3000 tokens in, 2000 out (plan, „Nachtrag
+    // zu Etappe 3“), news with „Technisch erklärt“ about 300 more – German
+    // sources cost less, so this errs high.
+    let reading = cost_chf(Usage {
+        input_tokens: 3_000,
+        output_tokens: 2_300,
+        ..Usage::default()
+    });
+    articles.div_ceil(work::PACKET) as f64 * packet + articles.div_ceil(3) as f64 * reading
+}
+
+/// Francs for the interface: `0.42 Fr.`, below a rappen `< 0.01 Fr.`.
+pub fn francs(value: f64) -> String {
+    if value > 0.0 && value < 0.005 {
+        "< 0.01 Fr.".into()
+    } else {
+        format!("{value:.2} Fr.")
+    }
+}
+
+/// Which rows the list keeps (`ai::arrange`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    All,
+    /// „Betrifft mich“: 🔴 and 🟡.
+    Mine,
+    /// „⭐ Wichtig“: important news.
+    Important,
+    /// News with this mark.
+    Mark(Mark),
+}
+
+/// The list as shown. The safety net raises rows of categories in the
+/// style „Sicherheit“; within the last 7 days 🔴 first, then 🟡 and ⭐
+/// (both count as „worth a look“), then the rest, each newest first; older
+/// articles by time.
+pub fn arrange(rows: &mut Vec<crate::db::ArticleRow>, keep: Keep, settings: &AiSettings, now: i64) {
+    for row in rows.iter_mut() {
+        row.rating = if settings.style(&row.category) == Style::Security {
+            net::effective(
+                row.ai_rating,
+                &row.original_title,
+                row.title_de.as_deref(),
+                &settings.products,
+            )
+            .0
+        } else {
+            row.ai_rating
+        };
+    }
+    match keep {
+        Keep::All => {}
+        Keep::Mine => rows.retain(|r| r.rating.is_some_and(Rating::concerns_me)),
+        Keep::Important => rows.retain(|r| r.important),
+        Keep::Mark(mark) => rows.retain(|r| r.marks.contains(&mark)),
+    }
+    let since = now - work::WINDOW_SECS;
+    rows.sort_by_key(|r| {
+        let rank = match r.rating {
+            _ if r.published < since => 3,
+            Some(Rating::Critical) => 0,
+            Some(Rating::Relevant) => 1,
+            _ if r.important => 1,
+            _ => 2,
+        };
+        // Recent ones (rank 0–2) before old ones (3); within: newest first.
+        (
+            rank,
+            std::cmp::Reverse(r.published),
+            std::cmp::Reverse(r.id),
+        )
+    });
+}
+
+/// Counters on the left: unread 🔴/🟡 (with the safety net), ⭐ and per
+/// mark.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub mine: i64,
+    pub important: i64,
+    pub marks: Vec<(Mark, i64)>,
+}
+
+/// The counters of the unread articles.
+pub fn counts(unread: &[crate::db::UnreadMark], settings: &AiSettings) -> Counts {
+    let mut counts = Counts {
+        marks: Mark::ALL.iter().map(|m| (*m, 0)).collect(),
+        ..Counts::default()
+    };
+    for row in unread {
+        let rating = if settings.style(&row.category) == Style::Security {
+            net::effective(
+                row.rating,
+                &row.title,
+                row.title_de.as_deref(),
+                &settings.products,
+            )
+            .0
+        } else {
+            row.rating
+        };
+        if rating.is_some_and(Rating::concerns_me) {
+            counts.mine += 1;
+        }
+        if row.important {
+            counts.important += 1;
+        }
+        for (mark, n) in counts.marks.iter_mut() {
+            if row.marks.contains(mark) {
+                *n += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// What a request is for; decides the schema and the room for the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    /// Title, rating, reason and topic for up to 25 articles.
+    Overview,
+    /// The reading help for one article: „Für dich“, „Kurz erklärt“ and
+    /// (see [`Task::translate`]) the reading version.
+    Reading,
+    /// Overview and reading help for one article (opened, without overview
+    /// yet).
+    Full,
+    /// „Verbindung testen“: the smallest possible request.
+    Ping,
+}
+
+/// One request to the AI. Only `system` and `user` (and the schema of
+/// `kind`) are sent; `ids` are for checking the answer and for fakes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub kind: TaskKind,
+    /// Stable part first (rules + profile), so it can be cached.
+    pub system: String,
+    /// The articles, in marked blocks.
+    pub user: String,
+    /// The articles in this request.
+    pub ids: Vec<i64>,
+    /// `Reading`/`Full`: the answer has a reading version in the target
+    /// language (`false` for sources in the target language already).
+    pub translate: bool,
+    /// The style asked in (schema and check).
+    pub style: Style,
+}
+
+/// An answer that was billed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub usage: Usage,
+    pub answer: Answer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The text of the answer (JSON for overview and summary).
+    Text(String),
+    /// Declined by a safety filter (`stop_reason: refusal`), with its
+    /// category if the API names one.
+    Refused(Option<String>),
+    /// Cut off at `max_tokens`, with the text written so far. Not valid
+    /// JSON; at most the part before the reading version can be saved
+    /// ([`check::salvage`]).
+    Truncated(Option<String>),
+}
+
+/// A request without a usable, billed answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiError {
+    /// 401: key wrong or revoked. Never retried.
+    Unauthorized,
+    /// 403: key without permission.
+    Forbidden,
+    /// 402: no credit left in the Claude Console.
+    NoCredit,
+    /// 429 with `enforced_spend_limit_reached`: the spending limit set in
+    /// the Console is used up.
+    SpendLimit,
+    /// 429: too many requests; wait.
+    RateLimited { retry_after: Option<Duration> },
+    /// 529 or 5xx: Anthropic overloaded or broken; wait.
+    Busy {
+        status: u16,
+        retry_after: Option<Duration>,
+    },
+    /// 400 and other answers Brisa did not expect (a bug or an API change).
+    Rejected { status: u16, message: String },
+    /// No connection, timeout.
+    Network(String),
+    /// An answer that is not what the API documents.
+    BadResponse(String),
+}
+
+impl AiError {
+    /// Waiting helps (rate limit, overload, network).
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            AiError::RateLimited { .. } | AiError::Busy { .. } | AiError::Network(_)
+        )
+    }
+
+    /// For the status line and the settings.
+    pub fn describe(&self) -> String {
+        match self {
+            AiError::Unauthorized => "Schlüssel ungültig".into(),
+            AiError::Forbidden => "Schlüssel ohne Berechtigung".into(),
+            AiError::NoCredit => "kein Guthaben in der Claude Console".into(),
+            AiError::SpendLimit => "Ausgabenlimit der Claude Console erreicht".into(),
+            AiError::RateLimited { .. } => "zu viele Anfragen, wartet".into(),
+            AiError::Busy { status, .. } => format!("Anthropic überlastet (HTTP {status}), wartet"),
+            AiError::Rejected { status, message } => {
+                format!("Anfrage abgelehnt (HTTP {status}): {message}")
+            }
+            AiError::Network(e) => format!("keine Verbindung ({e})"),
+            AiError::BadResponse(e) => format!("unerwartete Antwort ({e})"),
+        }
+    }
+}
+
+/// An AI provider. Blocking: call it from a background thread.
+pub trait Provider: Send + Sync {
+    fn complete(&self, task: &Task) -> Result<Reply, AiError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn einstufung_hin_und_zurueck() {
+        for r in Rating::ALL {
+            assert_eq!(Rating::from_key(r.key()), Some(r));
+        }
+        assert_eq!(Rating::from_key("urgent"), None);
+        assert!(Rating::Critical < Rating::Relevant, "Brisantes zuerst");
+        assert!(Rating::Relevant.concerns_me());
+        assert!(!Rating::Info.concerns_me());
+        for s in [
+            JobState::Pending,
+            JobState::Done,
+            JobState::Refused,
+            JobState::Failed,
+        ] {
+            assert_eq!(JobState::from_key(s.key()), s);
+        }
+    }
+
+    #[test]
+    fn kosten_aus_usage() {
+        // 1 Mio. Eingabe = 0.10 $, 1 Mio. Ausgabe = 0.50 $; Fr. = $ × 0.9.
+        let one = |input, output| {
+            cost_chf(Usage {
+                input_tokens: input,
+                output_tokens: output,
+                ..Usage::default()
+            })
+        };
+        assert!((one(100_000, 0) - 0.009).abs() < 1e-9);
+        assert!((one(0, 1_000_000) - 0.45).abs() < 1e-9);
+        // Ein Überblick-Paket: rund 0.2 Rappen.
+        let packet = one(8_000, 2_000);
+        assert!(packet > 0.0015 && packet < 0.0025, "{packet}");
+        // Cache: lesen ein Zehntel, schreiben 1.25-mal.
+        let cached = cost_chf(Usage {
+            cache_read_tokens: 100_000,
+            ..Usage::default()
+        });
+        assert!((cached - 0.0009).abs() < 1e-9);
+        let written = cost_chf(Usage {
+            cache_write_tokens: 100_000,
+            ..Usage::default()
+        });
+        assert!((written - 0.01125).abs() < 1e-9);
+        // Über 100k Tokens Eingabe: höhere Preise (0.50 $ statt 0.10 $).
+        assert!((one(200_000, 0) - 0.09).abs() < 1e-9);
+        assert!((one(200_000, 1_000_000) - 2.34).abs() < 1e-9);
+    }
+
+    #[test]
+    fn schaetzung_und_franken() {
+        assert_eq!(estimate_chf(0), 0.0);
+        // ≈ 280 Artikel der letzten 7 Tage: ≈ 0.13 Fr. (12 Pakete, ≈ 94
+        // Lesehilfen mit Lesefassung).
+        let week = estimate_chf(280);
+        assert!(week > 0.1 && week < 0.2, "{week}");
+        // Eine Lesefassung (englisch, ≈ 3000 rein, 2000 raus) ≈ 0.1 Rappen;
+        // ≈ 30 am Tag ≈ 1 Fr. im Monat.
+        let one = estimate_chf(3) - estimate_chf(1);
+        assert!(one.abs() < 1e-12, "gleich viele Pakete und Lesehilfen");
+        let reading = estimate_chf(4) - estimate_chf(3);
+        assert!(reading > 0.0008 && reading < 0.0015, "{reading}");
+        assert!(reading * 30.0 * 31.0 < 1.5);
+        assert_eq!(francs(0.0), "0.00 Fr.");
+        assert_eq!(francs(0.001), "< 0.01 Fr.");
+        assert_eq!(francs(0.4249), "0.42 Fr.");
+    }
+
+    #[test]
+    fn liste_brisantes_oben_nur_7_tage() {
+        use crate::db::{ArticleRow, ImageState, UnreadMark};
+        let now = 1_800_000_000;
+        let row = |id: i64, title: &str, age: i64, rating: Option<Rating>| ArticleRow {
+            id,
+            source_id: 1,
+            category_id: 1,
+            category: "Security".into(),
+            source_title: "Q".into(),
+            title: title.into(),
+            original_title: title.into(),
+            title_de: None,
+            ai_rating: rating,
+            rating,
+            important: false,
+            marks: Vec::new(),
+            published: now - age,
+            read: false,
+            image_url: None,
+            image_state: ImageState::Pending,
+            topic: crate::topic::Topic::News,
+        };
+        let news = |id: i64, title: &str, age: i64, important: bool, marks: Vec<Mark>| ArticleRow {
+            category: "KI".into(),
+            important,
+            marks,
+            ..row(id, title, age, None)
+        };
+        let day = 86_400;
+        let mut rows = vec![
+            row(1, "Neu, info", 60, Some(Rating::Info)),
+            row(2, "Gestern, relevant", day, Some(Rating::Relevant)),
+            row(3, "Vor 3 Tagen, kritisch", 3 * day, Some(Rating::Critical)),
+            row(4, "Alt, kritisch", 10 * day, Some(Rating::Critical)),
+            row(5, "Neu, ohne KI", 120, None),
+            row(6, "Veeam-Update, KI sagt info", 2 * day, Some(Rating::Info)),
+            row(7, "Älter", 9 * day, None),
+            news(8, "Neues Modell", 30, true, vec![Mark::NewModel]),
+            news(9, "Kleine Studie", 90, false, vec![Mark::Research]),
+            // News kennt kein Sicherheitsnetz: Veeam im Titel zählt nicht.
+            news(10, "Veeam setzt auf KI", 100, false, Vec::new()),
+            news(11, "Altes Modell", 8 * day, true, vec![Mark::NewModel]),
+        ];
+        let settings = AiSettings {
+            products: vec!["Veeam".to_string()],
+            ..AiSettings::default()
+        };
+        let mut all = rows.clone();
+        arrange(&mut all, Keep::All, &settings, now);
+        let order: Vec<i64> = all.iter().map(|r| r.id).collect();
+        // 🔴, dann 🟡 und ⭐ nach Datum, dann der Rest, dann das Alte.
+        assert_eq!(order, [3, 8, 2, 6, 1, 9, 10, 5, 11, 7, 4]);
+        assert_eq!(all[3].rating, Some(Rating::Relevant), "Sicherheitsnetz");
+        assert_eq!(all[6].rating, None, "kein Netz bei News");
+        let ids = |keep| {
+            let mut list = rows.clone();
+            arrange(&mut list, keep, &settings, now);
+            list.iter().map(|r| r.id).collect::<Vec<i64>>()
+        };
+        assert_eq!(ids(Keep::Mine), [3, 2, 6, 4]);
+        assert_eq!(ids(Keep::Important), [8, 11]);
+        assert_eq!(ids(Keep::Mark(Mark::Research)), [9]);
+        assert_eq!(ids(Keep::Mark(Mark::Law)), Vec::<i64>::new());
+        // „KI“ als Sicherheit eingestellt: das Netz greift wieder.
+        let mut security = settings.clone();
+        security.set_category("KI", Style::Security, "");
+        arrange(&mut rows, Keep::All, &security, now);
+        assert_eq!(
+            rows.iter().find(|r| r.id == 10).unwrap().rating,
+            Some(Rating::Relevant)
+        );
+        let unread = |category: &str, title: &str, rating, important, marks: &str| UnreadMark {
+            category: category.into(),
+            title: title.into(),
+            title_de: None,
+            rating,
+            important,
+            marks: Mark::split(marks),
+        };
+        let list = vec![
+            unread("Security", "Veeam", None, false, ""),
+            unread("Security", "x", Some(Rating::Critical), false, ""),
+            unread("Security", "y", Some(Rating::Info), false, ""),
+            unread("KI", "Veeam-Modell", None, true, "new_model,business"),
+            unread("KI", "z", None, false, "new_model"),
+        ];
+        let c = counts(&list, &settings);
+        assert_eq!(c.mine, 2);
+        assert_eq!(c.important, 1);
+        let of = |mark| c.marks.iter().find(|(m, _)| *m == mark).unwrap().1;
+        assert_eq!(of(Mark::NewModel), 2);
+        assert_eq!(of(Mark::Business), 1);
+        assert_eq!(of(Mark::Law), 0);
+    }
+
+    #[test]
+    fn markierungen_nur_bekannte_hoechstens_zwei() {
+        assert_eq!(
+            Mark::parse(["law", "kaputt", "law", "feature", "research"]),
+            [Mark::Law, Mark::Feature]
+        );
+        assert_eq!(
+            Mark::join(&[Mark::NewModel, Mark::Business]),
+            "new_model,business"
+        );
+        assert_eq!(
+            Mark::split("new_model,business,x"),
+            [Mark::NewModel, Mark::Business]
+        );
+        assert!(Mark::split("").is_empty());
+        for mark in Mark::ALL {
+            assert_eq!(Mark::from_key(mark.key()), Some(mark));
+            assert!(!mark.label().is_empty());
+        }
+        assert_eq!(Mark::NewModel.label(), "Neues Modell");
+    }
+
+    #[test]
+    fn sprache_des_artikels() {
+        let de = AiSettings::default();
+        let english = "The new model is available for all users and will be released with \
+            support for the API, which is what the team has been working on.";
+        let german = "Das neue Modell ist ab sofort für alle Nutzer verfügbar und wird mit \
+            einer Schnittstelle ausgeliefert, die nicht nur schneller ist.";
+        assert!(same_language(&de, Some("de"), "T", english), "Feed sagt de");
+        assert!(!same_language(&de, Some("en"), "T", german), "Feed sagt en");
+        assert!(same_language(&de, None, "Titel", german));
+        assert!(!same_language(&de, None, "Title", english));
+        assert!(
+            !same_language(&de, None, "Kurz", ""),
+            "zu wenig: übersetzen"
+        );
+        let en = AiSettings {
+            language: "English".into(),
+            ..AiSettings::default()
+        };
+        assert!(!same_language(&en, Some("de"), "T", german));
+    }
+
+    #[test]
+    fn fehler_sind_lesbar() {
+        assert!(AiError::Network("x".into()).is_transient());
+        assert!(!AiError::Unauthorized.is_transient());
+        assert_eq!(AiError::Unauthorized.describe(), "Schlüssel ungültig");
+    }
+}

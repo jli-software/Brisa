@@ -1,0 +1,248 @@
+# Brisa: test, build and package on Linux (x86_64, aarch64), Windows and
+# macOS – and on a tag `v*` publish the signed release.
+#
+# Every run attaches the packages per platform as an artifact (Actions →
+# run → Artifacts), also without a tag:
+#
+#   brisa-linux-x86_64    brisa-linux-x86_64.tar.gz
+#   brisa-linux-aarch64   brisa-linux-aarch64.tar.gz     (uConsole, Raspberry Pi)
+#   brisa-windows-x86_64  brisa.exe
+#   brisa-macos-arm64     brisa-macos-arm64.tar.gz, brisa-macos-arm64.dmg
+#
+# The release job signs every file with minisign (secret MINISIGN_KEY, an
+# unencrypted Ed25519 key). The trusted comment "brisa <version> <file>"
+# is what install.sh and the updater check, next to the signature itself.
+# Title and text of the release come from the annotated tag (first line =
+# title).
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 instead of latest: a binary built on 24.04 needs its glibc
+          # and does not start on older distributions.
+          - os: ubuntu-22.04
+            name: linux-x86_64
+          - os: ubuntu-22.04-arm
+            name: linux-aarch64
+          - os: windows-latest
+            name: windows-x86_64
+          - os: macos-latest
+            name: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # rustup reads rust-toolchain.toml and fetches the pinned version.
+      - name: Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev \
+            libasound2-dev libssl-dev libzstd-dev libdbus-1-dev
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Clippy and format
+        if: matrix.name == 'linux-x86_64'
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo fmt --all -- --check
+
+      - name: Release build
+        run: cargo build --release -p brisa --locked
+
+      # ------------------------------------------------------------ Linux
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: ./scripts/package-linux.sh
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          home="$(mktemp -d)"
+          tar -xzf dist/brisa-linux-*.tar.gz -C "$home"
+          HOME="$home" XDG_DATA_HOME="$home/.local/share" bash "$home"/brisa-linux-*/install.sh
+          "$home/.local/bin/brisa" --version
+          test -f "$home/.local/share/applications/brisa.desktop"
+          test -f "$home/.local/share/icons/hicolor/256x256/apps/brisa.png"
+          HOME="$home" XDG_DATA_HOME="$home/.local/share" bash install.sh --uninstall
+          test ! -e "$home/.local/bin/brisa"
+          test ! -e "$home/.local/share/applications/brisa.desktop"
+
+      # ------------------------------------------------------------ macOS
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: ./scripts/package-macos.sh
+
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          codesign --verify --strict dist/Brisa.app
+          dist/Brisa.app/Contents/MacOS/brisa --version
+          home="$(mktemp -d)"
+          mkdir "$home/Apps" "$home/pkg"
+          tar -xzf dist/brisa-macos-arm64.tar.gz -C "$home/pkg"
+          HOME="$home" BRISA_APPS_DIR="$home/Apps" bash install.sh --from "$home/pkg"
+          "$home/Apps/Brisa.app/Contents/MacOS/brisa" --version
+          HOME="$home" BRISA_APPS_DIR="$home/Apps" bash install.sh --uninstall
+          test ! -e "$home/Apps/Brisa.app"
+          rm -rf dist/Brisa.app
+
+      # ---------------------------------------------------------- Windows
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/brisa.exe dist/brisa.exe
+          dist/brisa.exe --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brisa-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.dmg
+            dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # checkout creates the tag only as a label; without the tag object
+      # `contents:subject` would fall through to the commit message.
+      - name: Fetch tag object
+        run: git fetch --tags --force origin
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: paket
+          merge-multiple: true
+
+      - name: Check version and files
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          cargo_version="$(./scripts/version.sh)"
+          [ "${tag#v}" = "$cargo_version" ] || { echo "Tag $tag ≠ Cargo $cargo_version" >&2; exit 1; }
+          for file in brisa.exe brisa-linux-x86_64.tar.gz brisa-linux-aarch64.tar.gz \
+                      brisa-macos-arm64.tar.gz brisa-macos-arm64.dmg; do
+            [ -f "paket/$file" ] || { echo "$file missing" >&2; exit 1; }
+          done
+
+      - name: Sign
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$MINISIGN_KEY" ] || { echo "Secret MINISIGN_KEY missing" >&2; exit 1; }
+          sudo apt-get install -y minisign
+          # The key in the code and in install.sh: one and the same, and set.
+          public="$(sed -n 's/^pub const PUBLIC_KEY: &str = "\(.*\)";/\1/p' core/src/update.rs)"
+          script="$(sed -n 's/^public_key="\(.*\)"/\1/p' install.sh)"
+          [ "$public" = "$script" ] || { echo "PUBLIC_KEY in update.rs ≠ install.sh" >&2; exit 1; }
+          case "$public" in RW*) ;; *) echo "PUBLIC_KEY not set" >&2; exit 1 ;; esac
+          case "$public" in *NOT_SET*) echo "PUBLIC_KEY not set" >&2; exit 1 ;; esac
+
+          version="${GITHUB_REF_NAME#v}"
+          key="$RUNNER_TEMP/brisa.key"
+          ( umask 077; printf '%s\n' "$MINISIGN_KEY" > "$key" )
+          for path in paket/*; do
+            file="$(basename "$path")"
+            minisign -S -s "$key" -m "$path" -t "brisa $version $file" -c "Brisa $version"
+            minisign -Vq -P "$public" -m "$path"
+            # Prehashed ("ED"): what the updater accepts.
+            [ "$(sed -n 2p "$path.minisig" | base64 -d | head -c 2)" = "ED" ] \
+              || { echo "$file: legacy signature" >&2; exit 1; }
+          done
+          rm -f "$key"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          (cd paket && sha256sum *) > SHA256SUMS.txt
+          mv SHA256SUMS.txt paket/
+
+          title=""; text=""
+          if [ "$(git cat-file -t "$tag")" = "tag" ]; then
+            title="$(git tag -l --format='%(contents:subject)' "$tag")"
+            text="$(git tag -l --format='%(contents:body)' "$tag")"
+          fi
+          [ -n "$title" ] || title="Brisa $version"
+          case "$title" in *"$version"*) ;; *) title="Brisa $version — $title" ;; esac
+
+          { [ -n "$text" ] && printf '%s\n\n' "$text"; cat <<NOTES
+          ## Install
+
+          **Linux (x86_64, aarch64) and macOS (Apple Silicon)**
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | bash
+          \`\`\`
+
+          Run it again to update – or let Brisa update itself (on by default).
+          **Windows**: \`brisa.exe\` (portable, updates itself).
+
+          Every file is signed with minisign (\`.minisig\`); install.sh and the updater
+          check it. Not code-signed: SmartScreen warns on first launch (*More info* →
+          *Run anyway*); the macOS \`.dmg\` needs *System Settings → Privacy & Security →
+          Open Anyway* once (install.sh avoids that).
+
+          Changelog: https://github.com/${GITHUB_REPOSITORY}/blob/$tag/CHANGELOG.md
+          NOTES
+          } > notes.md
+
+          prerelease=""
+          case "$version" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$tag" --title "$title" --notes-file notes.md $prerelease paket/*

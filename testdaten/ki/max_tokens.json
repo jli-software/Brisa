@@ -1,0 +1,24 @@
+{
+  "id": "msg_test_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "c2ln"
+    },
+    {
+      "type": "text",
+      "text": "{\"articles\":[{\"id\":1,\"title_de\":\"Exch"
+    }
+  ],
+  "stop_reason": "max_tokens",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 8000,
+    "output_tokens": 8000
+  }
+}

@@ -1,0 +1,179 @@
+//! Screenshot without a screen (`--features screenshot`).
+//!
+//! `BRISA_SCREENSHOT=bild.png brisa` renders the window straight into a
+//! texture, saves it and quits – no window steals the focus. Without
+//! `BRISA_DATA_DIR` Brisa uses the real database (read only: no refresh).
+//! `BRISA_SHOT_OPEN=<n>` opens article n of the list first
+//! (`BRISA_SHOT_OPEN_TITLE=<part>`: the first with it in the title),
+//! `BRISA_SHOT_FILTER=mine` shows „Betrifft mich“ (`wichtig`: ⭐ Wichtig,
+//! `mark-new_model`: a mark), `BRISA_SHOT_ORIGINAL=1`
+//! the original instead of the reading version, `BRISA_SHOT_SCROLL=<px>`
+//! scrolls the reader down, `BRISA_SHOT_SETTINGS=1`
+//! opens the settings (`unten`: scrolled down; `BRISA_SHOT_STYLE=<category>`
+//! switches its style there, unsaved), `BRISA_SHOT_SELECT=x1,y1,x2,y2`
+//! drags a text selection between two window points. Before the picture
+//! Brisa waits for the AI (with
+//! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::*;
+
+use crate::Brisa;
+
+pub fn after_open(
+    opened: Task<anyhow::Result<(AnyWindowHandle, Entity<Brisa>)>>,
+    target: PathBuf,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let result = async {
+            let (window, brisa) = opened.await?;
+            wait_for_ai(&brisa, cx).await;
+            let filter = match std::env::var("BRISA_SHOT_FILTER").as_deref() {
+                Ok("mine") => Some(brisa_core::db::Filter::Mine),
+                Ok("wichtig") => Some(brisa_core::db::Filter::Important),
+                Ok(other) => other
+                    .strip_prefix("mark-")
+                    .and_then(brisa_core::ai::Mark::from_key)
+                    .map(brisa_core::db::Filter::Mark),
+                Err(_) => None,
+            };
+            if let Some(filter) = filter {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.select_filter(filter, cx))
+                })?;
+            }
+            // `BRISA_SHOT_OPEN=<n>`, or the first article whose title holds
+            // `BRISA_SHOT_OPEN_TITLE`.
+            let by_title = std::env::var("BRISA_SHOT_OPEN_TITLE")
+                .ok()
+                .and_then(|part| {
+                    cx.update(|cx| {
+                        brisa
+                            .read(cx)
+                            .articles
+                            .iter()
+                            .position(|a| a.title.contains(&part))
+                    })
+                });
+            if let Some(ix) = by_title.or_else(|| {
+                std::env::var("BRISA_SHOT_OPEN")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+            }) {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.open_index(ix, cx))
+                })?;
+                wait_for_ai(&brisa, cx).await;
+            }
+            if std::env::var_os("BRISA_SHOT_ORIGINAL").is_some() {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.toggle_original(cx))
+                })?;
+            }
+            if let Some(y) = std::env::var("BRISA_SHOT_SCROLL")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+            {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.scroll_reader(y, cx))
+                })?;
+            }
+            if std::env::var_os("BRISA_SHOT_SETTINGS").is_some() {
+                cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| this.open_settings(window, cx))
+                })?;
+            }
+            if let Some([x1, y1, x2, y2]) = std::env::var("BRISA_SHOT_SELECT")
+                .ok()
+                .and_then(|v| select_points(&v))
+            {
+                cx.update_window(window, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    drag(window, point(px(x1), px(y1)), point(px(x2), px(y2)), cx);
+                })?;
+            }
+            for _ in 0..6 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                cx.update_window(window, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })?;
+            }
+            let image = cx.update_window(window, |_, window, _| window.render_to_image())??;
+            image.save(&target)?;
+            eprintln!(
+                "screenshot {}x{} → {}",
+                image.width(),
+                image.height(),
+                target.display()
+            );
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            eprintln!("screenshot fehlgeschlagen: {e:#}");
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// `x1,y1,x2,y2` as four numbers.
+fn select_points(value: &str) -> Option<[f32; 4]> {
+    let numbers: Vec<f32> = value
+        .split(',')
+        .map(|n| n.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    numbers.try_into().ok()
+}
+
+/// A left-button drag from `from` to `to`, as the mouse would do it.
+fn drag(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, cx: &mut App) {
+    let modifiers = Modifiers::default();
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: from,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: to,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+/// Waits until the AI is idle (at most two minutes).
+async fn wait_for_ai(brisa: &Entity<Brisa>, cx: &mut AsyncApp) {
+    for _ in 0..1200 {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        let running = cx.update(|cx| brisa.read(cx).ai.running);
+        if !running {
+            return;
+        }
+    }
+    eprintln!("KI nach zwei Minuten noch nicht fertig");
+}

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Bilder im Feed</title>
+    <link>https://bilder.example/</link>
+    <description>Testdaten: wo Feeds ihre Bilder verstecken</description>
+    <item>
+      <title>Media RSS: content</title>
+      <link>https://bilder.example/1</link>
+      <guid>1</guid>
+      <media:content url="https://cdn.example/gross.jpg" medium="image" type="image/jpeg" width="1200" height="675"/>
+      <media:thumbnail url="https://cdn.example/klein.jpg"/>
+    </item>
+    <item>
+      <title>Media RSS: nur thumbnail</title>
+      <link>https://bilder.example/2</link>
+      <guid>2</guid>
+      <media:thumbnail url="https://cdn.example/nur-klein.jpg" width="320" height="180"/>
+    </item>
+    <item>
+      <title>Enclosure mit Bildtyp</title>
+      <link>https://bilder.example/3</link>
+      <guid>3</guid>
+      <enclosure url="https://cdn.example/enclosure.jpg" length="12345" type="image/jpeg"/>
+    </item>
+    <item>
+      <title>Enclosure als Ton, Bild im Text</title>
+      <link>https://bilder.example/artikel/4</link>
+      <guid>4</guid>
+      <enclosure url="https://cdn.example/folge.mp3" length="999" type="audio/mpeg"/>
+      <content:encoded><![CDATA[<p><img src="https://ssl-vg03.met.vgwort.de/na/abc123" width="1" height="1" alt="">Text</p><p><img src="bilder/im-text.png" width="800" height="450"></p>]]></content:encoded>
+    </item>
+    <item>
+      <title>Nur ein Zählpixel</title>
+      <link>https://bilder.example/5</link>
+      <guid>5</guid>
+      <description><![CDATA[<p>Text<img src="https://feeds.feedburner.com/~r/Beispiel/~4/abc" height="1" width="1"/></p>]]></description>
+    </item>
+    <item>
+      <title>Bild in der Beschreibung</title>
+      <link>https://bilder.example/6</link>
+      <guid>6</guid>
+      <description><![CDATA[<img src="https://cdn.example/beschreibung.webp"><p>Kurz.</p>]]></description>
+    </item>
+  </channel>
+</rss>

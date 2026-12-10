@@ -1,0 +1,197 @@
+# Brisa – a personal news reader
+
+A desktop news reader for IT security, AI and Microsoft news, written in
+Rust with [GPUI](https://www.gpui.rs/) (via gpui-kit). Not to be confused
+with the JavaScript framework of the same name.
+
+![Brisa](docs/screenshot.png)
+
+- Your own sources (RSS/Atom) in your own categories
+- Every article readable in German: what it means for you, hard terms explained, and a German reading version of English articles (AI via Claude Haiku; the provider is swappable, Codex login planned)
+- Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
+- Microsoft 365 Service Health and Message Center
+
+Status: **0.4.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+(Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
+shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
+the articles of the last 7 days a German title and a rating – security news
+by your profile, AI news on the merits – and helps reading them: „Für dich“
+or „Kurz gesagt“, „Technisch erklärt“ for news, „Kurz erklärt“ and a German
+reading version. Source management, themes and Microsoft 365 follow.
+
+## Install
+
+**Linux and macOS** – from the latest release, no root needed; run it again
+to update:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jli-software/Brisa/main/install.sh | bash
+```
+
+`--uninstall` removes Brisa again (`… | bash -s -- --uninstall`); articles,
+settings and the AI key stay. Linux: `~/.local/bin/brisa` plus an entry in
+the app menu; macOS: `/Applications/Brisa.app`.
+
+**Windows** – `brisa.exe` from the
+[latest release](https://github.com/jli-software/Brisa/releases/latest), a
+portable program; put it in a folder of your own (e.g.
+`%LOCALAPPDATA%\Programs\Brisa`).
+
+**Updates** – Brisa looks for a new release shortly after the start and
+every 24 hours, downloads it in the background and replaces itself; the new
+version runs after the next start (or „Jetzt neu starten“). Every package is
+signed (minisign, Ed25519); Brisa and `install.sh` install nothing without a
+valid signature, and never a lower version. Settings → „Automatisch
+aktualisieren“ turns it off; a Brisa built from source or in a folder it
+cannot write to never updates itself.
+
+## Build
+
+Requirements: [rustup](https://rustup.rs/) (the toolchain in
+`rust-toolchain.toml` is installed automatically); on Windows the MSVC build
+tools; on Linux a C compiler and these development files (Debian/Ubuntu):
+
+```
+sudo apt-get install build-essential pkg-config libxkbcommon-dev \
+  libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+  libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev \
+  libssl-dev libzstd-dev
+```
+
+```
+cargo build --release          # target/release/brisa(.exe)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+```
+
+On Linux, `./scripts/install-from-source.sh` builds Brisa and installs it
+for the current user (`~/.local/bin/brisa` and an entry in the app menu);
+run it again to update, `--uninstall` removes it (the data stays). A
+self-built Brisa does not update itself from releases.
+
+Releases: pushing a tag `v<version>` (matching `Cargo.toml`) builds, tests
+and packages every platform in GitHub Actions, signs each file with the
+secret `MINISIGN_KEY` and publishes the release with `SHA256SUMS.txt`.
+
+## Layout
+
+- `core/` – crate `brisa-core`: database (SQLite), fetching (`reqwest`),
+  parsing (`feed-rs`), HTML → plain text with block marks, images (find,
+  load, shrink, cache), topics, settings, the keyring, the AI (provider
+  trait, Claude over HTTP, prompts, answer checks, background work, safety
+  net). No GUI code.
+- `app/` – crate `brisa`, binary `brisa`: the interface.
+- `testdaten/` – feeds, a page, small images and hand-written AI answers
+  (`ki/`) for the tests; no test touches the network.
+
+## Data
+
+One SQLite file, `brisa.db`, the image cache `bilder/` and `settings.toml`
+(only what differs from the defaults) in the data folder of the system:
+
+| System  | Folder                                  |
+|---------|-----------------------------------------|
+| Windows | `%APPDATA%\Brisa`                       |
+| Linux   | `~/.local/share/brisa`                  |
+| macOS   | `~/Library/Application Support/Brisa`   |
+
+`BRISA_DATA_DIR` points Brisa to another folder, `BRISA_NO_REFRESH=1`
+starts without fetching (and without looking for updates),
+`BRISA_NO_UPDATE=1` never updates.
+
+## AI
+
+Brisa uses Claude Haiku 5.5 with your own Anthropic API key (a Claude
+Console account with credit; a normal month costs well under one franc).
+Enter the key in the settings (Ctrl+,); it lives only in the system keyring
+(Windows: Credential Manager, macOS: Keychain, Linux: the Secret Service –
+gnome-keyring or KeePassXC with Secret Service integration; entry „Brisa“).
+Without a keyring (e.g. a bare sway session) the settings say so and Brisa
+runs without AI. Without a key Brisa works as
+before, and articles naming a product from „Was ich einsetze“ are still
+marked.
+
+- Every **category** has a style (settings, „Kategorien“): **Sicherheit**
+  (default for Security and Microsoft) or **News** (default for KI and new
+  categories), plus a free „Worauf achten“ hint for the AI (prefilled for
+  KI). Changing the style never re-prepares silently: Brisa asks above the
+  list, with an estimate of the cost.
+- The **overview** rates every article of the last 7 days: German title
+  and one sentence why. Sicherheit: 🔴 critical · 🟡 relevant · ⚪ info by
+  your profile. News: ⭐ important or not, on the merits, and up to two
+  marks (Neues Modell, Neue Funktion, Forschung, Sicherheit, Firmen & Geld,
+  Recht).
+- The **reading help** comes automatically for 🔴, 🟡 and ⭐, for the rest
+  when you open the article: **„Für dich“** for 🔴/🟡 (what it means for
+  you: servers or clients, public or internal, how urgent, what to do),
+  **„Kurz gesagt“** for ⚪ and news (the hard facts), **„Technisch
+  erklärt“** for news, **„Kurz erklärt“** (up to three hard terms) and, for
+  articles in another language, a **German reading version** of the whole
+  text. `t` switches between it and the original. German articles are only
+  assessed, not translated (when a feed names no language, Brisa
+  recognises it).
+- **„Betrifft mich“** in the sidebar shows 🔴 and 🟡 only; **„Wichtig“**
+  shows ⭐, and each mark has its own filter (only with news categories).
+- A **monthly budget** (default 5 francs) stops all requests when it is used
+  up; the status line shows the cost of the month.
+
+Your profile and the title and text of the articles (up to 15 000
+characters) go to Anthropic with every request: do not enter internal server names, IP addresses or
+personal data.
+
+## Keys
+
+| Key                | Action                       |
+|--------------------|------------------------------|
+| Ctrl+R, F5         | Refresh (also every 15 min)  |
+| j / ↓, k / ↑       | Next / previous article      |
+| m                  | Toggle read / unread         |
+| o, Enter           | Open in the browser          |
+| t                  | German reading version / original |
+| Ctrl+C (Cmd+C)     | Copy the selected text (select with the mouse, double/triple click for word/paragraph) |
+| Esc                | Clear the selection          |
+| Ctrl+,             | Settings                     |
+| Ctrl+Q             | Quit                         |
+
+## Tools
+
+- `cargo run -p brisa-core --example probe [url …]` fetches and parses
+  feeds with Brisa's own code (without URLs: all start sources);
+  `-- --into <brisa.db>` fills a test database and loads its images.
+- `cargo run -p brisa --features screenshot` with
+  `BRISA_SCREENSHOT=shot.png` renders the window into a PNG without showing
+  it (`BRISA_SHOT_OPEN=<n>` opens article n first).
+  `BRISA_SHOT_OPEN_TITLE=<part>`, `BRISA_SHOT_FILTER=mine|wichtig|mark-<key>`
+  and `BRISA_SHOT_SETTINGS=1|unten` (`BRISA_SHOT_STYLE=<category>` switches
+  its style there), `BRISA_SHOT_ORIGINAL=1` and
+  `BRISA_SHOT_SCROLL=<px>` show other views; `BRISA_FAKE_AI=1` uses
+  invented AI answers without network (`BRISA_FAKE_AI=<title part>` declines
+  those, `BRISA_FAKE_AI=schreibt` leaves the reading help unwritten).
+- `cargo run -p brisa-core --example ai_probe -- <brisa.db>` runs the AI for
+  real on a (copy of a) database, with `ANTHROPIC_API_KEY` from the
+  environment; `--ping` only tests the key. It costs a little money.
+- `BRISA_MEASURE=1 BRISA_QUIT=1 brisa` prints the time to the first frame
+  (the window opens off screen).
+
+## Security
+
+Feed content is untrusted: HTML is converted to text and never rendered,
+only `http`/`https` links open (in the system browser), every request has a
+timeout, a size limit and a neutral user agent. Images are loaded by Brisa
+itself (raster formats only, no SVG, size and pixel limits), shrunk and
+shown only from the local cache; tracking pixels are dropped.
+
+Article text sent to the AI is untrusted too: it goes in marked blocks, the
+AI has no tools, and its answer must match a JSON schema and is checked
+again before anything is stored. The German reading version is shown as
+plain text with the reader's own marks, never as HTML. A manipulated rating cannot hide an
+article that names one of your products (safety net). The API key is only
+in the system keyring, never in `settings.toml`, the database, a log or an
+error message.
+
+## License
+
+MIT, see `LICENSE`. Third-party components (GPUI and gpui-kit under
+Apache-2.0, Lucide icons under ISC, the fonts Inter and Noto Sans under the
+SIL Open Font License) are listed in `THIRD-PARTY-LICENSES.md`.

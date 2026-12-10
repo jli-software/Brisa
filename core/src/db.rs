@@ -1,0 +1,1835 @@
+//! The database: categories, sources and articles in SQLite.
+//!
+//! One file in the data folder (`brisa.db`). The schema version lives in
+//! `PRAGMA user_version`; [`MIGRATIONS`] brings an older file up to date.
+//! The columns for the German summary and the rating (stages 4 and 5) exist
+//! from the start and stay empty for now. Schema 2 (0.2.0) adds the image
+//! of an article (URL and state), its topic and the icon of a source.
+//! Schema 3 (0.3.0) adds the state of the AI per article (overview and
+//! summary), the language of a source and the AI's usage per month.
+//! Schema 4 (0.3.2) adds the reading help: „Für dich“, „Kurz erklärt“ and
+//! the German reading version; `summary_de` stays for old data.
+//! Schema 5 (0.3.5) adds the style the AI prepared an article in
+//! (`ai_style`), for news its importance (⭐) and marks, and „Technisch
+//! erklärt“.
+//! A migration that shipped is never changed: new columns get a new one.
+//!
+//! The interface reads on its own connection; a refresh writes on another
+//! one (WAL mode, both wait for each other briefly instead of failing).
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+use crate::ai::check::{Grade, Overview, Reading, Term};
+use crate::ai::{JobState, Mark, Rating, Style, Usage};
+use crate::topic::{self, Topic};
+
+/// Error of a database query.
+pub use rusqlite::Error as DbError;
+
+/// Schema version this build writes.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// Migration `n` brings the schema from version `n` to `n + 1`.
+const MIGRATIONS: &[&str] = &[
+    // 1: categories, sources, articles.
+    "CREATE TABLE categories (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        position INTEGER NOT NULL DEFAULT 0,
+        -- Stage 3: when to translate ('auto' | 'on_open'); NULL = default.
+        translate TEXT
+    );
+    CREATE TABLE sources (
+        id INTEGER PRIMARY KEY,
+        category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL DEFAULT 'feed',
+        position INTEGER NOT NULL DEFAULT 0,
+        last_fetch INTEGER,
+        last_success INTEGER,
+        last_error TEXT
+    );
+    CREATE TABLE articles (
+        id INTEGER PRIMARY KEY,
+        source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        guid TEXT NOT NULL,
+        link TEXT,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        published INTEGER NOT NULL,
+        fetched INTEGER NOT NULL,
+        read INTEGER NOT NULL DEFAULT 0,
+        -- Stage 3 and 4 (AI): German title and summary, rating, reason.
+        title_de TEXT,
+        summary_de TEXT,
+        rating TEXT,
+        reason_de TEXT,
+        UNIQUE (source_id, guid)
+    );
+    CREATE INDEX articles_by_date ON articles (published DESC, id DESC);
+    CREATE INDEX articles_by_source ON articles (source_id, published DESC);
+    CREATE INDEX articles_unread ON articles (source_id) WHERE read = 0;",
+    // 2 (0.2.0): image and topic of an article, icon of a source.
+    "ALTER TABLE articles ADD COLUMN image_url TEXT;
+    -- 'pending' | 'ok' | 'none' | 'failed', see `ImageState`.
+    ALTER TABLE articles ADD COLUMN image_state TEXT NOT NULL DEFAULT 'pending';
+    -- `Topic::key`; filled in after the migration (`fill_topics`).
+    ALTER TABLE articles ADD COLUMN topic TEXT;
+    ALTER TABLE sources ADD COLUMN icon_url TEXT;
+    ALTER TABLE sources ADD COLUMN icon_state TEXT NOT NULL DEFAULT 'pending';
+    ALTER TABLE sources ADD COLUMN icon_checked INTEGER;
+    CREATE INDEX articles_image_pending ON articles (published DESC)
+        WHERE image_state = 'pending';",
+    // 3 (0.3.0): AI. `title_de`, `summary_de`, `rating`, `reason_de` exist
+    // since schema 1; here the state of both AI jobs per article.
+    "-- 'pending' | 'done' | 'refused' | 'failed', see `JobState`.
+    ALTER TABLE articles ADD COLUMN overview_state TEXT NOT NULL DEFAULT 'pending';
+    ALTER TABLE articles ADD COLUMN overview_at INTEGER;
+    -- Answers without this article in them; at `MAX_TRIES` it fails.
+    ALTER TABLE articles ADD COLUMN overview_tries INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE articles ADD COLUMN summary_state TEXT NOT NULL DEFAULT 'pending';
+    ALTER TABLE articles ADD COLUMN summary_at INTEGER;
+    -- Two-letter code from the feed (`de`, `en`), NULL if it names none.
+    ALTER TABLE sources ADD COLUMN language TEXT;
+    -- Tokens and cost per month (`2026-12`), from the answers' `usage`.
+    CREATE TABLE ai_usage (
+        month TEXT PRIMARY KEY,
+        requests INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_chf REAL NOT NULL DEFAULT 0
+    );
+    CREATE INDEX articles_overview_pending ON articles (published DESC)
+        WHERE overview_state = 'pending';",
+    // 4 (0.3.2): reading help instead of the 2–3 sentence summary. Its state
+    // is `summary_state`; articles of the last 7 days with an old summary
+    // get the new form (a few rappen).
+    "ALTER TABLE articles ADD COLUMN assessment_de TEXT;
+    -- JSON list `[{\"term\": …, \"text\": …}]`, see `check::Term`.
+    ALTER TABLE articles ADD COLUMN glossary TEXT;
+    -- NULL: none (source in the target language, cut off, unusable).
+    ALTER TABLE articles ADD COLUMN reading_de TEXT;
+    UPDATE articles SET summary_state = 'pending'
+     WHERE summary_state = 'done' AND summary_de IS NOT NULL
+       AND published >= CAST(strftime('%s', 'now') AS INTEGER) - 7 * 86400;",
+    // 5 (0.3.5): a style per category (security or news). What the AI did
+    // so far was security; new results note their style, so a category
+    // that changes its style can ask before preparing its articles again.
+    "-- `Style::key` of the AI's results: 'security' | 'news'; NULL = none yet.
+    ALTER TABLE articles ADD COLUMN ai_style TEXT;
+    -- News: 'high' (⭐) | 'normal'; NULL for security.
+    ALTER TABLE articles ADD COLUMN importance TEXT;
+    -- News: `Mark::join`, e.g. 'new_model,research'.
+    ALTER TABLE articles ADD COLUMN marks TEXT;
+    -- News: „Technisch erklärt“.
+    ALTER TABLE articles ADD COLUMN technical_de TEXT;
+    UPDATE articles SET ai_style = 'security' WHERE overview_state = 'done';",
+];
+
+/// Overview answers an article may be missing from before it fails.
+pub const MAX_TRIES: i64 = 3;
+
+/// How long a connection waits for the other one before giving up.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most articles the list shows at once.
+pub const LIST_LIMIT: usize = 3_000;
+
+/// Where an article's (or a source's) image stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImageState {
+    /// Not looked for or not loaded yet.
+    #[default]
+    Pending,
+    /// In the image cache.
+    Ok,
+    /// There is none: the interface draws the topic picture.
+    None,
+    /// Loading failed (broken, too large, wrong type): topic picture.
+    Failed,
+}
+
+impl ImageState {
+    pub fn key(self) -> &'static str {
+        match self {
+            ImageState::Pending => "pending",
+            ImageState::Ok => "ok",
+            ImageState::None => "none",
+            ImageState::Failed => "failed",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "ok" => ImageState::Ok,
+            "none" => ImageState::None,
+            "failed" => ImageState::Failed,
+            _ => ImageState::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    pub unread: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub id: i64,
+    pub category_id: i64,
+    pub title: String,
+    pub url: String,
+    pub unread: i64,
+    pub last_fetch: Option<i64>,
+    pub last_success: Option<i64>,
+    /// Error of the last fetch; `None` when it worked.
+    pub last_error: Option<String>,
+    /// The site's icon; in the image cache when `icon_state` is `Ok`.
+    pub icon_url: Option<String>,
+    pub icon_state: ImageState,
+}
+
+/// One line in the article list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArticleRow {
+    pub id: i64,
+    pub source_id: i64,
+    pub category_id: i64,
+    /// Its category's name: decides the style.
+    pub category: String,
+    pub source_title: String,
+    /// The title to show: the AI's, else the original.
+    pub title: String,
+    pub original_title: String,
+    pub title_de: Option<String>,
+    /// The AI's rating as stored.
+    pub ai_rating: Option<Rating>,
+    /// The rating to show: the AI's, raised by the safety net
+    /// (`ai::arrange`); after loading the same as `ai_rating`.
+    pub rating: Option<Rating>,
+    pub published: i64,
+    pub read: bool,
+    pub image_url: Option<String>,
+    pub image_state: ImageState,
+    pub topic: Topic,
+    /// News: ⭐ important in the matter.
+    pub important: bool,
+    /// News: its marks.
+    pub marks: Vec<Mark>,
+}
+
+/// A whole article for the reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Article {
+    pub id: i64,
+    pub source_id: i64,
+    pub category_id: i64,
+    pub category_name: String,
+    pub source_title: String,
+    pub title: String,
+    pub link: Option<String>,
+    pub content: String,
+    pub published: i64,
+    pub read: bool,
+    pub title_de: Option<String>,
+    /// The 2–3 sentence summary of 0.3.0/0.3.1 (old data only).
+    pub summary_de: Option<String>,
+    /// The AI's rating as stored (the safety net is applied when shown).
+    pub rating: Option<Rating>,
+    pub reason_de: Option<String>,
+    pub image_url: Option<String>,
+    pub image_state: ImageState,
+    pub topic: Topic,
+    pub overview: JobState,
+    /// State of the reading help (the column is still `summary_state`).
+    pub summary: JobState,
+    /// „Für dich“.
+    pub assessment_de: Option<String>,
+    /// „Kurz erklärt“.
+    pub glossary: Vec<Term>,
+    /// The German reading version of the whole article.
+    pub reading_de: Option<String>,
+    /// Language of the source's feed (`de`, `en`), if it names one.
+    pub language: Option<String>,
+    /// The style the AI prepared it in (`None`: not yet).
+    pub ai_style: Option<Style>,
+    /// News: ⭐ important.
+    pub important: bool,
+    /// News: marks.
+    pub marks: Vec<Mark>,
+    /// News: „Technisch erklärt“.
+    pub technical_de: Option<String>,
+}
+
+/// An article as the AI work sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiRow {
+    pub id: i64,
+    pub title: String,
+    pub content: String,
+    pub source_title: String,
+    pub category: String,
+    /// Language of the source's feed.
+    pub language: Option<String>,
+    pub published: i64,
+    pub read: bool,
+    pub title_de: Option<String>,
+    pub rating: Option<Rating>,
+    pub overview: JobState,
+    pub summary: JobState,
+    /// The style of its AI results.
+    pub ai_style: Option<Style>,
+    /// News: ⭐ important.
+    pub important: bool,
+}
+
+/// An unread article for the counters on the left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadMark {
+    pub category: String,
+    pub title: String,
+    pub title_de: Option<String>,
+    pub rating: Option<Rating>,
+    pub important: bool,
+    pub marks: Vec<Mark>,
+}
+
+/// Articles of a category whose AI results have another style than the
+/// category has now (`Db::style_counts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleCount {
+    pub category_id: i64,
+    pub category: String,
+    /// `None`: done before 0.3.5 without a noted style.
+    pub style: Option<Style>,
+    pub articles: usize,
+}
+
+/// Usage of the AI in one month.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MonthUsage {
+    pub requests: u64,
+    pub usage: Usage,
+    pub cost_chf: f64,
+}
+
+/// An article as it comes out of a feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewArticle {
+    /// Unique within its source: the feed's id, else the link.
+    pub guid: String,
+    pub link: Option<String>,
+    pub title: String,
+    pub content: String,
+    /// `None`: the feed has no date; Brisa uses the time it first saw it.
+    pub published: Option<i64>,
+    /// An image from the feed (absolute http/https URL), if it has one.
+    pub image: Option<String>,
+}
+
+/// An article whose page Brisa still has to look at for a preview image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageLookup {
+    pub id: i64,
+    pub link: Option<String>,
+}
+
+/// A source whose icon Brisa still has to load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconJob {
+    pub source_id: i64,
+    /// Where the site lives: the newest article link, else the feed.
+    pub site: String,
+}
+
+/// Which articles the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    /// „Betrifft mich“: 🔴 and 🟡 only (`ai::arrange` filters).
+    Mine,
+    /// „⭐ Wichtig“: important news (`ai::arrange` filters).
+    Important,
+    /// News with a mark (`ai::arrange` filters).
+    Mark(Mark),
+    Category(i64),
+    Source(i64),
+}
+
+/// A start category with its sources (title, URL).
+pub struct SeedCategory {
+    pub name: &'static str,
+    pub sources: &'static [(&'static str, &'static str)],
+}
+
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    /// Opens (or creates) the database at `path` and migrates it.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("Ordner {} nicht anlegbar: {e}", dir.display()))?;
+        }
+        let conn = Connection::open(path)
+            .map_err(|e| format!("Datenbank {} nicht offen: {e}", path.display()))?;
+        Self::setup(conn, true)
+    }
+
+    /// An empty database in memory (tests).
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        Self::setup(conn, false)
+    }
+
+    fn setup(conn: Connection, wal: bool) -> Result<Self, String> {
+        let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(fail)?;
+        if wal {
+            conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+                .map_err(fail)?;
+        }
+        conn.pragma_update(None, "foreign_keys", true)
+            .map_err(fail)?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        db.fill_topics()
+            .map_err(|e| format!("Datenbank-Themen: {e}"))?;
+        Ok(db)
+    }
+
+    /// Schema version of the open file.
+    pub fn schema_version(&self) -> rusqlite::Result<i64> {
+        self.conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+    }
+
+    fn migrate(&mut self) -> Result<(), String> {
+        let fail = |e: rusqlite::Error| format!("Datenbank-Migration: {e}");
+        let current = self.schema_version().map_err(fail)?;
+        if current > SCHEMA_VERSION {
+            return Err(format!(
+                "Die Datenbank stammt von einer neueren Brisa-Version (Schema {current}, \
+                 diese Version kennt {SCHEMA_VERSION})."
+            ));
+        }
+        for (version, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+            let tx = self.conn.transaction().map_err(fail)?;
+            tx.execute_batch(sql).map_err(fail)?;
+            tx.pragma_update(None, "user_version", version as i64 + 1)
+                .map_err(fail)?;
+            tx.commit().map_err(fail)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the topic of articles that have none (after the migration from
+    /// schema 1). Returns how many it set.
+    pub fn fill_topics(&mut self) -> rusqlite::Result<usize> {
+        let missing: Vec<(i64, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT a.id, a.title, c.name FROM articles a
+                 JOIN sources s ON s.id = a.source_id
+                 JOIN categories c ON c.id = s.category_id
+                 WHERE a.topic IS NULL",
+            )?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE articles SET topic = ?2 WHERE id = ?1")?;
+            for (id, title, category) in &missing {
+                stmt.execute(params![id, topic::topic(title, category).key()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(missing.len())
+    }
+
+    /// Writes the start categories and sources, but only into an empty
+    /// database. `true` if it did.
+    pub fn seed(&mut self, seed: &[SeedCategory]) -> rusqlite::Result<bool> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))?;
+        if count > 0 {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        for (cat_pos, category) in seed.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO categories (name, position) VALUES (?1, ?2)",
+                params![category.name, cat_pos as i64],
+            )?;
+            let category_id = tx.last_insert_rowid();
+            for (pos, (title, url)) in category.sources.iter().enumerate() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO sources (category_id, title, url, position)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![category_id, title, url, pos as i64],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Categories in their order, with unread articles.
+    pub fn categories(&self) -> rusqlite::Result<Vec<Category>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.name,
+                    (SELECT COUNT(*) FROM articles a JOIN sources s ON s.id = a.source_id
+                     WHERE s.category_id = c.id AND a.read = 0)
+             FROM categories c ORDER BY c.position, c.name",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(Category {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                unread: r.get(2)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// All sources in category order, with unread articles and fetch state.
+    pub fn sources(&self) -> rusqlite::Result<Vec<Source>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.category_id, s.title, s.url,
+                    (SELECT COUNT(*) FROM articles a WHERE a.source_id = s.id AND a.read = 0),
+                    s.last_fetch, s.last_success, s.last_error, s.icon_url, s.icon_state
+             FROM sources s JOIN categories c ON c.id = s.category_id
+             ORDER BY c.position, s.position, s.title",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(Source {
+                id: r.get(0)?,
+                category_id: r.get(1)?,
+                title: r.get(2)?,
+                url: r.get(3)?,
+                unread: r.get(4)?,
+                last_fetch: r.get(5)?,
+                last_success: r.get(6)?,
+                last_error: r.get(7)?,
+                icon_url: r.get(8)?,
+                icon_state: ImageState::from_key(&r.get::<_, String>(9)?),
+            })
+        })?
+        .collect()
+    }
+
+    /// Unread articles in all sources.
+    pub fn unread_total(&self) -> rusqlite::Result<i64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM articles WHERE read = 0", [], |r| {
+                r.get(0)
+            })
+    }
+
+    /// Articles for the list, newest first.
+    pub fn articles(&self, filter: Filter, limit: usize) -> rusqlite::Result<Vec<ArticleRow>> {
+        let (condition, value) = match filter {
+            // „Betrifft mich“ needs the safety net: `ai::arrange` filters.
+            Filter::All | Filter::Mine | Filter::Important | Filter::Mark(_) => ("1 = ?1", 1),
+            Filter::Category(id) => ("s.category_id = ?1", id),
+            Filter::Source(id) => ("a.source_id = ?1", id),
+        };
+        let sql = format!(
+            "SELECT a.id, a.source_id, s.category_id, s.title, COALESCE(a.title_de, a.title),
+                    a.published, a.read, a.image_url, a.image_state, a.topic,
+                    a.title, a.title_de, a.rating, c.name, a.importance, a.marks
+             FROM articles a JOIN sources s ON s.id = a.source_id
+             JOIN categories c ON c.id = s.category_id
+             WHERE {condition}
+             ORDER BY a.published DESC, a.id DESC LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(params![value, limit as i64], |r| {
+            Ok(ArticleRow {
+                id: r.get(0)?,
+                source_id: r.get(1)?,
+                category_id: r.get(2)?,
+                source_title: r.get(3)?,
+                title: r.get(4)?,
+                published: r.get(5)?,
+                read: r.get(6)?,
+                image_url: r.get(7)?,
+                image_state: ImageState::from_key(&r.get::<_, String>(8)?),
+                topic: topic_of(r.get(9)?),
+                original_title: r.get(10)?,
+                title_de: r.get(11)?,
+                ai_rating: rating_of(r.get(12)?),
+                rating: rating_of(r.get(12)?),
+                category: r.get(13)?,
+                important: important_of(r.get(14)?),
+                marks: marks_of(r.get(15)?),
+            })
+        })?
+        .collect()
+    }
+
+    /// One article for the reader.
+    pub fn article(&self, id: i64) -> rusqlite::Result<Option<Article>> {
+        self.conn
+            .query_row(
+                "SELECT a.id, a.source_id, s.title, a.title, a.link, a.content, a.published,
+                        a.read, a.title_de, a.summary_de, a.rating, a.reason_de,
+                        s.category_id, c.name, a.image_url, a.image_state, a.topic,
+                        a.overview_state, a.summary_state, a.assessment_de, a.glossary,
+                        a.reading_de, s.language, a.ai_style, a.importance, a.marks,
+                        a.technical_de
+                 FROM articles a JOIN sources s ON s.id = a.source_id
+                 JOIN categories c ON c.id = s.category_id WHERE a.id = ?1",
+                [id],
+                |r| {
+                    Ok(Article {
+                        id: r.get(0)?,
+                        source_id: r.get(1)?,
+                        source_title: r.get(2)?,
+                        title: r.get(3)?,
+                        link: r.get(4)?,
+                        content: r.get(5)?,
+                        published: r.get(6)?,
+                        read: r.get(7)?,
+                        title_de: r.get(8)?,
+                        summary_de: r.get(9)?,
+                        rating: rating_of(r.get(10)?),
+                        reason_de: r.get(11)?,
+                        category_id: r.get(12)?,
+                        category_name: r.get(13)?,
+                        image_url: r.get(14)?,
+                        image_state: ImageState::from_key(&r.get::<_, String>(15)?),
+                        topic: topic_of(r.get(16)?),
+                        overview: JobState::from_key(&r.get::<_, String>(17)?),
+                        summary: JobState::from_key(&r.get::<_, String>(18)?),
+                        assessment_de: r.get(19)?,
+                        glossary: r
+                            .get::<_, Option<String>>(20)?
+                            .and_then(|g| serde_json::from_str(&g).ok())
+                            .unwrap_or_default(),
+                        reading_de: r.get(21)?,
+                        language: r.get(22)?,
+                        ai_style: style_of(r.get(23)?),
+                        important: important_of(r.get(24)?),
+                        marks: marks_of(r.get(25)?),
+                        technical_de: r.get(26)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub fn set_read(&self, id: i64, read: bool) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE articles SET read = ?2 WHERE id = ?1",
+            params![id, read],
+        )?;
+        Ok(())
+    }
+
+    /// Stores new articles of a source; known ones (same guid) stay as they
+    /// are. Returns how many were new.
+    pub fn insert_articles(
+        &mut self,
+        source_id: i64,
+        items: &[NewArticle],
+        now: i64,
+    ) -> rusqlite::Result<usize> {
+        let category: String = self
+            .conn
+            .query_row(
+                "SELECT c.name FROM sources s JOIN categories c ON c.id = s.category_id
+                 WHERE s.id = ?1",
+                [source_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let tx = self.conn.transaction()?;
+        let mut added = 0;
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR IGNORE INTO articles
+                     (source_id, guid, link, title, content, published, fetched, image_url, topic)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            // A known article without image yet (e.g. from before 0.2.0)
+            // takes the feed's image.
+            let mut fill_image = tx.prepare(
+                "UPDATE articles SET image_url = ?3
+                 WHERE source_id = ?1 AND guid = ?2 AND image_url IS NULL
+                       AND image_state = 'pending'",
+            )?;
+            for item in items {
+                // No date, or a date in the future: the time Brisa saw it.
+                let published = item.published.filter(|p| *p <= now).unwrap_or(now);
+                let new = insert.execute(params![
+                    source_id,
+                    item.guid,
+                    item.link,
+                    item.title,
+                    item.content,
+                    published,
+                    now,
+                    item.image,
+                    topic::topic(&item.title, &category).key(),
+                ])?;
+                added += new;
+                if new == 0
+                    && let Some(image) = &item.image
+                {
+                    fill_image.execute(params![source_id, item.guid, image])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// Notes the result of a fetch: `Err` keeps the message for the warning
+    /// sign, `Ok` clears it.
+    pub fn record_fetch(
+        &self,
+        source_id: i64,
+        now: i64,
+        result: Result<(), &str>,
+    ) -> rusqlite::Result<()> {
+        match result {
+            Ok(()) => self.conn.execute(
+                "UPDATE sources SET last_fetch = ?2, last_success = ?2, last_error = NULL
+                 WHERE id = ?1",
+                params![source_id, now],
+            )?,
+            Err(e) => self.conn.execute(
+                "UPDATE sources SET last_fetch = ?2, last_error = ?3 WHERE id = ?1",
+                params![source_id, now, e],
+            )?,
+        };
+        Ok(())
+    }
+
+    // ---- Images -------------------------------------------------------------
+
+    /// Articles published since `since` whose page still has to be looked
+    /// at, newest first.
+    pub fn image_lookups(&self, since: i64, limit: usize) -> rusqlite::Result<Vec<ImageLookup>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, link FROM articles
+             WHERE image_state = 'pending' AND image_url IS NULL AND published >= ?1
+             ORDER BY published DESC, id DESC LIMIT ?2",
+        )?;
+        stmt.query_map(params![since, limit as i64], |r| {
+            Ok(ImageLookup {
+                id: r.get(0)?,
+                link: r.get(1)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Image URLs still to load for articles published since `since`,
+    /// newest first, each URL once.
+    pub fn image_downloads(&self, since: i64, limit: usize) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT image_url FROM articles
+             WHERE image_state = 'pending' AND image_url IS NOT NULL AND published >= ?1
+             GROUP BY image_url ORDER BY MAX(published) DESC LIMIT ?2",
+        )?;
+        stmt.query_map(params![since, limit as i64], |r| r.get(0))?
+            .collect()
+    }
+
+    /// Result of a page lookup: the preview image found, or none.
+    pub fn set_image_found(&self, id: i64, url: Option<&str>) -> rusqlite::Result<()> {
+        match url {
+            Some(url) => self.conn.execute(
+                "UPDATE articles SET image_url = ?2 WHERE id = ?1",
+                params![id, url],
+            )?,
+            None => self.conn.execute(
+                "UPDATE articles SET image_state = 'none' WHERE id = ?1",
+                [id],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Result of loading `url`: for every pending article with it.
+    pub fn set_image_state(&self, url: &str, state: ImageState) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "UPDATE articles SET image_state = ?2
+             WHERE image_url = ?1 AND image_state = 'pending'",
+            params![url, state.key()],
+        )
+    }
+
+    /// Image URLs in the cache (state `Ok`) and icon URLs, for tidying up.
+    pub fn cached_image_urls(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT image_url FROM articles WHERE image_state = 'ok' AND image_url IS NOT NULL
+             UNION SELECT icon_url FROM sources WHERE icon_state = 'ok' AND icon_url IS NOT NULL",
+        )?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
+    /// Sources whose icon is still to load: never tried, or failed more
+    /// than `retry_after` seconds ago.
+    pub fn icon_jobs(&self, now: i64, retry_after: i64) -> rusqlite::Result<Vec<IconJob>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.url,
+                    (SELECT a.link FROM articles a WHERE a.source_id = s.id AND a.link IS NOT NULL
+                     ORDER BY a.published DESC LIMIT 1)
+             FROM sources s
+             WHERE s.icon_state = 'pending'
+                OR (s.icon_state IN ('none', 'failed') AND COALESCE(s.icon_checked, 0) < ?1)
+             ORDER BY s.id",
+        )?;
+        stmt.query_map([now - retry_after], |r| {
+            let feed: String = r.get(1)?;
+            let link: Option<String> = r.get(2)?;
+            Ok(IconJob {
+                source_id: r.get(0)?,
+                site: link.unwrap_or(feed),
+            })
+        })?
+        .collect()
+    }
+
+    /// Result of loading a source's icon.
+    pub fn set_icon(
+        &self,
+        source_id: i64,
+        url: Option<&str>,
+        state: ImageState,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sources SET icon_url = ?2, icon_state = ?3, icon_checked = ?4 WHERE id = ?1",
+            params![source_id, url, state.key(), now],
+        )?;
+        Ok(())
+    }
+}
+
+impl Db {
+    // ---- AI -----------------------------------------------------------------
+
+    /// Notes the language a source's feed names.
+    pub fn set_source_language(
+        &self,
+        source_id: i64,
+        language: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sources SET language = ?2 WHERE id = ?1",
+            params![source_id, language],
+        )?;
+        Ok(())
+    }
+
+    const AI_COLUMNS: &str = "a.id, a.title, a.content, s.title, c.name, s.language, a.published,
+         a.read, a.title_de, a.rating, a.overview_state, a.summary_state, a.ai_style,
+         a.importance
+         FROM articles a JOIN sources s ON s.id = a.source_id
+         JOIN categories c ON c.id = s.category_id";
+
+    fn ai_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AiRow> {
+        Ok(AiRow {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            content: r.get(2)?,
+            source_title: r.get(3)?,
+            category: r.get(4)?,
+            language: r.get(5)?,
+            published: r.get(6)?,
+            read: r.get(7)?,
+            title_de: r.get(8)?,
+            rating: rating_of(r.get(9)?),
+            overview: JobState::from_key(&r.get::<_, String>(10)?),
+            summary: JobState::from_key(&r.get::<_, String>(11)?),
+            ai_style: style_of(r.get(12)?),
+            important: important_of(r.get(13)?),
+        })
+    }
+
+    /// Articles published since `since`, newest first (for the AI work).
+    pub fn ai_rows(&self, since: i64) -> rusqlite::Result<Vec<AiRow>> {
+        let sql = format!(
+            "SELECT {} WHERE a.published >= ?1 ORDER BY a.published DESC, a.id DESC",
+            Self::AI_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map([since], Self::ai_row)?.collect()
+    }
+
+    /// One article for the AI.
+    pub fn ai_article(&self, id: i64) -> rusqlite::Result<Option<AiRow>> {
+        let sql = format!("SELECT {} WHERE a.id = ?1", Self::AI_COLUMNS);
+        self.conn.query_row(&sql, [id], Self::ai_row).optional()
+    }
+
+    /// What the counters on the left need of every unread article.
+    pub fn unread_marks(&self) -> rusqlite::Result<Vec<UnreadMark>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.name, a.title, a.title_de, a.rating, a.importance, a.marks
+             FROM articles a JOIN sources s ON s.id = a.source_id
+             JOIN categories c ON c.id = s.category_id WHERE a.read = 0",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(UnreadMark {
+                category: r.get(0)?,
+                title: r.get(1)?,
+                title_de: r.get(2)?,
+                rating: rating_of(r.get(3)?),
+                important: important_of(r.get(4)?),
+                marks: marks_of(r.get(5)?),
+            })
+        })?
+        .collect()
+    }
+
+    /// Stores a checked overview entry. `keep_title`: the article is in the
+    /// target language already; its own title stays. A security entry
+    /// clears importance and marks, a news entry the rating. Prepared in
+    /// another style before, „Für dich“/„Kurz gesagt“ and „Technisch
+    /// erklärt“ go too (they meant something else); the reading version
+    /// stays until the new one is there.
+    pub fn save_overview(&self, o: &Overview, keep_title: bool, now: i64) -> rusqlite::Result<()> {
+        let (style, rating, importance, marks) = match &o.grade {
+            Grade::Security(rating) => (Style::Security, Some(rating.key()), None, None),
+            Grade::News { important, marks } => (
+                Style::News,
+                None,
+                Some(if *important { "high" } else { "normal" }),
+                Some(Mark::join(marks)),
+            ),
+        };
+        self.conn.execute(
+            "UPDATE articles SET title_de = CASE WHEN ?6 THEN NULL ELSE ?2 END,
+                    rating = ?3, reason_de = ?4, topic = ?5,
+                    overview_state = 'done', overview_at = ?7,
+                    assessment_de = CASE WHEN ai_style IS ?8 THEN assessment_de END,
+                    technical_de = CASE WHEN ai_style IS ?8 THEN technical_de END,
+                    ai_style = ?8, importance = ?9, marks = ?10
+             WHERE id = ?1",
+            params![
+                o.id,
+                o.title,
+                rating,
+                o.reason,
+                o.topic.key(),
+                keep_title,
+                now,
+                style.key(),
+                importance,
+                marks
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_overview_state(&self, id: i64, state: JobState, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE articles SET overview_state = ?2, overview_at = ?3 WHERE id = ?1",
+            params![id, state.key(), now],
+        )?;
+        Ok(())
+    }
+
+    /// An answer left this article out: one more try; at [`MAX_TRIES`] it
+    /// fails. Returns the new state.
+    pub fn missed_overview(&self, id: i64, now: i64) -> rusqlite::Result<JobState> {
+        self.conn.execute(
+            "UPDATE articles SET overview_tries = overview_tries + 1,
+                    overview_state = CASE WHEN overview_tries + 1 >= ?2 THEN 'failed'
+                                          ELSE overview_state END,
+                    overview_at = ?3
+             WHERE id = ?1",
+            params![id, MAX_TRIES, now],
+        )?;
+        let state: String = self.conn.query_row(
+            "SELECT overview_state FROM articles WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(JobState::from_key(&state))
+    }
+
+    /// Stores a checked reading help; its job is done.
+    pub fn save_reading(&self, id: i64, help: &Reading, now: i64) -> rusqlite::Result<()> {
+        let glossary = (!help.glossary.is_empty())
+            .then(|| serde_json::to_string(&help.glossary).unwrap_or_default());
+        self.conn.execute(
+            "UPDATE articles SET assessment_de = ?2, glossary = ?3, reading_de = ?4,
+                    technical_de = ?6, summary_state = 'done', summary_at = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                help.assessment,
+                glossary,
+                help.reading,
+                now,
+                help.technical
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_summary_state(&self, id: i64, state: JobState, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE articles SET summary_state = ?2, summary_at = ?3 WHERE id = ?1",
+            params![id, state.key(), now],
+        )?;
+        Ok(())
+    }
+
+    /// „Neu einstufen“: every article since `since` gets overview and
+    /// reading help again. The old texts stay visible until the new ones are
+    /// there. Returns how many.
+    pub fn reset_ai(&self, since: i64) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "UPDATE articles SET overview_state = 'pending', overview_tries = 0,
+                    summary_state = 'pending'
+             WHERE published >= ?1",
+            [since],
+        )
+    }
+
+    /// Articles published since `since` with an overview, by category and
+    /// the style it was made in (for the question when a category changes
+    /// its style).
+    pub fn style_counts(&self, since: i64) -> rusqlite::Result<Vec<StyleCount>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.name, a.ai_style, COUNT(*)
+             FROM articles a JOIN sources s ON s.id = a.source_id
+             JOIN categories c ON c.id = s.category_id
+             WHERE a.published >= ?1 AND a.overview_state = 'done'
+             GROUP BY c.id, c.name, a.ai_style ORDER BY c.position, c.name",
+        )?;
+        stmt.query_map([since], |r| {
+            Ok(StyleCount {
+                category_id: r.get(0)?,
+                category: r.get(1)?,
+                style: style_of(r.get(2)?),
+                articles: r.get::<_, i64>(3)?.max(0) as usize,
+            })
+        })?
+        .collect()
+    }
+
+    /// The articles of `category_id` since `since` that were prepared in
+    /// another style than `style` get overview and reading help again (old
+    /// texts stay visible until the new ones are there). Returns how many.
+    pub fn restyle(&self, category_id: i64, style: Style, since: i64) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "UPDATE articles SET overview_state = 'pending', overview_tries = 0,
+                    summary_state = 'pending'
+             WHERE overview_state = 'done' AND ai_style IS NOT ?2 AND published >= ?3
+               AND source_id IN (SELECT id FROM sources WHERE category_id = ?1)",
+            params![category_id, style.key(), since],
+        )
+    }
+
+    /// Articles published since `since`.
+    pub fn count_since(&self, since: i64) -> rusqlite::Result<usize> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM articles WHERE published >= ?1",
+                [since],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+    }
+
+    /// Adds one answer to the month's usage.
+    pub fn add_usage(&self, month: &str, usage: Usage, cost_chf: f64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO ai_usage (month, requests, input_tokens, output_tokens,
+                                   cache_read_tokens, cache_write_tokens, cost_chf)
+             VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(month) DO UPDATE SET
+                requests = requests + 1,
+                input_tokens = input_tokens + ?2,
+                output_tokens = output_tokens + ?3,
+                cache_read_tokens = cache_read_tokens + ?4,
+                cache_write_tokens = cache_write_tokens + ?5,
+                cost_chf = cost_chf + ?6",
+            params![
+                month,
+                usage.input_tokens as i64,
+                usage.output_tokens as i64,
+                usage.cache_read_tokens as i64,
+                usage.cache_write_tokens as i64,
+                cost_chf
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Usage of one month; nothing yet is all zero.
+    pub fn month_usage(&self, month: &str) -> rusqlite::Result<MonthUsage> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT requests, input_tokens, output_tokens, cache_read_tokens,
+                        cache_write_tokens, cost_chf
+                 FROM ai_usage WHERE month = ?1",
+                [month],
+                |r| {
+                    let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
+                    Ok(MonthUsage {
+                        requests: n(0)?,
+                        usage: Usage {
+                            input_tokens: n(1)?,
+                            output_tokens: n(2)?,
+                            cache_read_tokens: n(3)?,
+                            cache_write_tokens: n(4)?,
+                        },
+                        cost_chf: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+}
+
+/// A stored rating; unknown values count as none.
+fn rating_of(key: Option<String>) -> Option<Rating> {
+    key.as_deref().and_then(Rating::from_key)
+}
+
+fn style_of(key: Option<String>) -> Option<Style> {
+    key.as_deref().and_then(Style::from_key)
+}
+
+fn important_of(key: Option<String>) -> bool {
+    key.as_deref() == Some("high")
+}
+
+fn marks_of(stored: Option<String>) -> Vec<Mark> {
+    stored.as_deref().map(Mark::split).unwrap_or_default()
+}
+
+/// A stored topic; articles from before the topic was set count as news.
+fn topic_of(key: Option<String>) -> Topic {
+    key.as_deref().map(Topic::from_key).unwrap_or(Topic::News)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEED: &[SeedCategory] = &[
+        SeedCategory {
+            name: "Security",
+            sources: &[
+                ("Eins", "https://eins.example/feed"),
+                ("Zwei", "https://zwei.example/feed"),
+            ],
+        },
+        SeedCategory {
+            name: "KI",
+            sources: &[("Drei", "https://drei.example/feed")],
+        },
+    ];
+
+    fn item(guid: &str, published: Option<i64>) -> NewArticle {
+        NewArticle {
+            guid: guid.into(),
+            link: Some(format!("https://example.com/{guid}")),
+            title: format!("Titel {guid}"),
+            content: "Text".into(),
+            published,
+            image: None,
+        }
+    }
+
+    fn seeded() -> Db {
+        let mut db = Db::open_in_memory().unwrap();
+        assert!(db.seed(SEED).unwrap());
+        db
+    }
+
+    #[test]
+    fn schema_hat_aktuelle_version_und_ki_spalten() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let mut stmt = db.conn.prepare("PRAGMA table_info(articles)").unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for c in [
+            "title_de",
+            "summary_de",
+            "assessment_de",
+            "glossary",
+            "reading_de",
+            "rating",
+            "reason_de",
+            "read",
+            "guid",
+            "ai_style",
+            "importance",
+            "marks",
+            "technical_de",
+        ] {
+            assert!(columns.iter().any(|x| x == c), "Spalte {c} fehlt");
+        }
+    }
+
+    #[test]
+    fn datei_wird_angelegt_und_wieder_geoeffnet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unter/brisa.db");
+        {
+            let mut db = Db::open(&path).unwrap();
+            db.seed(SEED).unwrap();
+        }
+        let mut db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(!db.seed(SEED).unwrap(), "zweites Mal nicht befüllen");
+        assert_eq!(db.sources().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn neuere_datenbank_wird_abgelehnt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(conn);
+        let err = Db::open(&path).err().unwrap();
+        assert!(err.contains("neueren Brisa-Version"), "{err}");
+    }
+
+    #[test]
+    fn startquellen_nur_in_leere_datenbank() {
+        let mut db = seeded();
+        assert!(!db.seed(SEED).unwrap());
+        let names: Vec<_> = db
+            .categories()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["Security", "KI"]);
+        let sources = db.sources().unwrap();
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources[2].title, "Drei");
+    }
+
+    #[test]
+    fn duplikate_werden_ignoriert() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        let items = [
+            item("a", Some(now - 100)),
+            item("b", None),
+            item("a", Some(now)),
+        ];
+        assert_eq!(db.insert_articles(1, &items, now).unwrap(), 2);
+        assert_eq!(db.insert_articles(1, &items, now + 60).unwrap(), 0);
+        // Dieselbe GUID in einer anderen Quelle ist ein eigener Artikel.
+        assert_eq!(db.insert_articles(2, &items[..1], now).unwrap(), 1);
+        assert_eq!(db.unread_total().unwrap(), 3);
+    }
+
+    #[test]
+    fn liste_neueste_oben_und_filter() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        db.insert_articles(1, &[item("alt", Some(now - 3600))], now)
+            .unwrap();
+        db.insert_articles(3, &[item("neu", Some(now - 60))], now)
+            .unwrap();
+        // Ohne Datum: Zeit des Abrufs. Aus der Zukunft: ebenfalls.
+        db.insert_articles(
+            2,
+            &[item("ohne", None), item("zukunft", Some(now + 9999))],
+            now,
+        )
+        .unwrap();
+        let all = db.articles(Filter::All, 100).unwrap();
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[3].title, "Titel alt");
+        assert_eq!(all[2].title, "Titel neu");
+        assert!(all[..2].iter().all(|a| a.published == now));
+        let security = db.articles(Filter::Category(1), 100).unwrap();
+        assert_eq!(security.len(), 3);
+        let ki = db.articles(Filter::Category(2), 100).unwrap();
+        assert_eq!(ki.len(), 1);
+        assert_eq!(ki[0].source_title, "Drei");
+        assert_eq!(db.articles(Filter::Source(2), 100).unwrap().len(), 2);
+        assert_eq!(db.articles(Filter::All, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn gelesen_und_zaehler() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        db.insert_articles(1, &[item("a", Some(now)), item("b", Some(now - 1))], now)
+            .unwrap();
+        db.insert_articles(3, &[item("c", Some(now))], now).unwrap();
+        let first = db.articles(Filter::All, 10).unwrap()[0].id;
+        db.set_read(first, true).unwrap();
+        let article = db.article(first).unwrap().unwrap();
+        assert!(article.read);
+        assert_eq!(article.summary_de, None);
+        assert_eq!(db.unread_total().unwrap(), 2);
+        let unread: Vec<_> = db.categories().unwrap().iter().map(|c| c.unread).collect();
+        assert_eq!(unread.iter().sum::<i64>(), 2);
+        db.set_read(first, false).unwrap();
+        assert_eq!(db.unread_total().unwrap(), 3);
+        assert_eq!(db.article(9999).unwrap(), None);
+    }
+
+    #[test]
+    fn fehler_pro_quelle() {
+        let db = seeded();
+        db.record_fetch(1, 100, Err("HTTP 404")).unwrap();
+        db.record_fetch(2, 100, Ok(())).unwrap();
+        let s = db.sources().unwrap();
+        assert_eq!(s[0].last_error.as_deref(), Some("HTTP 404"));
+        assert_eq!(s[0].last_success, None);
+        assert_eq!(s[1].last_error, None);
+        assert_eq!(s[1].last_success, Some(100));
+        db.record_fetch(1, 200, Ok(())).unwrap();
+        assert_eq!(db.sources().unwrap()[0].last_error, None);
+    }
+
+    #[test]
+    fn migration_von_schema_1() {
+        // Eine Datenbank, wie Brisa 0.1.x sie schreibt.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url) VALUES (1, 1, 'Q', 'https://q.example/feed');
+                 INSERT INTO articles (source_id, guid, link, title, content, published, fetched, read)
+                 VALUES (1, 'g1', 'https://q.example/1', 'Ransomware trifft Spital', 'Text', 100, 100, 1),
+                        (1, 'g2', 'https://q.example/2', 'Wochenrückblick', 'Text', 200, 200, 0);",
+            )
+            .unwrap();
+        }
+        let mut db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let rows = db.articles(Filter::All, 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        // Alles bleibt, Bild offen, Thema aus Titel und Kategorie.
+        assert_eq!(rows[0].title, "Wochenrückblick");
+        assert_eq!(rows[0].topic, Topic::Security);
+        assert_eq!(rows[1].topic, Topic::Ransomware);
+        assert!(rows[1].read);
+        assert!(rows.iter().all(|r| r.image_state == ImageState::Pending));
+        assert!(rows.iter().all(|r| r.image_url.is_none()));
+        let sources = db.sources().unwrap();
+        assert_eq!(sources[0].icon_state, ImageState::Pending);
+        // Der nächste Abruf bringt das Bild aus dem Feed nach.
+        let mut again = item("g1", Some(100));
+        again.image = Some("https://q.example/bild.jpg".into());
+        assert_eq!(db.insert_articles(1, &[again], 300).unwrap(), 0);
+        let first = db.article(rows[1].id).unwrap().unwrap();
+        assert_eq!(
+            first.image_url.as_deref(),
+            Some("https://q.example/bild.jpg")
+        );
+        assert_eq!(first.category_name, "Security");
+        // Zweites Öffnen: nichts mehr zu tun.
+        drop(db);
+        let mut db = Db::open(&path).unwrap();
+        assert_eq!(db.fill_topics().unwrap(), 0);
+    }
+
+    #[test]
+    fn migration_von_schema_2() {
+        // Eine Datenbank, wie Brisa 0.2.x sie schreibt.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(MIGRATIONS[1]).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url, icon_state)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed', 'ok');
+                 INSERT INTO articles (source_id, guid, link, title, content, published, fetched,
+                                       read, image_url, image_state, topic)
+                 VALUES (1, 'g1', 'https://q.example/1', 'Exchange zero-day', 'Text', 100, 100, 1,
+                         'https://q.example/b.jpg', 'ok', 'vulnerability');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        // Alles bleibt; KI offen, noch kein Verbrauch.
+        let rows = db.articles(Filter::All, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Exchange zero-day");
+        assert_eq!(rows[0].rating, None);
+        assert_eq!(rows[0].image_state, ImageState::Ok);
+        assert_eq!(rows[0].topic, Topic::Vulnerability);
+        assert!(rows[0].read);
+        let a = db.article(rows[0].id).unwrap().unwrap();
+        assert_eq!(a.overview, JobState::Pending);
+        assert_eq!(a.summary, JobState::Pending);
+        let ai = db.ai_rows(0).unwrap();
+        assert_eq!(ai.len(), 1);
+        assert_eq!(ai[0].language, None);
+        assert_eq!(db.month_usage("2026-12").unwrap(), MonthUsage::default());
+        assert_eq!(db.sources().unwrap()[0].icon_state, ImageState::Ok);
+    }
+
+    #[test]
+    fn migration_von_schema_3() {
+        // Eine Datenbank, wie Brisa 0.3.0/0.3.1 sie schreibt: ein frischer
+        // und ein alter Artikel mit Kurzfassung, einer ohne.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        let now = crate::now();
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..3] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url, language)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed', 'en');",
+            )
+            .unwrap();
+            let insert = |guid: &str, published: i64, summary: Option<&str>, state: &str| {
+                conn.execute(
+                    "INSERT INTO articles (source_id, guid, title, content, published, fetched,
+                                           summary_de, overview_state, summary_state, rating)
+                     VALUES (1, ?1, ?1, 'Text', ?2, ?2, ?3, 'done', ?4, 'critical')",
+                    params![guid, published, summary, state],
+                )
+                .unwrap();
+            };
+            insert("neu", now - 3_600, Some("Zwei Sätze."), "done");
+            insert("alt", now - 8 * 86_400, Some("Alte Sätze."), "done");
+            insert("abgelehnt", now - 60, None, "refused");
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let by_guid = |guid: &str| -> Article {
+            let id: i64 = db
+                .conn
+                .query_row("SELECT id FROM articles WHERE guid = ?1", [guid], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            db.article(id).unwrap().unwrap()
+        };
+        // Frisch mit Kurzfassung: bekommt die neue Form, die alte bleibt sichtbar.
+        let fresh = by_guid("neu");
+        assert_eq!(fresh.summary, JobState::Pending);
+        assert_eq!(fresh.summary_de.as_deref(), Some("Zwei Sätze."));
+        assert_eq!(fresh.assessment_de, None);
+        assert!(fresh.glossary.is_empty());
+        assert_eq!(fresh.reading_de, None);
+        assert_eq!(fresh.language.as_deref(), Some("en"));
+        assert_eq!(fresh.overview, JobState::Done, "Überblick bleibt");
+        // Älter als 7 Tage und abgelehnte: bleiben, wie sie sind.
+        assert_eq!(by_guid("alt").summary, JobState::Done);
+        assert_eq!(by_guid("abgelehnt").summary, JobState::Refused);
+    }
+
+    #[test]
+    fn ki_ergebnisse_speichern() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        db.insert_articles(1, &[item("a", Some(now)), item("b", Some(now - 10))], now)
+            .unwrap();
+        db.set_source_language(1, Some("de")).unwrap();
+        let rows = db.ai_rows(0).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].language.as_deref(), Some("de"));
+        assert_eq!(rows[0].category, "Security");
+        let (a, b) = (rows[0].id, rows[1].id);
+        let overview = |id, title: &str| Overview {
+            id,
+            title: title.into(),
+            grade: Grade::Security(Rating::Critical),
+            reason: "Betrifft dich: Exchange.".into(),
+            topic: Topic::Vulnerability,
+        };
+        db.save_overview(&overview(a, "Deutscher Titel"), false, now)
+            .unwrap();
+        // Gleiche Sprache: der eigene Titel bleibt.
+        db.save_overview(&overview(b, "Übersetzt"), true, now)
+            .unwrap();
+        let list = db.articles(Filter::All, 10).unwrap();
+        assert_eq!(list[0].title, "Deutscher Titel");
+        assert_eq!(list[0].original_title, "Titel a");
+        assert_eq!(list[0].rating, Some(Rating::Critical));
+        assert_eq!(list[1].title, "Titel b");
+        assert_eq!(list[1].title_de, None);
+        let article = db.article(a).unwrap().unwrap();
+        assert_eq!(article.overview, JobState::Done);
+        assert_eq!(
+            article.reason_de.as_deref(),
+            Some("Betrifft dich: Exchange.")
+        );
+        let help = Reading {
+            assessment: "Für dich.".into(),
+            glossary: vec![Term {
+                term: "RCE".into(),
+                text: "Code aus der Ferne.".into(),
+            }],
+            reading: Some("## Titel\n\nText.".into()),
+            technical: None,
+        };
+        db.save_reading(a, &help, now).unwrap();
+        let article = db.article(a).unwrap().unwrap();
+        assert_eq!(article.summary, JobState::Done);
+        assert_eq!(article.assessment_de.as_deref(), Some("Für dich."));
+        assert_eq!(article.glossary, help.glossary);
+        assert_eq!(article.reading_de.as_deref(), Some("## Titel\n\nText."));
+        assert_eq!(article.language.as_deref(), Some("de"));
+        db.save_reading(
+            b,
+            &Reading {
+                glossary: Vec::new(),
+                reading: None,
+                ..help.clone()
+            },
+            now,
+        )
+        .unwrap();
+        let other = db.article(b).unwrap().unwrap();
+        assert!(other.glossary.is_empty());
+        assert_eq!(other.reading_de, None);
+        // Fehlt ein Artikel dreimal in der Antwort: gescheitert.
+        assert_eq!(db.missed_overview(b, now).unwrap(), JobState::Done);
+        db.reset_ai(0).unwrap();
+        assert_eq!(db.missed_overview(b, now).unwrap(), JobState::Pending);
+        assert_eq!(db.missed_overview(b, now).unwrap(), JobState::Pending);
+        assert_eq!(db.missed_overview(b, now).unwrap(), JobState::Failed);
+        // Neu einstufen: offen, alte Texte bleiben sichtbar.
+        assert_eq!(db.reset_ai(now - 5).unwrap(), 1);
+        let article = db.article(a).unwrap().unwrap();
+        assert_eq!(article.overview, JobState::Pending);
+        assert_eq!(article.summary, JobState::Pending);
+        assert_eq!(article.assessment_de.as_deref(), Some("Für dich."));
+        assert_eq!(db.count_since(now - 5).unwrap(), 1);
+        assert_eq!(db.unread_marks().unwrap().len(), 2);
+        assert_eq!(article.ai_style, Some(Style::Security));
+    }
+
+    #[test]
+    fn news_und_wechsel_der_art() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        // Quelle 3 liegt in „KI“.
+        db.insert_articles(3, &[item("n", Some(now)), item("m", Some(now - 9))], now)
+            .unwrap();
+        let rows = db.ai_rows(0).unwrap();
+        let (n, m) = (rows[0].id, rows[1].id);
+        let security = Overview {
+            id: n,
+            title: "Neues Modell".into(),
+            grade: Grade::Security(Rating::Info),
+            reason: "Allgemein.".into(),
+            topic: Topic::Ai,
+        };
+        db.save_overview(&security, false, now).unwrap();
+        let help = Reading {
+            assessment: "Betrifft dich nicht.".into(),
+            glossary: Vec::new(),
+            reading: Some("Lesefassung.".into()),
+            technical: None,
+        };
+        db.save_reading(n, &help, now).unwrap();
+        db.save_overview(
+            &Overview {
+                id: m,
+                ..security.clone()
+            },
+            false,
+            now,
+        )
+        .unwrap();
+        // Noch als Sicherheit aufbereitet: zwei Artikel in „KI“.
+        let counts = db.style_counts(0).unwrap();
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[0].category, "KI");
+        assert_eq!(counts[0].style, Some(Style::Security));
+        assert_eq!(counts[0].articles, 2);
+        // Nach Rückfrage: nur die aus den letzten Tagen, nur „KI“.
+        assert_eq!(
+            db.restyle(counts[0].category_id, Style::News, now - 5)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.restyle(1, Style::News, 0).unwrap(),
+            0,
+            "andere Kategorie"
+        );
+        let a = db.article(n).unwrap().unwrap();
+        assert_eq!(a.overview, JobState::Pending);
+        assert_eq!(a.summary, JobState::Pending);
+        assert_eq!(
+            a.assessment_de.as_deref(),
+            Some("Betrifft dich nicht."),
+            "bleibt sichtbar"
+        );
+        // Als News: Wichtigkeit und Markierungen statt Einstufung; die alte
+        // Einschätzung fällt weg, die Lesefassung bleibt bis zur neuen.
+        let news = Overview {
+            grade: Grade::News {
+                important: true,
+                marks: vec![Mark::NewModel, Mark::Research],
+            },
+            reason: "Neues Frontier-Modell.".into(),
+            ..security.clone()
+        };
+        db.save_overview(&news, false, now).unwrap();
+        let a = db.article(n).unwrap().unwrap();
+        assert_eq!(a.ai_style, Some(Style::News));
+        assert_eq!(a.rating, None);
+        assert!(a.important);
+        assert_eq!(a.marks, [Mark::NewModel, Mark::Research]);
+        assert_eq!(a.assessment_de, None);
+        assert_eq!(a.reading_de.as_deref(), Some("Lesefassung."));
+        db.save_reading(
+            n,
+            &Reading {
+                assessment: "Kurz gesagt.".into(),
+                technical: Some("Technisch.".into()),
+                ..help
+            },
+            now,
+        )
+        .unwrap();
+        let a = db.article(n).unwrap().unwrap();
+        assert_eq!(a.technical_de.as_deref(), Some("Technisch."));
+        let list = db.articles(Filter::Important, 10).unwrap();
+        let row = list.iter().find(|r| r.id == n).unwrap();
+        assert!(row.important);
+        assert_eq!(row.marks, [Mark::NewModel, Mark::Research]);
+        assert_eq!(row.category, "KI");
+        let unread = db.unread_marks().unwrap();
+        assert!(unread.iter().any(|u| u.important && u.category == "KI"));
+        // Gleiche Art nochmals: Texte bleiben.
+        db.save_overview(&news, false, now).unwrap();
+        assert!(db.article(n).unwrap().unwrap().technical_de.is_some());
+        // Jetzt passt die Art für einen, der andere ist noch Sicherheit.
+        let counts = db.style_counts(0).unwrap();
+        assert_eq!(counts.len(), 2);
+    }
+
+    #[test]
+    fn migration_von_schema_4() {
+        // Eine Datenbank, wie Brisa 0.3.2–0.3.4 sie schreibt.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        let now = crate::now();
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..4] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 4).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name, position) VALUES (1, 'Security', 0), (2, 'KI', 1);
+                 INSERT INTO sources (id, category_id, title, url, language)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed', 'en'),
+                        (2, 2, 'K', 'https://k.example/feed', NULL);",
+            )
+            .unwrap();
+            let insert = |source: i64, guid: &str, state: &str| {
+                conn.execute(
+                    "INSERT INTO articles (source_id, guid, title, content, published, fetched,
+                                           overview_state, summary_state, rating, assessment_de)
+                     VALUES (?1, ?2, ?2, 'Text', ?3, ?3, ?4, 'done', 'info', 'Für dich.')",
+                    params![source, guid, now - 3_600, state],
+                )
+                .unwrap();
+            };
+            insert(1, "sicherheit", "done");
+            insert(2, "ki", "done");
+            insert(2, "ki-offen", "pending");
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 5);
+        let by_guid = |guid: &str| -> Article {
+            let id: i64 = db
+                .conn
+                .query_row("SELECT id FROM articles WHERE guid = ?1", [guid], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            db.article(id).unwrap().unwrap()
+        };
+        // Bisher war alles Sicherheit; die Texte bleiben.
+        let ki = by_guid("ki");
+        assert_eq!(ki.ai_style, Some(Style::Security));
+        assert_eq!(ki.rating, Some(Rating::Info));
+        assert_eq!(ki.assessment_de.as_deref(), Some("Für dich."));
+        assert!(!ki.important);
+        assert!(ki.marks.is_empty());
+        assert_eq!(ki.technical_de, None);
+        assert_eq!(by_guid("ki-offen").ai_style, None);
+        // Damit lässt sich fragen: zwei Artikel als Sicherheit aufbereitet.
+        let counts = db.style_counts(0).unwrap();
+        assert_eq!(
+            counts
+                .iter()
+                .map(|c| (c.category.as_str(), c.style, c.articles))
+                .collect::<Vec<_>>(),
+            [
+                ("Security", Some(Style::Security), 1),
+                ("KI", Some(Style::Security), 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn verbrauch_pro_monat() {
+        let db = seeded();
+        let usage = Usage {
+            input_tokens: 1000,
+            output_tokens: 200,
+            cache_read_tokens: 50,
+            cache_write_tokens: 10,
+        };
+        db.add_usage("2026-12", usage, 0.01).unwrap();
+        db.add_usage("2026-12", usage, 0.02).unwrap();
+        db.add_usage("2027-01", usage, 0.5).unwrap();
+        let dec = db.month_usage("2026-12").unwrap();
+        assert_eq!(dec.requests, 2);
+        assert_eq!(dec.usage.input_tokens, 2000);
+        assert_eq!(dec.usage.cache_write_tokens, 20);
+        assert!((dec.cost_chf - 0.03).abs() < 1e-9);
+        assert_eq!(db.month_usage("2027-01").unwrap().requests, 1);
+    }
+
+    #[test]
+    fn bilder_suchen_laden_und_merken() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        let mut a = item("a", Some(now - 30));
+        a.image = Some("https://img.example/gleich.jpg".into());
+        let mut b = item("b", Some(now - 20));
+        b.image = Some("https://img.example/gleich.jpg".into());
+        let c = item("c", Some(now - 10));
+        let mut d = item("d", Some(now));
+        d.link = None;
+        db.insert_articles(1, &[a, b, c, d], now).unwrap();
+        // Seite ansehen: nur die ohne Bild, neueste zuerst.
+        let lookups = db.image_lookups(0, 10).unwrap();
+        assert_eq!(lookups.len(), 2);
+        assert_eq!(lookups[0].link, None);
+        assert_eq!(lookups[1].link.as_deref(), Some("https://example.com/c"));
+        assert!(
+            db.image_lookups(now - 5, 10).unwrap().len() == 1,
+            "nur die neueren"
+        );
+        db.set_image_found(lookups[0].id, None).unwrap();
+        db.set_image_found(lookups[1].id, Some("https://img.example/og.png"))
+            .unwrap();
+        assert!(db.image_lookups(0, 10).unwrap().is_empty());
+        // Laden: jede URL einmal, neueste zuerst.
+        let downloads = db.image_downloads(0, 10).unwrap();
+        assert_eq!(
+            downloads,
+            [
+                "https://img.example/og.png",
+                "https://img.example/gleich.jpg"
+            ]
+        );
+        assert_eq!(
+            db.set_image_state("https://img.example/gleich.jpg", ImageState::Ok)
+                .unwrap(),
+            2
+        );
+        db.set_image_state("https://img.example/og.png", ImageState::Failed)
+            .unwrap();
+        assert!(db.image_downloads(0, 10).unwrap().is_empty());
+        let states: Vec<_> = db
+            .articles(Filter::All, 10)
+            .unwrap()
+            .iter()
+            .map(|r| r.image_state)
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ImageState::None,
+                ImageState::Failed,
+                ImageState::Ok,
+                ImageState::Ok
+            ]
+        );
+        assert_eq!(
+            db.cached_image_urls().unwrap(),
+            ["https://img.example/gleich.jpg"]
+        );
+    }
+
+    #[test]
+    fn icons_der_quellen() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        db.insert_articles(1, &[item("a", Some(now))], now).unwrap();
+        let jobs = db.icon_jobs(now, 86_400).unwrap();
+        assert_eq!(jobs.len(), 3);
+        // Mit Artikel: die Seite des Artikels, sonst der Feed.
+        assert_eq!(jobs[0].site, "https://example.com/a");
+        assert_eq!(jobs[1].site, "https://zwei.example/feed");
+        db.set_icon(
+            1,
+            Some("https://example.com/favicon.ico"),
+            ImageState::Ok,
+            now,
+        )
+        .unwrap();
+        db.set_icon(2, None, ImageState::None, now).unwrap();
+        let jobs = db.icon_jobs(now, 86_400).unwrap();
+        assert_eq!(jobs.len(), 1, "nur Quelle 3 ist noch offen");
+        // Ein Tag später: der Fehlschlag wird wiederholt, das Icon nicht.
+        let later = db.icon_jobs(now + 86_401, 86_400).unwrap();
+        assert_eq!(
+            later.iter().map(|j| j.source_id).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        let s = db.sources().unwrap();
+        assert_eq!(s[0].icon_state, ImageState::Ok);
+        assert_eq!(
+            s[0].icon_url.as_deref(),
+            Some("https://example.com/favicon.ico")
+        );
+        assert_eq!(
+            db.cached_image_urls().unwrap(),
+            ["https://example.com/favicon.ico"]
+        );
+    }
+}
