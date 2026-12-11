@@ -190,6 +190,11 @@ impl Brisa {
             view.update(cx, |v, cx| v.show_page(page, cx));
         }
         #[cfg(feature = "screenshot")]
+        if std::env::var_os("BRISA_SHOT_SYNC").is_some() {
+            // Screenshot: the section „Sync-Ordner“ at the bottom.
+            view.update(cx, |v, _| v.scroll.scroll_to_bottom());
+        }
+        #[cfg(feature = "screenshot")]
         if let Ok(name) = std::env::var("BRISA_SHOT_STYLE") {
             // Screenshot: this category switched to the other style.
             view.update(cx, |v, cx| {
@@ -937,7 +942,7 @@ impl SettingsView {
                                     Button::new("settings-sync-cancel")
                                         .ghost()
                                         .small()
-                                        .label("Abbrechen")
+                                        .label("Nicht jetzt")
                                         .on_click(on_brisa(cx, |b, cx| b.answer_sync(None, cx))),
                                 ),
                         )

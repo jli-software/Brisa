@@ -32,7 +32,7 @@ const MAX_NOTES: usize = 8;
 #[derive(Default)]
 pub struct SyncState {
     logs: Arc<Mutex<Logs>>,
-    running: bool,
+    pub(crate) running: bool,
     /// Something asked for a sync while one ran.
     again: bool,
     /// After the sync, start the AI (a refresh asked).
@@ -454,7 +454,7 @@ impl Brisa {
         self.enable_sync(root, Mode::Normal, cx);
     }
 
-    /// „Übernehmen“ / „Zusammenführen“ (`None`: „Abbrechen“).
+    /// „Übernehmen“ / „Zusammenführen“ (`None`: „Nicht jetzt“).
     pub(crate) fn answer_sync(&mut self, mode: Option<Mode>, cx: &mut Context<Self>) {
         let Some(root) = self.sync.asking.take() else {
             return;

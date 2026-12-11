@@ -16,7 +16,11 @@
 //! opens the command palette (`verwalten`: „Quellen verwalten“, `quelle`:
 //! „Quelle hinzufügen“, with `BRISA_SHOT_ADD=<address>` checked – this
 //! fetches the address), `BRISA_SHOT_SELECT=x1,y1,x2,y2` drags a text
-//! selection between two window points. `BRISA_APPEARANCE=hell|dunkel`
+//! selection between two window points. `BRISA_SHOT_SYNC=<folder>` chooses
+//! that folder as sync folder (one with Brisa's data: the question;
+//! `=1`: none, as set up), with `BRISA_SHOT_SETTINGS=allgemein` the
+//! settings show the section. Never a real cloud folder: Brisa writes
+//! into it. `BRISA_APPEARANCE=hell|dunkel`
 //! chooses the theme. Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
@@ -105,6 +109,13 @@ pub fn after_open(
                     })
                 })?;
             }
+            if let Some(folder) = std::env::var_os("BRISA_SHOT_SYNC").filter(|f| f != "1") {
+                let folder = PathBuf::from(folder);
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.sync_folder_chosen(&folder, cx))
+                })?;
+            }
+            wait_for_sync(&brisa, cx).await;
             if std::env::var_os("BRISA_SHOT_SETTINGS").is_some() {
                 cx.update_window(window, |_, window, cx| {
                     brisa.update(cx, |this, cx| this.open_settings(window, cx))
@@ -210,6 +221,19 @@ fn drag(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, cx: &mut Ap
 }
 
 /// Waits until the AI is idle (at most two minutes).
+/// Until a sync (at the start or just set up) is done.
+async fn wait_for_sync(brisa: &Entity<Brisa>, cx: &mut AsyncApp) {
+    for _ in 0..300 {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        if !cx.update(|cx| brisa.read(cx).sync.running) {
+            return;
+        }
+    }
+    eprintln!("Sync nach 30 s noch nicht fertig");
+}
+
 async fn wait_for_ai(brisa: &Entity<Brisa>, cx: &mut AsyncApp) {
     for _ in 0..1200 {
         cx.background_executor()
