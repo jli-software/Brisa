@@ -35,6 +35,8 @@ pub struct UpdateState {
     /// The last run failed (quietly: only the settings say it).
     pub problem: Option<String>,
     pub running: bool,
+    /// The last run found nothing newer.
+    pub current: bool,
 }
 
 /// The real updater for this Brisa, after cleaning up the last update.
@@ -77,16 +79,32 @@ impl Brisa {
 
     /// One run in the background, if allowed and nothing is waiting yet.
     pub(crate) fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if self.settings.update.auto {
+            self.check_updates_now(cx);
+        }
+    }
+
+    /// Can „Nach Updates suchen“ run now?
+    pub(crate) fn can_check_updates(&self) -> bool {
+        matches!(self.updates, Updates::On { .. })
+            && !self.update.running
+            && self.update.installed.is_none()
+    }
+
+    /// „Nach Updates suchen“: one run now, also with „Automatisch
+    /// aktualisieren“ off.
+    pub(crate) fn check_updates_now(&mut self, cx: &mut Context<Self>) {
+        if !self.can_check_updates() {
+            return;
+        }
         let Updates::On { run, .. } = &self.updates else {
             return;
         };
         let settings = &self.settings.update;
-        if !settings.auto || self.update.running || self.update.installed.is_some() {
-            return;
-        }
         let run = run.clone();
         let prerelease = settings.prerelease;
         self.update.running = true;
+        cx.notify();
         let task = cx
             .background_executor()
             .spawn(async move { run(prerelease) });
@@ -94,6 +112,7 @@ impl Brisa {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.update.running = false;
+                this.update.current = matches!(result, Ok(Outcome::UpToDate));
                 match result {
                     Ok(Outcome::Installed(version)) => {
                         this.update.installed = Some(version.to_string());
@@ -138,6 +157,7 @@ impl Brisa {
                 },
             ) => format!("Letzte Prüfung: {p}"),
             (_, UpdateState { running: true, .. }) => "Prüfe …".into(),
+            (_, UpdateState { current: true, .. }) => "ist aktuell".into(),
             _ => "Updates von GitHub, signiert".into(),
         };
         format!("Brisa {version} · {state}").into()

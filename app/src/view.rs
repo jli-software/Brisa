@@ -1457,7 +1457,7 @@ impl Brisa {
                             self.status.clone()
                         },
                     ))
-                    .child(self.render_ai_status(cx))
+                    .children(self.render_ai_status(cx))
                     .children(self.render_update_note(cx)),
             )
     }
@@ -1518,31 +1518,33 @@ impl Brisa {
         (text.into(), false)
     }
 
-    fn render_ai_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Only when the AI needs a hand (no key, an error): the rest (open
+    /// articles, cost) stays in the settings, the status line stays short.
+    fn render_ai_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (text, alarm) = self.ai_status_text();
+        if !alarm {
+            return None;
+        }
         let theme = cx.theme();
-        div()
-            .id("ai-status")
-            .debug_selector(|| "ai-status".into())
-            .flex()
-            .items_start()
-            .gap_1p5()
-            .cursor_pointer()
-            .text_color(if alarm {
-                theme.warning
-            } else {
-                theme.muted_foreground
-            })
-            .hover(|s| s.text_color(theme.foreground))
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
-            .child(
-                div().flex_none().pt(px(2.)).child(
-                    Icon::new(Lucide::Sparkles)
-                        .size(px(12.))
-                        .when(self.ai.running, |i| i.text_color(theme.primary)),
-                ),
-            )
-            .child(div().flex_1().min_w_0().child(text))
+        Some(
+            div()
+                .id("ai-status")
+                .debug_selector(|| "ai-status".into())
+                .flex()
+                .items_start()
+                .gap_1p5()
+                .cursor_pointer()
+                .text_color(theme.warning)
+                .hover(|s| s.text_color(theme.foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+                .child(
+                    div()
+                        .flex_none()
+                        .pt(px(2.))
+                        .child(Icon::new(Lucide::Sparkles).size(px(12.))),
+                )
+                .child(div().flex_1().min_w_0().child(text)),
+        )
     }
 
     /// Position of a category: decides its color.

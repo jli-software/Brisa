@@ -489,7 +489,8 @@ fn ki_stuft_ein_sortiert_und_filtert(cx: &mut TestAppContext) {
             .unwrap()
     });
     assert!(cx.debug_bounds("rating-0-critical").is_some());
-    assert!(cx.debug_bounds("ai-status").is_some());
+    // Alles in Ordnung: keine KI-Zeile, die Statuszeile bleibt kurz.
+    assert!(cx.debug_bounds("ai-status").is_none());
     // Ein Überblick-Paket je Art (heise: Sicherheit, Simon Willison:
     // News), dazu die Hälften rund um den abgelehnten Artikel und
     // Lesehilfen für 🔴 und ⭐.
@@ -1161,6 +1162,58 @@ fn update_meldet_sich_und_laesst_sich_ausschalten(cx: &mut TestAppContext) {
     cx.update(|_, cx| brisa.update(cx, |b, cx| b.check_updates(cx)));
     cx.run_until_parked();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
+fn nach_updates_suchen_auch_ohne_automatik(cx: &mut TestAppContext) {
+    use brisa_core::update::Outcome;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window(dir.path(), cx);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counter = runs.clone();
+    // Erster Lauf: nichts Neues, zweiter: 0.9.0 installiert.
+    let run: crate::updates::UpdateFn = Arc::new(move |_| {
+        Ok(match counter.fetch_add(1, Ordering::SeqCst) {
+            0 => Outcome::UpToDate,
+            _ => Outcome::Installed(semver::Version::new(0, 9, 0)),
+        })
+    });
+    cx.update(|_, cx| {
+        brisa.update(cx, |b, _| {
+            b.updates = crate::updates::Updates::On {
+                run,
+                exe: dir.path().join("brisa"),
+            };
+            b.settings.update.auto = false;
+        })
+    });
+    let wait = |cx: &mut VisualTestContext| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if cx.update(|_, cx| !brisa.read(cx).update.running) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    cx.simulate_keystrokes(&primary(","));
+    cx.run_until_parked();
+    click(cx, "settings-update-check");
+    wait(cx);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    let line = cx.update(|_, cx| brisa.read(cx).update_line());
+    assert!(line.ends_with("ist aktuell"), "{line}");
+    click(cx, "settings-update-check");
+    wait(cx);
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    let line = cx.update(|_, cx| brisa.read(cx).update_line());
+    assert!(line.contains("Update 0.9.0 installiert"), "{line}");
+    // Wartet ein Update: der Knopf tut nichts mehr.
+    click(cx, "settings-update-check");
+    wait(cx);
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert!(!cx.update(|_, cx| brisa.read(cx).can_check_updates()));
 }
 
 /// `fake_fetch` plus a site with feeds in its head (`news.example`).

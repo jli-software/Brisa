@@ -43,8 +43,9 @@ portable program; put it in a folder of your own (e.g.
 every 24 hours, downloads it in the background and replaces itself; the new
 version runs after the next start (or „Jetzt neu starten“). Every package is
 signed (minisign, Ed25519); Brisa and `install.sh` install nothing without a
-valid signature, and never a lower version. Settings → „Automatisch
-aktualisieren“ turns it off; a Brisa built from source or in a folder it
+valid signature, and never a lower version. Settings → „Nach Updates
+suchen“ looks right away; „Automatisch aktualisieren“ turns the automatic
+look off; a Brisa built from source or in a folder it
 cannot write to never updates itself.
 
 ## Build
@@ -148,7 +149,8 @@ marked.
 - **„Betrifft mich“** in the sidebar shows 🔴 and 🟡 only; **„Wichtig“**
   shows ⭐, and each mark has its own filter (only with news categories).
 - A **monthly budget** (default 5 francs) stops all requests when it is used
-  up; the status line shows the cost of the month.
+  up; the settings (KI) show the cost of the month. The status line names
+  the AI only when it needs a hand (no key, an error).
 
 Your profile and the title and text of the articles (up to 15 000
 characters) go to Anthropic with every request: do not enter internal server names, IP addresses or

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2 – 2026-12-11
+
+- **„Nach Updates suchen“** in the settings (Allgemein → Updates): looks
+  for a new version right away, also with „Automatisch aktualisieren“ off;
+  the line next to it says „ist aktuell“ or which update waits.
+- **Shorter status line**: „Aktualisiert 12:05 · 3 neu“. The AI line
+  (open articles, cost of the month) is gone; it shows only when the AI
+  needs a hand (no key, no keyring, an error). The cost stays in the
+  settings.
+
 ## 0.5.1 – 2026-12-11
 
 - **Dates without a time zone** (`2026-11-06 14:21:13.0`, as one vendor's

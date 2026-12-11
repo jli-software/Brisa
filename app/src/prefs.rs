@@ -113,8 +113,10 @@ pub struct SettingsView {
     budget: Entity<InputState>,
     /// „Automatisch aktualisieren“ (and the rest of `[update]` as it was).
     update: UpdateSettings,
-    /// Version and what the updater can do.
+    /// Version and what the updater can do (without Brisa: tests).
     update_line: SharedString,
+    /// Redraws when Brisa changes (the update line, „Prüfe …“).
+    _watch: Option<Subscription>,
     has_key: bool,
     /// No keyring on this system: why, and the key fields stay disabled.
     no_keyring: Option<SharedString>,
@@ -143,7 +145,8 @@ impl Brisa {
         if window.has_active_dialog(cx) {
             return;
         }
-        let brisa = cx.entity().downgrade();
+        let me = cx.entity();
+        let brisa = me.downgrade();
         let settings = self.settings.clone();
         let has_key = self.ai.has_key;
         let no_keyring = self.ai.no_keyring.clone().map(SharedString::from);
@@ -155,6 +158,7 @@ impl Brisa {
                 brisa, &settings, &names, has_key, no_keyring, month, window, cx,
             );
             view.update_line = update_line;
+            view._watch = Some(cx.observe(&me, |_, _, cx| cx.notify()));
             view.page = page;
             view
         });
@@ -289,6 +293,7 @@ impl SettingsView {
             budget,
             update: settings.update.clone(),
             update_line: SharedString::default(),
+            _watch: None,
             has_key,
             no_keyring,
             test: Test::None,
@@ -679,6 +684,13 @@ fn note(selector: &'static str, icon: Lucide, color: Hsla, text: impl IntoElemen
 
 impl SettingsView {
     fn render_general(&mut self, cx: &mut Context<Self>) -> Div {
+        let (line, can_check) = match self.brisa.upgrade() {
+            Some(brisa) => {
+                let b = brisa.read(cx);
+                (b.update_line(), b.can_check_updates())
+            }
+            None => (self.update_line.clone(), false),
+        };
         let theme = cx.theme().clone();
         let appearance = div().flex().gap_1().children(Appearance::ALL.map(|a| {
             let active = self.appearance == a;
@@ -746,10 +758,33 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .debug_selector(|| "settings-update-line".into())
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.update_line.clone()),
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-update-check".into())
+                                    .child(
+                                        Button::new("update-check")
+                                            .small()
+                                            .label("Nach Updates suchen")
+                                            .disabled(!can_check)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(brisa) = this.brisa.upgrade() {
+                                                    brisa.update(cx, |b, cx| {
+                                                        b.check_updates_now(cx)
+                                                    });
+                                                }
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-update-line".into())
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(line),
+                            ),
                     ),
             )
     }
