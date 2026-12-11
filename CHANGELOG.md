@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.13.0 – 2026-12-11
+
+The most important first: spaces instead of bands, short titles, calm
+vulnerabilities, new icons.
+
+- **A row of spaces on top** replaces the bands of 0.9: „Wichtigste“ (Top
+  stories, the start), „Leicht“ (Light), „Dringend“ (Urgent, with a number
+  only when something concerns you) and one button per category. Search,
+  the sidebar's filters and the views (wall, list, focus) stay.
+- **Wichtigste:** one page, the biggest story big. Brisa mixes it from the
+  AI ratings it already has (no extra AI call): what concerns you, ⭐
+  important, new models, fresh before old, read ones last. „Mischung“
+  (Mix) at the top right: how many tiles (15 by default, 4–40), how much of
+  each category (barely · a little · some · a lot), and three switches –
+  only with a picture, the same story only once (the same CVE number),
+  at most 2 per source. Changes show while you drag and travel to your
+  other devices through the sync folder. The mix is a tested function in
+  `brisa-core` (`mix.rs`).
+- **Leicht:** one line per story – source, short title, source · time,
+  under „Heute“, „Gestern“ and the weekday. No pictures, no red, no
+  vulnerabilities.
+- **Dringend:** only what concerns your profile, usually 0–3 cards; the
+  same CVE from several sources is one card („3 Quellen“). Each card says
+  „Betrifft dich: … → what to do“. Below, calmly: „N more exploited
+  vulnerabilities do not concern you → Security“.
+- **Short titles:** the AI writes a short title (at most 8 words, in your
+  reading language) in the same pass as before. Tiles, Leicht and
+  Dringend show it, the reader the full title; without one Brisa cuts the
+  title. Claude and Codex (strict schema) both require the field; it
+  travels through the sync folder with the other AI results.
+- **Vulnerabilities stay calm:** no banner on the picture any more; a
+  fine, soft red frame and „● ausgenutzt“ / „● betrifft dich“ small below.
+- **„Jetzt abrufen“ (Fetch now)** at the end of a space, in an empty one
+  and after the last card of the focus („Du bist durch“).
+- **Phosphor icons** (MIT) instead of Lucide everywhere, filled when
+  chosen; the kit's own symbols follow. Listed in
+  `THIRD-PARTY-LICENSES.md`.
+- In a category, what concerns you of the last 7 days stays on top (as the
+  urgent band did), then newest first; floods are still bundled.
+
 ## 0.12.1 – 2026-12-11
 
 - **Updates now carry two signatures:** the post-quantum key is set
