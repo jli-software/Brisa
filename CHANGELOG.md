@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 – 2026-12-10
+## 0.4.0 – 2026-12-11
 
 Linux, releases, self-update, open source.
 
