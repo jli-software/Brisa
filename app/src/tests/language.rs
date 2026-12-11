@@ -62,7 +62,7 @@ fn sprache_wechselt_ohne_neustart_und_bleibt_auf_dem_geraet(cx: &mut TestAppCont
     cx.simulate_keystrokes(&primary("k"));
     cx.run_until_parked();
     assert!(cx.debug_bounds("palette").is_some());
-    let all = crate::palette::items(None);
+    let all = crate::palette::items(None, None);
     assert_eq!(all[0].label.as_ref(), "Refresh");
     let hits = crate::palette::matching(&all, "switch language");
     assert_eq!(

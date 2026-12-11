@@ -1,11 +1,10 @@
-//! The window: categories | article list | reader.
+//! The window: rail or sidebar | start view (wall, list, focus) | reader.
 //!
 //! All colors come from `cx.theme()` (see `theme.rs`); category colors are
 //! the theme's `chart.1`–`chart.5`. Images are only ever local files from
 //! Brisa's own image cache (`brisa_core::images`).
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +21,8 @@ use brisa_core::html::Block;
 use brisa_core::images::{self, Cache};
 use brisa_core::refresh::{Plan, Summary};
 use brisa_core::secret::KeyStore;
-use brisa_core::settings::{AiSettings, Settings};
+use brisa_core::settings::{AiSettings, Settings, StartView};
+use brisa_core::start::{self as bands, BundleKey, Entry};
 use brisa_core::topic::Topic;
 use brisa_core::{t, tn};
 use gpui_kit::assets::IconName as Lucide;
@@ -46,17 +46,14 @@ use crate::{
 /// one after its interval, by default 15 minutes).
 pub const REFRESH_TICK: Duration = Duration::from_secs(60);
 
-/// Height of one line in the article list (thumbnail, two title lines,
-/// source).
-const ROW_HEIGHT: f32 = 88.;
-/// Side of a thumbnail in the list.
-const THUMB: f32 = 64.;
 /// Image steps after a refresh (each one looks at a few pages and loads a
 /// few images, then the list reloads).
 const IMAGE_STEPS: usize = 12;
 /// Decoded images GPUI keeps: thumbnails and large ones.
 const KEEP_THUMBS: usize = 160;
 const KEEP_LARGE: usize = 6;
+/// Pictures of the wall: about two screens full.
+const KEEP_TILES: usize = 40;
 
 /// Fetches a URL; in tests a fake without network.
 pub type FetchFn = Arc<dyn Fn(&str, Kind) -> Result<Fetched, String> + Send + Sync>;
@@ -125,14 +122,16 @@ struct Snapshot {
     restyles: Vec<Restyle>,
     articles: Vec<ArticleRow>,
     folded: Vec<ai::Folded>,
+    entries: Vec<Entry>,
 }
 
-/// What the list shows: the filter, the search words and the folded
-/// categories the user opened.
+/// What the list shows: the filter, the search words, the folded
+/// categories and the bands and bundles the user opened or closed.
 struct View<'a> {
     filter: Filter,
     query: &'a str,
     open: &'a [i64],
+    start: &'a bands::Open,
 }
 
 /// The search field's placeholder, in the interface language.
@@ -152,12 +151,21 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
         Filter::All | Filter::Category(_) | Filter::Source(_) => Keep::All,
     };
     ai::arrange(&mut articles, keep, ai, now);
-    // Searching or looking at one source: everything found shows.
-    let folded = if view.query.trim().is_empty() && !matches!(filter, Filter::Source(_)) {
-        ai::fold(&mut articles, ai, view.open)
-    } else {
+    // Searching or looking at one source: everything found shows, in
+    // order, without bands and bundles.
+    let whole = !view.query.trim().is_empty() || matches!(filter, Filter::Source(_));
+    let folded = if whole {
         Vec::new()
+    } else {
+        ai::fold(&mut articles, ai, view.open)
     };
+    let rules = bands::Rules::default();
+    let entries = if whole {
+        bands::flat(&articles, now, &rules)
+    } else {
+        bands::arrange(&articles, now, view.start, &rules)
+    };
+    let (articles, entries) = bands::in_display_order(articles, entries);
     Ok(Snapshot {
         categories: db.categories().map_err(fail)?,
         sources: db.sources().map_err(fail)?,
@@ -166,6 +174,7 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
         restyles: work::restyles(db, ai, now)?,
         articles,
         folded,
+        entries,
     })
 }
 
@@ -193,7 +202,28 @@ pub struct Brisa {
     /// next start), and what the list folded away.
     pub(crate) open_folds: Vec<i64>,
     pub(crate) folded: Vec<ai::Folded>,
+    /// In the order the start view shows them (see `start::in_display_order`).
     pub(crate) articles: Vec<ArticleRow>,
+    /// Bands, articles and bundles of the start view.
+    pub(crate) entries: Vec<Entry>,
+    /// The lines of the virtual list (see `crate::start::Item`).
+    pub(crate) items: Vec<crate::start::Item>,
+    /// Bands closed, bundles opened (until the next start).
+    pub(crate) start_open: bands::Open,
+    /// j/k stands on a bundle (Enter opens it) instead of an article.
+    pub(crate) bundle_cursor: Option<BundleKey>,
+    /// Wand, Liste or Fokus.
+    pub(crate) view_mode: StartView,
+    /// The reader beside the wall or the focus is open.
+    pub(crate) reader_open: bool,
+    pub(crate) list_state: ListState,
+    /// Tiles per line of the wall (from the window's width).
+    pub(crate) wall_columns: usize,
+    /// Width of one tile and of the focus card (from the window's size).
+    pub(crate) tile_width: f32,
+    pub(crate) focus_width: f32,
+    /// For the right-click menus.
+    pub(crate) weak: WeakEntity<Self>,
     pub(crate) selected: Option<usize>,
     pub(crate) current: Option<Article>,
     /// The reader shows the original instead of the German reading version
@@ -205,8 +235,9 @@ pub struct Brisa {
     pub(crate) status: SharedString,
     thumbs: Entity<LruImages>,
     large: Entity<LruImages>,
+    /// The pictures of the wall and the focus.
+    tiles: Entity<LruImages>,
     pruned: bool,
-    list_scroll: UniformListScrollHandle,
     reader_scroll: ScrollHandle,
     pub(crate) focus: FocusHandle,
     measured: bool,
@@ -346,6 +377,17 @@ impl Brisa {
             open_folds: Vec::new(),
             folded: Vec::new(),
             articles: Vec::new(),
+            entries: Vec::new(),
+            items: Vec::new(),
+            start_open: bands::Open::default(),
+            bundle_cursor: None,
+            view_mode: settings.view.start_view(),
+            reader_open: false,
+            list_state: ListState::new(0, ListAlignment::Top, px(600.)),
+            wall_columns: 3,
+            tile_width: 300.,
+            focus_width: 640.,
+            weak: cx.weak_entity(),
             selected: None,
             show_original: false,
             current: None,
@@ -354,8 +396,8 @@ impl Brisa {
             status,
             thumbs: cx.new(|cx| LruImages::new(KEEP_THUMBS, cx)),
             large: cx.new(|cx| LruImages::new(KEEP_LARGE, cx)),
+            tiles: cx.new(|cx| LruImages::new(KEEP_TILES, cx)),
             pruned: false,
-            list_scroll: UniformListScrollHandle::new(),
             reader_scroll: ScrollHandle::new(),
             focus,
             measured: false,
@@ -414,6 +456,7 @@ impl Brisa {
             filter: self.filter,
             query: &self.query,
             open: &self.open_folds,
+            start: &self.start_open,
         };
         match load(db, view, &self.settings.ai) {
             Ok(s) => {
@@ -424,11 +467,21 @@ impl Brisa {
                 self.restyles = s.restyles;
                 self.articles = s.articles;
                 self.folded = s.folded;
+                self.entries = s.entries;
             }
             Err(e) => self.status = e.into(),
         }
         let current = self.current.as_ref().map(|a| a.id);
         self.selected = current.and_then(|id| self.articles.iter().position(|a| a.id == id));
+        if let Some(key) = self.bundle_cursor
+            && !self
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Bundle(b) if b.key() == key))
+        {
+            self.bundle_cursor = None;
+        }
+        self.rebuild_items();
     }
 
     /// Only the counters (after reading an article).
@@ -906,7 +959,7 @@ impl Brisa {
     pub(crate) fn select_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
         self.reload();
-        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.list_state.scroll_to(ListOffset::default());
         cx.notify();
     }
 
@@ -918,7 +971,7 @@ impl Brisa {
         }
         self.query = query;
         self.reload();
-        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.list_state.scroll_to(ListOffset::default());
         cx.notify();
     }
 
@@ -1010,28 +1063,21 @@ impl Brisa {
             Err(e) => self.status = t!("error.database", error = e).into(),
         }
         self.selected = Some(ix);
+        self.bundle_cursor = None;
+        // On the wall a click opens the reader beside it; the focus
+        // pages without it.
+        if self.view_mode == StartView::Wall {
+            self.reader_open = true;
+        }
         self.show_original = false;
         self.reload_counts();
-        self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        self.reveal_cursor();
         self.reader_scroll.set_offset(point(px(0.), px(0.)));
         self.ask_ai_for_current(cx);
         if let Some(id) = now_read {
             self.sync_read(id, true, cx);
         }
         cx.notify();
-    }
-
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.articles.is_empty() {
-            return;
-        }
-        let next = match self.selected {
-            None => 0,
-            Some(ix) => ix.saturating_add_signed(delta).min(self.articles.len() - 1),
-        };
-        if Some(next) != self.selected {
-            self.open_index(next, cx);
-        }
     }
 
     pub(crate) fn toggle_read(&mut self, cx: &mut Context<Self>) {
@@ -1151,8 +1197,18 @@ impl Brisa {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !TextSelection::has_selection(window, cx) {
-            self.open_in_browser(cx);
+        if TextSelection::has_selection(window, cx) {
+            return;
+        }
+        // Enter on a bundle opens it (or closes it again).
+        match self.bundle_cursor {
+            Some(key) => {
+                self.start_open.toggle_bundle(key);
+                self.reload();
+                self.reveal_cursor();
+                cx.notify();
+            }
+            None => self.open_in_browser(cx),
         }
     }
 
@@ -1191,6 +1247,9 @@ impl Brisa {
     ) {
         if TextSelection::has_selection(window, cx) {
             TextSelection::clear(window, cx);
+            cx.notify();
+        } else if self.reader_open && self.view_mode != StartView::List {
+            self.reader_open = false;
             cx.notify();
         } else {
             cx.propagate();
@@ -1575,6 +1634,16 @@ impl Brisa {
                     .items_center()
                     .px_4()
                     .child(
+                        div().debug_selector(|| "hide-sidebar".into()).child(
+                            Button::new("hide-sidebar")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(Lucide::PanelLeftClose))
+                                .tooltip(t!("start.sidebar_hide"))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                        ),
+                    )
+                    .child(
                         div()
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1780,7 +1849,7 @@ impl Brisa {
     }
 
     /// Position of a category: decides its color.
-    fn category_position(&self, category_id: i64) -> usize {
+    pub(crate) fn category_position(&self, category_id: i64) -> usize {
         self.categories
             .iter()
             .position(|c| c.id == category_id)
@@ -1792,7 +1861,7 @@ impl Brisa {
     }
 
     /// The icon of a source, or its initials in the category color.
-    fn source_badge(&self, source: &Source, color: Hsla, size: f32) -> AnyElement {
+    pub(crate) fn source_badge(&self, source: &Source, color: Hsla, size: f32) -> AnyElement {
         let initials = brisa_core::sources::initials(&source.title);
         let fallback = move || initials_badge(&initials, color, size);
         match (source.icon_state, &source.icon_url) {
@@ -1807,176 +1876,30 @@ impl Brisa {
         }
     }
 
-    /// The thumbnail of a row: the image, else the topic picture.
-    fn thumbnail(&self, ix: usize, row: &ArticleRow, color: Hsla) -> AnyElement {
-        let topic = row.topic;
-        match (row.image_state, &row.image_url) {
-            (ImageState::Ok, Some(url)) => div()
-                .debug_selector(move || format!("thumb-{ix}-bild"))
-                .flex_none()
-                .size(px(THUMB))
-                .child(
-                    img(self.images.small(url))
-                        .size_full()
-                        .rounded_lg()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(move || topic_tile(topic, color, THUMB, 26.)),
-                )
-                .into_any_element(),
-            _ => div()
-                .debug_selector(move || format!("thumb-{ix}-thema"))
-                .flex_none()
-                .child(topic_tile(topic, color, THUMB, 26.))
-                .into_any_element(),
-        }
-    }
-
-    fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let now = brisa_core::now();
-        range
-            .filter_map(|ix| self.articles.get(ix).map(|row| (ix, row)))
-            .map(|(ix, row)| {
-                let selected = self.selected == Some(ix);
-                let color =
-                    crate::theme::category_color(self.category_position(row.category_id), cx);
-                let badge = self
-                    .source(row.source_id)
-                    .map(|s| self.source_badge(s, color, 14.));
-                let thumb = self.thumbnail(ix, row, color);
-                let theme = cx.theme();
-                div()
-                    .id(("article", row.id as u64))
-                    .debug_selector(move || format!("article-{ix}"))
-                    .relative()
-                    // Full width: selection and separator line end flush.
-                    .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .pl_4()
-                    .pr_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .when(selected, |d| {
-                        d.bg(theme.list_active).child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .w(px(3.))
-                                .bg(theme.list_active_border),
-                        )
-                    })
-                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_index(ix, cx)))
-                    .child(thumb)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_sm()
-                                    .line_height(px(19.))
-                                    .max_h(px(38.))
-                                    .line_clamp(2)
-                                    .text_color(if row.read {
-                                        theme.muted_foreground
-                                    } else {
-                                        theme.foreground
-                                    })
-                                    .when(!row.read, |d| d.font_weight(FontWeight::BOLD))
-                                    .child(row.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .children(rating_mark(ix, row.rating, cx))
-                                    .children(news_marks(ix, row, cx))
-                                    .children(badge)
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .child(row.source_title.clone()),
-                                    )
-                                    .child("·")
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .child(brisa_core::time::age_label(row.published, now)),
-                                    )
-                                    .when(!row.read, |d| {
-                                        d.child(div().flex_1()).child(
-                                            div()
-                                                .flex_none()
-                                                .size(px(7.))
-                                                .rounded_full()
-                                                .bg(theme.primary),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect()
-    }
-
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Above the start view: what it shows, how many unread, the search
+    /// and the switch Wand · Liste · Fokus.
+    fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let unread = self.filter_unread();
         let searching = !self.query.trim().is_empty();
-        let body = if self.articles.is_empty() {
-            let (title, hint) = if searching {
-                (t!("list.no_hits"), t!("list.no_hits_hint"))
-            } else if self.refreshing {
-                (t!("list.fetching"), "")
-            } else if !self.folded.is_empty() {
-                (t!("list.nothing_mine"), t!("list.nothing_mine_hint"))
-            } else {
-                (t!("list.empty"), t!("list.empty_hint"))
-            };
-            empty_state(title, hint, cx).into_any_element()
-        } else {
-            uniform_list(
-                "articles",
-                self.articles.len(),
-                cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
-            )
-            .track_scroll(&self.list_scroll)
-            .flex_1()
-            .min_h_0()
-            .into_any_element()
-        };
+        let switch = self.render_view_switch(cx);
         let theme = cx.theme();
-        let header = div()
-            .h(px(44.))
+        div()
+            .h(px(52.))
             .flex_none()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_3()
             .px_4()
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .max_w(px(260.))
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
+                    .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .debug_selector(|| "list-title".into())
                     .child(self.filter_title()),
@@ -1998,39 +1921,71 @@ impl Brisa {
                     } else {
                         String::new()
                     }),
-            );
-        let search = div()
-            .debug_selector(|| "search".into())
-            .flex_none()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
+            )
+            .child(div().flex_1())
             .child(
-                Input::new(&self.search).small().cleanable(true).prefix(
-                    Icon::new(IconName::Search)
-                        .small()
-                        .text_color(theme.muted_foreground),
-                ),
-            );
+                div()
+                    .debug_selector(|| "search".into())
+                    .flex_none()
+                    .w(px(280.))
+                    .child(
+                        Input::new(&self.search).small().cleanable(true).prefix(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        ),
+                    ),
+            )
+            .child(switch)
+            .into_any_element()
+    }
+
+    /// The articles: questions and folds on top, then the cards or tiles
+    /// (or what to do while there are none).
+    fn render_content(&self, width: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
+        let searching = !self.query.trim().is_empty();
+        let body = if self.articles.is_empty() {
+            let (title, hint) = if searching {
+                (t!("list.no_hits"), t!("list.no_hits_hint"))
+            } else if self.refreshing {
+                (t!("list.fetching"), "")
+            } else if !self.folded.is_empty() {
+                (t!("list.nothing_mine"), t!("list.nothing_mine_hint"))
+            } else {
+                (t!("list.empty"), t!("list.empty_hint"))
+            };
+            empty_state(title, hint, cx).into_any_element()
+        } else if self.view_mode == StartView::Focus {
+            self.render_focus(cx)
+        } else {
+            self.render_entries(cx)
+        };
         let folds = self.render_folds(cx);
         let question = self.restyle_question().map(|q| self.render_restyle(q, cx));
+        let wall = self.view_mode != StartView::List;
         let theme = cx.theme();
         div()
-            .w(px(420.))
-            .flex_none()
+            .debug_selector(|| "content".into())
+            .when_some(width, |d, w| d.w(px(w)).flex_none())
+            .when(width.is_none(), |d| d.flex_1().min_w_0())
             .h_full()
             .flex()
             .flex_col()
-            .image_cache(self.thumbs.clone())
-            .bg(theme.colors.list)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(header)
-            .child(search)
+            .image_cache(if wall {
+                self.tiles.clone()
+            } else {
+                self.thumbs.clone()
+            })
+            .when(wall, |d| d.bg(theme.background))
+            .when(!wall, |d| {
+                d.bg(theme.colors.list)
+                    .border_r_1()
+                    .border_color(theme.border)
+            })
             .children(question)
             .children(folds)
             .child(body)
+            .into_any_element()
     }
 
     /// „Nur Betroffenes zeigen“: one line per category with folded rows.
@@ -2511,7 +2466,7 @@ impl Brisa {
         }
     }
 
-    fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(article) = &self.current else {
             let theme = cx.theme();
             return div()
@@ -3100,7 +3055,6 @@ fn render_blocks(sel: &Sel, content: &str, color: Hsla, cx: &App) -> Vec<AnyElem
         .collect()
 }
 
-/// The rating in a list row: dot and word for 🔴/🟡, a quiet dot for ⚪.
 /// The icon of a news mark.
 pub(crate) fn mark_icon(mark: Mark) -> Lucide {
     match mark {
@@ -3141,7 +3095,7 @@ fn mark_badge(mark: Mark, large: bool, cx: &App) -> AnyElement {
 
 /// News in the list: ⭐ „Wichtig“ and the marks. With two marks only the
 /// star, so source and age still fit.
-fn news_marks(ix: usize, row: &ArticleRow, cx: &App) -> Vec<AnyElement> {
+pub(crate) fn news_marks(ix: usize, row: &ArticleRow, cx: &App) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
     if row.important {
         let color = cx.theme().warning;
@@ -3166,37 +3120,6 @@ fn news_marks(ix: usize, row: &ArticleRow, cx: &App) -> Vec<AnyElement> {
     out
 }
 
-fn rating_mark(ix: usize, rating: Option<Rating>, cx: &App) -> Option<AnyElement> {
-    let rating = rating?;
-    let color = rating_color(Some(rating), cx);
-    let mark = div()
-        .debug_selector(move || format!("rating-{ix}-{}", rating.key()))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_1();
-    Some(if rating.concerns_me() {
-        mark.child(div().size(px(8.)).rounded_full().bg(color))
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(color)
-                    .child(rating.label()),
-            )
-            .child(div().pl_0p5().child("·"))
-            .into_any_element()
-    } else {
-        mark.child(
-            div()
-                .size(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(color.opacity(0.7)),
-        )
-        .into_any_element()
-    })
-}
-
 /// The Lucide symbol of a topic.
 pub(crate) fn topic_icon(topic: Topic) -> Lucide {
     match topic {
@@ -3212,24 +3135,6 @@ pub(crate) fn topic_icon(topic: Topic) -> Lucide {
         Topic::Microsoft => Lucide::Cloud,
         Topic::News => Lucide::Newspaper,
     }
-}
-
-/// The topic picture as a square: category color, large symbol.
-fn topic_tile(topic: Topic, color: Hsla, size: f32, icon: f32) -> AnyElement {
-    div()
-        .size(px(size))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_lg()
-        .bg(color.opacity(0.16))
-        .child(
-            Icon::new(topic_icon(topic))
-                .size(px(icon))
-                .text_color(color),
-        )
-        .into_any_element()
 }
 
 /// The topic picture as a banner on top of the reader.
@@ -3362,6 +3267,45 @@ impl Render for Brisa {
                 }
             });
         }
+        // The wall: as many tiles per line as fit.
+        let side = if self.settings.view.sidebar {
+            crate::start::SIDEBAR
+        } else {
+            crate::start::RAIL
+        };
+        let reader = if self.reader_open {
+            crate::start::READER_PANEL
+        } else {
+            0.
+        };
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width) - side - reader;
+        let columns = crate::start::columns_for(width);
+        self.tile_width = crate::start::tile_width(width, columns);
+        self.focus_width = crate::start::focus_width(width, f32::from(viewport.height));
+        if columns != self.wall_columns {
+            self.wall_columns = columns;
+            self.rebuild_items();
+        }
+        let left = if self.settings.view.sidebar {
+            self.render_sidebar(cx).into_any_element()
+        } else {
+            self.render_rail(cx)
+        };
+        let top = self.render_top_bar(cx);
+        let main: Vec<AnyElement> = match self.view_mode {
+            StartView::List => vec![
+                self.render_content(Some(crate::start::LIST_WIDTH), cx),
+                self.render_reader(cx),
+            ],
+            StartView::Wall | StartView::Focus => {
+                let mut main = vec![self.render_content(None, cx)];
+                if self.reader_open && self.current.is_some() {
+                    main.push(self.render_reader_panel(cx));
+                }
+                main
+            }
+        };
         let theme = cx.theme();
         div()
             .id("brisa")
@@ -3401,9 +3345,17 @@ impl Render for Brisa {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_list(cx))
-                    .child(self.render_reader(cx)),
+                    .child(left)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(top)
+                            .child(div().flex_1().min_h_0().flex().flex_row().children(main)),
+                    ),
             )
     }
 }

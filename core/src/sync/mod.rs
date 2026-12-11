@@ -231,12 +231,14 @@ fn doc_table(text: &str, file: &str) -> Result<toml::Table, String> {
 }
 
 /// The synced part of the settings as a table: all but `[sync]`, the
-/// interface language and the AI provider with its Codex model (this
-/// device's own).
+/// interface language, start view and sidebar, and the AI provider with
+/// its Codex model (this device's own).
 fn settings_table(settings: &Settings) -> toml::Table {
     let mut s = settings.clone();
     s.sync = Default::default();
     s.view.language = String::new();
+    s.view.start = String::new();
+    s.view.sidebar = false;
     s.ai.provider = String::new();
     s.ai.codex_model = String::new();
     toml::from_str(&settings::to_toml(&s)).unwrap_or_default()
@@ -244,11 +246,12 @@ fn settings_table(settings: &Settings) -> toml::Table {
 
 /// Keys per device, never merged (a folder written by hand may have
 /// them): `view.language` (0.8.0), `ai.provider` and `ai.codex_model`
-/// (0.10: not every device has Codex signed in).
+/// (0.9.0: not every device has Codex signed in), `view.start` and
+/// `view.sidebar` (0.10.0: the screen decides).
 fn is_device_only(key: &[String]) -> bool {
     matches!(
         key,
-        [a, b] if (a == "view" && b == "language")
+        [a, b] if (a == "view" && (b == "language" || b == "start" || b == "sidebar"))
             || (a == "ai" && (b == "provider" || b == "codex_model"))
     )
 }

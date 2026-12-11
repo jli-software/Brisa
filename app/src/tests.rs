@@ -150,7 +150,10 @@ impl Ai {
 
 /// The test feeds are from December 2025: the interface tests keep them
 /// (no deleting after 60 days, nothing read on the first fetch).
-const KEEP_TEST_DATA: &str = "[feeds]\nkeep_days = 0\nfirst_read_days = 0\n";
+/// The tests of 0.1–0.8 see the list with the sidebar (stage 9: the
+/// wall and the rail have their own tests in `tests/start.rs`).
+const KEEP_TEST_DATA: &str = "[feeds]\nkeep_days = 0\nfirst_read_days = 0\n\n\
+                              [view]\nstart = \"list\"\nsidebar = true\n";
 
 /// `settings.toml` with a profile (Exchange) and `extra` lines in `[ai]`.
 fn write_settings(dir: &Path, extra: &str) {
@@ -861,8 +864,13 @@ fn news_mit_markierungen_und_filtern(cx: &mut TestAppContext) {
         assert!(row.important);
         assert_eq!(row.marks, [Mark::NewModel]);
         assert_eq!(row.rating, None, "News: keine Einstufung");
-        // ⭐ steht oben bei 🟡, unter dem 🔴.
-        assert_eq!(ix, 1);
+        // Unter dem 🔴 (Band „Dringend“), bei „Gerade eben“.
+        assert!(ix > 0);
+        assert!(b.entries.iter().any(|e| matches!(
+            e,
+            brisa_core::start::Entry::Article { row, band: brisa_core::start::Band::Fresh }
+                if *row == ix
+        )));
         assert_eq!(b.counts.important, 1);
         assert!(b.has_news());
     });
@@ -1560,4 +1568,5 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
 mod ask;
 mod codex;
 mod language;
+mod start;
 mod sync;

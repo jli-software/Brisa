@@ -486,7 +486,11 @@ fn gist_of(a: &Seen, de: bool) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     if first.is_empty() {
-        pick(de, "Kurze Meldung ohne weiteren Text.", "A short report without more text.")
+        pick(
+            de,
+            "Kurze Meldung ohne weiteren Text.",
+            "A short report without more text.",
+        )
     } else {
         first
     }

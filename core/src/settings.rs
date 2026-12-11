@@ -195,6 +195,46 @@ pub struct SyncSettings {
     pub device: String,
 }
 
+/// How the start view shows the articles (stage 9).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum StartView {
+    /// Tiles: image, title, source – like a video wall.
+    #[default]
+    Wall,
+    /// Cards with image and one sentence, the reader beside them.
+    List,
+    /// One article at a time, big, paged with ← →.
+    Focus,
+}
+
+impl StartView {
+    pub const ALL: [StartView; 3] = [StartView::Wall, StartView::List, StartView::Focus];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            StartView::Wall => "wall",
+            StartView::List => "list",
+            StartView::Focus => "focus",
+        }
+    }
+
+    /// Unknown values are the default (`wall`).
+    pub fn from_key(key: &str) -> StartView {
+        StartView::ALL
+            .into_iter()
+            .find(|v| v.key() == key.trim())
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StartView::Wall => crate::t!("start.view_wall"),
+            StartView::List => crate::t!("start.view_list"),
+            StartView::Focus => crate::t!("start.view_focus"),
+        }
+    }
+}
+
 /// Light, dark, or as the system is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Appearance {
@@ -293,6 +333,11 @@ pub struct ViewSettings {
     /// [`LanguageChoice::key`]: empty (as the system), `de` or `en`. Kept
     /// per device: never in the sync folder (decided 11.12.2026).
     pub language: String,
+    /// [`StartView::key`]: `wall` (default), `list` or `focus`. Per device:
+    /// a big screen wants the wall, a small one the list (stage 9).
+    pub start: String,
+    /// The full sidebar instead of the slim rail. Per device.
+    pub sidebar: bool,
 }
 
 impl ViewSettings {
@@ -306,6 +351,17 @@ impl ViewSettings {
 
     pub fn appearance(&self) -> Appearance {
         Appearance::from_key(&self.theme)
+    }
+
+    pub fn start_view(&self) -> StartView {
+        StartView::from_key(&self.start)
+    }
+
+    pub fn set_start_view(&mut self, view: StartView) {
+        self.start = match view {
+            StartView::Wall => String::new(),
+            other => other.key().to_string(),
+        };
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance) {
@@ -745,6 +801,15 @@ pub fn to_toml(settings: &Settings) -> String {
             settings.view.language().key().to_string().into(),
         );
     }
+    if settings.view.start_view() != StartView::default() {
+        view.insert(
+            "start".into(),
+            settings.view.start_view().key().to_string().into(),
+        );
+    }
+    if settings.view.sidebar {
+        view.insert("sidebar".into(), true.into());
+    }
     if !view.is_empty() {
         root.insert("view".into(), toml::Value::Table(view));
     }
@@ -883,6 +948,20 @@ mod tests {
         );
         assert!(!text.contains("priorities"), "{text}");
         assert_eq!(load(&path).unwrap(), s);
+        // Startansicht und Seitenleiste (Etappe 9): nur wenn abweichend.
+        assert!(
+            !text.contains("start") && !text.contains("sidebar"),
+            "{text}"
+        );
+        s.view.set_start_view(StartView::Focus);
+        s.view.sidebar = true;
+        save(&path, &s).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("start = \"focus\""), "{text}");
+        assert!(text.contains("sidebar = true"), "{text}");
+        assert_eq!(load(&path).unwrap(), s);
+        s.view.set_start_view(StartView::Wall);
+        assert_eq!(s.view.start, "", "Wand ist die Vorgabe");
         // Zurück auf die Vorgaben: Datei weg.
         save(&path, &Settings::default()).unwrap();
         assert!(!path.exists());

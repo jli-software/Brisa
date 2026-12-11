@@ -21,7 +21,12 @@
 //! `=1`: none, as set up), with `BRISA_SHOT_SETTINGS=allgemein` the
 //! settings show the section. Never a real cloud folder: Brisa writes
 //! into it. `BRISA_APPEARANCE=hell|dunkel`
-//! chooses the theme. Before the picture Brisa waits for the AI (with
+//! chooses the theme. `BRISA_SHOT_VIEW=wand|liste|fokus` shows that view
+//! (saved in the data folder like a click), `BRISA_SHOT_SIDEBAR=1` the full
+//! sidebar instead of the rail, `BRISA_SHOT_BUNDLE=<source>` opens the
+//! first bundle of that source, `BRISA_SHOT_READER=0` closes the reader
+//! beside the wall again, `BRISA_SHOT_MENU=x,y` right-clicks that window
+//! point (the priority of a source). Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
 use std::path::PathBuf;
@@ -54,6 +59,42 @@ pub fn after_open(
                     brisa.update(cx, |this, cx| this.select_filter(filter, cx))
                 })?;
             }
+            let view = match std::env::var("BRISA_SHOT_VIEW").as_deref() {
+                Ok("wand") => Some(brisa_core::settings::StartView::Wall),
+                Ok("liste") => Some(brisa_core::settings::StartView::List),
+                Ok("fokus") => Some(brisa_core::settings::StartView::Focus),
+                _ => None,
+            };
+            if let Some(view) = view {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.set_view(view, cx))
+                })?;
+            }
+            if std::env::var_os("BRISA_SHOT_SIDEBAR").is_some() {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| {
+                        if !this.settings.view.sidebar {
+                            this.toggle_sidebar(cx)
+                        }
+                    })
+                })?;
+            }
+            if let Ok(source) = std::env::var("BRISA_SHOT_BUNDLE") {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| {
+                        let key = this.entries.iter().find_map(|e| match e {
+                            brisa_core::start::Entry::Bundle(b) if b.source.contains(&source) => {
+                                Some(b.key())
+                            }
+                            _ => None,
+                        });
+                        if let Some(key) = key {
+                            this.toggle_bundle(key, cx);
+                            this.scroll_cursor_to_top();
+                        }
+                    })
+                })?;
+            }
             // `BRISA_SHOT_OPEN=<n>`, or the first article whose title holds
             // `BRISA_SHOT_OPEN_TITLE`.
             let by_title = std::env::var("BRISA_SHOT_OPEN_TITLE")
@@ -76,6 +117,14 @@ pub fn after_open(
                     brisa.update(cx, |this, cx| this.open_index(ix, cx))
                 })?;
                 wait_for_ai(&brisa, cx).await;
+            }
+            if std::env::var("BRISA_SHOT_READER").as_deref() == Ok("0") {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| {
+                        this.reader_open = false;
+                        cx.notify();
+                    })
+                })?;
             }
             if std::env::var_os("BRISA_SHOT_ORIGINAL").is_some() {
                 cx.update_window(window, |_, _, cx| {
@@ -149,6 +198,34 @@ pub fn after_open(
                 cx.update_window(window, |_, window, cx| {
                     window.draw(cx).clear(cx);
                     drag(window, point(px(x1), px(y1)), point(px(x2), px(y2)), cx);
+                })?;
+            }
+            if let Some([x, y]) = std::env::var("BRISA_SHOT_MENU").ok().and_then(|v| {
+                let n: Vec<f32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                <[f32; 2]>::try_from(n).ok()
+            }) {
+                cx.update_window(window, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let position = point(px(x), px(y));
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            position,
+                            button: MouseButton::Right,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            position,
+                            button: MouseButton::Right,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                        }),
+                        cx,
+                    );
                 })?;
             }
             for _ in 0..6 {

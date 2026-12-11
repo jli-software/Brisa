@@ -45,12 +45,10 @@ fn revised_guids(bytes: &[u8]) -> Vec<String> {
     static ITEM: OnceLock<Regex> = OnceLock::new();
     static GUID: OnceLock<Regex> = OnceLock::new();
     static VERSION: OnceLock<Regex> = OnceLock::new();
-    let item = ITEM.get_or_init(|| {
-        Regex::new(r"(?s)<item\b([^>]*)>(.*?)</item>").expect("valid pattern")
-    });
-    let guid = GUID.get_or_init(|| {
-        Regex::new(r"(?s)<guid\b[^>]*>\s*(.*?)\s*</guid>").expect("valid pattern")
-    });
+    let item =
+        ITEM.get_or_init(|| Regex::new(r"(?s)<item\b([^>]*)>(.*?)</item>").expect("valid pattern"));
+    let guid = GUID
+        .get_or_init(|| Regex::new(r"(?s)<guid\b[^>]*>\s*(.*?)\s*</guid>").expect("valid pattern"));
     let version = VERSION.get_or_init(|| {
         Regex::new(r#"(?:\bRevision\s*=\s*"([\d.]+)"|<pubVersion>\s*([\d.]+)\s*</pubVersion>)"#)
             .expect("valid pattern")
@@ -126,8 +124,7 @@ pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
                 .or(entry.updated)
                 .map(|d| d.timestamp().as_second());
             let content = html::to_text(&body);
-            let revised =
-                revised.contains(&guid) || crate::detect::revised_text(&title, &content);
+            let revised = revised.contains(&guid) || crate::detect::revised_text(&title, &content);
             NewArticle {
                 guid,
                 link,
@@ -233,9 +230,13 @@ mod tests {
         assert_eq!(parsed.items.len(), 2);
         assert!(parsed.items[0].revised, "Version 1.15");
         assert!(!parsed.items[1].revised, "Version 1.0");
-        assert!(parsed.items[1].published.is_some(), "Datum ohne Zone gelesen");
+        assert!(
+            parsed.items[1].published.is_some(),
+            "Datum ohne Zone gelesen"
+        );
         // Wie ein Update-Guide mit `Revision` am Eintrag.
-        let guide = br#"<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>G</title>
+        let guide =
+            br#"<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>G</title>
           <item Revision="4.0000000000"><guid isPermaLink="false">CVE-2023-50387</guid>
             <title>CVE-2023-50387 DNSSEC</title><description>Information published.</description>
             <pubDate>Fri, 11 Dec 2026 01:06:13 -0800</pubDate></item>

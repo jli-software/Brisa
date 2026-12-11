@@ -20,7 +20,7 @@ use brisa_core::db::Db;
 use brisa_core::secret;
 use brisa_core::settings::{
     AiSettings, Appearance, FeedSettings, LanguageChoice, MAX_DAYS, MAX_INTERVAL_MIN,
-    MIN_INTERVAL_MIN, Settings, Style, UpdateSettings,
+    MIN_INTERVAL_MIN, Settings, StartView, Style, UpdateSettings,
 };
 use brisa_core::{t, tn};
 use gpui_kit::assets::IconName as Lucide;
@@ -946,6 +946,31 @@ impl SettingsView {
                         })),
                 )
         }));
+        let start_now = self
+            .brisa
+            .upgrade()
+            .map(|b| b.read(cx).view_mode)
+            .unwrap_or_else(|| self.base.view.start_view());
+        let start_view = div().flex().gap_1().children(StartView::ALL.map(|view| {
+            let active = start_now == view;
+            let key = view.key();
+            div()
+                .debug_selector(move || format!("settings-view-{key}"))
+                .child(
+                    Button::new(SharedString::from(format!("settings-view-{key}")))
+                        .small()
+                        .label(view.label())
+                        .map(|b| if active { b.primary() } else { b.outline() })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // At once and per device, like the language.
+                            this.base.view.set_start_view(view);
+                            if let Some(brisa) = this.brisa.upgrade() {
+                                brisa.update(cx, |b, cx| b.set_view(view, cx));
+                            }
+                            cx.notify();
+                        })),
+                )
+        }));
         let current = self.language_choice(cx);
         let language = div()
             .flex()
@@ -986,6 +1011,12 @@ impl SettingsView {
                         t!("prefs.appearance"),
                         None,
                         appearance.into_any_element(),
+                        cx,
+                    ))
+                    .child(field(
+                        t!("start.setting"),
+                        None,
+                        start_view.into_any_element(),
                         cx,
                     )),
             )

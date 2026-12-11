@@ -2443,7 +2443,10 @@ mod tests {
             } else {
                 format!("Titel {guid}")
             };
-            rows.iter().find(|r| r.original_title == title).unwrap().clone()
+            rows.iter()
+                .find(|r| r.original_title == title)
+                .unwrap()
+                .clone()
         };
         assert!(by("r").revised && !by("r").exploited);
         assert!(by("h").exploited && !by("h").revised);

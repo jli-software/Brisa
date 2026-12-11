@@ -8,7 +8,8 @@
 //! Bands from the top: **Dringend** (🔴 or actively exploited), **Gerade
 //! eben** (the last hours, no revisions), **Wichtig für dich** (🟡, ⭐,
 //! priority high), **Was sonst noch war** (the rest of the last 7 days),
-//! **Älter** (closed until opened). Within a band newest first.
+//! **Älter** (bundled like the rest, priority high too). Within a band
+//! newest first. A band can be closed by its header.
 //!
 //! Bundling: per band, a source shows at most [`Rules::per_source`]
 //! articles (priority low: [`Rules::per_source_low`], high: all; „Dringend“
@@ -46,6 +47,16 @@ impl Band {
         Band::Older,
     ];
 
+    pub fn key(self) -> &'static str {
+        match self {
+            Band::Urgent => "urgent",
+            Band::Fresh => "fresh",
+            Band::Important => "important",
+            Band::Rest => "rest",
+            Band::Older => "older",
+        }
+    }
+
     /// Name for the interface.
     pub fn label(self) -> &'static str {
         match self {
@@ -55,11 +66,6 @@ impl Band {
             Band::Rest => crate::t!("start.band_rest"),
             Band::Older => crate::t!("start.band_older"),
         }
-    }
-
-    /// Open unless the user closed it; „Älter“ starts closed.
-    pub fn open_by_default(self) -> bool {
-        self != Band::Older
     }
 }
 
@@ -91,17 +97,17 @@ impl Default for Rules {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Open {
     pub bundles: Vec<BundleKey>,
-    /// Bands whose state differs from [`Band::open_by_default`].
-    pub toggled: Vec<Band>,
+    /// Bands the user closed.
+    pub closed: Vec<Band>,
 }
 
 impl Open {
     pub fn band_open(&self, band: Band) -> bool {
-        band.open_by_default() != self.toggled.contains(&band)
+        !self.closed.contains(&band)
     }
 
     pub fn toggle_band(&mut self, band: Band) {
-        toggle(&mut self.toggled, band);
+        toggle(&mut self.closed, band);
     }
 
     pub fn toggle_bundle(&mut self, key: BundleKey) {
@@ -156,7 +162,10 @@ pub enum Entry {
         open: bool,
     },
     /// An article: its index into the rows.
-    Article { row: usize, band: Band },
+    Article {
+        row: usize,
+        band: Band,
+    },
     Bundle(Bundle),
 }
 
@@ -231,10 +240,65 @@ pub fn flat(rows: &[ArticleRow], now: i64, rules: &Rules) -> Vec<Entry> {
 /// How many articles of a source a band shows before bundling.
 fn limit(priority: Priority, band: Band, rules: &Rules) -> usize {
     match (band, priority) {
-        (Band::Urgent, _) | (_, Priority::High) => usize::MAX,
+        (Band::Urgent, _) => usize::MAX,
         (_, Priority::Low) => rules.per_source_low,
-        (_, Priority::Normal) => rules.per_source,
+        // „Älter“: even a source with priority high stays short.
+        (Band::Older, _) | (_, Priority::Normal) => rules.per_source,
+        (_, Priority::High) => usize::MAX,
     }
+}
+
+/// The rows in the order the start view shows them (top to bottom), then
+/// those that closed bundles and closed bands hide; the entries point into
+/// the new order. So the n-th article on the screen is row n.
+pub fn in_display_order(
+    rows: Vec<ArticleRow>,
+    mut entries: Vec<Entry>,
+) -> (Vec<ArticleRow>, Vec<Entry>) {
+    let mut order: Vec<usize> = Vec::with_capacity(rows.len());
+    let mut placed = vec![false; rows.len()];
+    let mut place = |ix: usize, order: &mut Vec<usize>| {
+        if !placed[ix] {
+            placed[ix] = true;
+            order.push(ix);
+        }
+    };
+    for e in &entries {
+        if let Entry::Article { row, .. } = e {
+            place(*row, &mut order);
+        }
+    }
+    for e in &entries {
+        if let Entry::Bundle(b) = e {
+            for &ix in &b.rows {
+                place(ix, &mut order);
+            }
+        }
+    }
+    for ix in 0..rows.len() {
+        place(ix, &mut order);
+    }
+    let mut new_ix = vec![0; rows.len()];
+    for (new, &old) in order.iter().enumerate() {
+        new_ix[old] = new;
+    }
+    for e in &mut entries {
+        match e {
+            Entry::Article { row, .. } => *row = new_ix[*row],
+            Entry::Bundle(b) => {
+                for r in &mut b.rows {
+                    *r = new_ix[*r];
+                }
+            }
+            Entry::Header { .. } => {}
+        }
+    }
+    let mut slots: Vec<Option<ArticleRow>> = rows.into_iter().map(Some).collect();
+    let rows = order
+        .into_iter()
+        .map(|old| slots[old].take().expect("each row once"))
+        .collect();
+    (rows, entries)
 }
 
 fn bundle_band(
@@ -276,8 +340,7 @@ fn bundle_band(
         let rest: Vec<usize> = list.iter().copied().filter(|&ix| !shown[ix]).collect();
         let last = *list
             .iter()
-            .filter(|&&ix| shown[ix])
-            .next_back()
+            .rfind(|&&ix| shown[ix])
             .expect("keep ≥ 1 or nothing to hide");
         last_shown.insert(*source, last);
         hidden.insert(*source, rest);
@@ -359,17 +422,17 @@ mod tests {
     #[test]
     fn baender_und_reihenfolge() {
         let mut rows = vec![
-            row(1, 1, HOUR),                 // frisch
-            row(2, 1, 10 * HOUR),            // Rest
-            row(3, 2, 2 * 86_400),           // Rest
-            row(4, 3, 9 * 86_400),           // älter
-            row(5, 4, 5 * HOUR),             // 🔴
-            row(6, 5, 30 * 60),              // aktiv ausgenutzt
-            row(7, 6, 20 * HOUR),            // 🟡
-            row(8, 7, 40 * HOUR),            // ⭐
-            row(9, 8, 2 * HOUR),             // frisch, aber Überarbeitung → Rest
-            row(10, 9, 3 * 86_400),          // Prio hoch → wichtig
-            row(11, 4, 10 * 86_400),         // 🔴, aber alt → älter
+            row(1, 1, HOUR),         // frisch
+            row(2, 1, 10 * HOUR),    // Rest
+            row(3, 2, 2 * 86_400),   // Rest
+            row(4, 3, 9 * 86_400),   // älter
+            row(5, 4, 5 * HOUR),     // 🔴
+            row(6, 5, 30 * 60),      // aktiv ausgenutzt
+            row(7, 6, 20 * HOUR),    // 🟡
+            row(8, 7, 40 * HOUR),    // ⭐
+            row(9, 8, 2 * HOUR),     // frisch, aber Überarbeitung → Rest
+            row(10, 9, 3 * 86_400),  // Prio hoch → wichtig
+            row(11, 4, 10 * 86_400), // 🔴, aber alt → älter
         ];
         rows[4].rating = Some(Rating::Critical);
         rows[5].exploited = true;
@@ -383,18 +446,42 @@ mod tests {
         assert_eq!(
             ids(&rows, &entries),
             [
-                "#Urgent:2", "6", "5", "#Fresh:1", "1", "#Important:3", "7", "8", "10",
-                "#Rest:3", "9", "2", "3", "#Older:2"
+                "#Urgent:2",
+                "6",
+                "5",
+                "#Fresh:1",
+                "1",
+                "#Important:3",
+                "7",
+                "8",
+                "10",
+                "#Rest:3",
+                "9",
+                "2",
+                "3",
+                "#Older:2",
+                "4",
+                "11"
             ]
         );
-        // „Älter“ aufgeklappt.
+        // „Älter“ zugeklappt: nur noch die Überschrift.
         let mut open = Open::default();
         open.toggle_band(Band::Older);
-        let entries = arrange(&rows, NOW, &open, &rules);
-        assert_eq!(ids(&rows, &entries)[13..], ["#Older:2", "4", "11"]);
-        // Zugeklappt wieder zu.
-        open.toggle_band(Band::Older);
         assert!(!open.band_open(Band::Older));
+        let entries = arrange(&rows, NOW, &open, &rules);
+        assert_eq!(ids(&rows, &entries)[13..], ["#Older:2"]);
+        // Anzeigereihenfolge: der n-te Artikel auf dem Schirm ist Zeile n.
+        let (sorted, entries) = in_display_order(rows.clone(), entries);
+        let shown: Vec<usize> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Article { row, .. } => Some(*row),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, (0..shown.len()).collect::<Vec<_>>());
+        assert_eq!(sorted[0].id, 6);
+        assert_eq!(sorted.len(), rows.len(), "Verstecktes bleibt dahinter");
         // Suche, eine Quelle: alles der Reihe nach.
         assert_eq!(flat(&rows, NOW, &rules).len(), rows.len());
     }
@@ -428,19 +515,28 @@ mod tests {
         assert_eq!(bundle.unread, 196 - 1, "einer gelesen");
         assert!(!bundle.open);
         // Das Bündel folgt dem letzten Gezeigten der Quelle.
-        let at = entries.iter().position(|e| matches!(e, Entry::Bundle(_))).unwrap();
+        let at = entries
+            .iter()
+            .position(|e| matches!(e, Entry::Bundle(_)))
+            .unwrap();
         assert!(matches!(entries[at - 1], Entry::Article { row, .. } if rows[row].source_id == 1));
         // Aufklappen: alle da, nach dem Bündel.
         let mut open = Open::default();
         open.toggle_bundle(bundle.key());
         let opened = arrange(&rows, NOW, &open, &Rules::default());
-        let articles = opened.iter().filter(|e| matches!(e, Entry::Article { .. })).count();
+        let articles = opened
+            .iter()
+            .filter(|e| matches!(e, Entry::Article { .. }))
+            .count();
         assert_eq!(articles, rows.len());
         // Gelesenes kommt nicht unter die gezeigten, solange Ungelesenes da ist.
         let shown: Vec<i64> = entries
             .iter()
             .filter_map(|e| match e {
-                Entry::Article { row, band: Band::Rest } => Some(rows[*row].id),
+                Entry::Article {
+                    row,
+                    band: Band::Rest,
+                } => Some(rows[*row].id),
                 _ => None,
             })
             .collect();
@@ -469,16 +565,18 @@ mod tests {
             old.rating = (i == 3).then_some(Rating::Critical);
             rows.push(old);
         }
-        let mut open = Open::default();
-        open.toggle_band(Band::Older);
-        let entries = arrange(&rows, NOW, &open, &Rules::default());
+        let entries = arrange(&rows, NOW, &Open::default(), &Rules::default());
         let count = |band: Band, source: i64| {
             entries
                 .iter()
                 .filter(|e| matches!(e, Entry::Article { row, band: b } if *b == band && rows[*row].source_id == source))
                 .count()
         };
-        assert_eq!(count(Band::Important, 1), 10, "Prio hoch: alle, als wichtig");
+        assert_eq!(
+            count(Band::Important, 1),
+            10,
+            "Prio hoch: alle, als wichtig"
+        );
         assert_eq!(count(Band::Rest, 2), 1, "Prio tief: einer");
         assert_eq!(count(Band::Urgent, 3), 10, "Dringendes nie gebündelt");
         let bundles: Vec<&Bundle> = entries
@@ -495,6 +593,28 @@ mod tests {
         // Der 🔴 wird zuerst gezeigt (wichtigste zuerst), nicht gebündelt.
         assert_eq!(older.urgent, 0);
         assert_eq!(count(Band::Older, 2), 1);
+        // Bündel aufgeklappt, in Anzeigereihenfolge: dahinter seine Artikel.
+        let mut open = Open::default();
+        open.toggle_bundle(older.key());
+        let entries = arrange(&rows, NOW, &open, &Rules::default());
+        let (_, entries) = in_display_order(rows.clone(), entries);
+        let at = entries
+            .iter()
+            .position(|e| matches!(e, Entry::Bundle(b) if b.band == Band::Older))
+            .unwrap();
+        let Entry::Bundle(b) = &entries[at] else {
+            unreachable!()
+        };
+        assert!(b.open);
+        for (k, &r) in b.rows.iter().enumerate() {
+            assert_eq!(
+                entries[at + 1 + k],
+                Entry::Article {
+                    row: r,
+                    band: Band::Older
+                }
+            );
+        }
     }
 
     #[test]
@@ -520,7 +640,10 @@ mod tests {
             entries = arrange(&rows, NOW, &open, &rules);
         }
         let each = start.elapsed() / 10;
-        println!("Bänder + Bündeln, 3000 Artikel: {each:?}, {} Einträge", entries.len());
+        println!(
+            "Bänder + Bündeln, 3000 Artikel: {each:?}, {} Einträge",
+            entries.len()
+        );
         // Debug-Build: grosszügig; Release misst der Plan (Ziel ≪ 16 ms).
         assert!(each.as_millis() < 200, "{each:?}");
         assert!(entries.len() < 600, "{}", entries.len());

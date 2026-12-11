@@ -99,6 +99,12 @@ pub enum Run {
     Entry(usize),
     /// „Weiterfragen“: target key and question.
     Ask { target: String, question: String },
+    /// „Prio dieser Quelle: …“ for the open article's source.
+    Priority(brisa_core::sources::Priority),
+    /// „Ansicht: Wand“ …
+    View(brisa_core::settings::StartView),
+    /// Sidebar in or out.
+    Sidebar,
 }
 
 /// One line of the palette.
@@ -110,9 +116,12 @@ pub struct Item {
     pub run: Run,
 }
 
-/// The fixed commands, then with an article open „Weiterfragen“ per
-/// target and question.
-pub fn items(ask: Option<&brisa_core::ask::AskSettings>) -> Vec<Item> {
+/// The fixed commands, the views and the sidebar, then with an article
+/// open its source's priority and „Weiterfragen“ per target and question.
+pub fn items(
+    ask: Option<&brisa_core::ask::AskSettings>,
+    priority: Option<brisa_core::sources::Priority>,
+) -> Vec<Item> {
     let mut out: Vec<Item> = ENTRIES
         .iter()
         .enumerate()
@@ -123,6 +132,31 @@ pub fn items(ask: Option<&brisa_core::ask::AskSettings>) -> Vec<Item> {
             run: Run::Entry(ix),
         })
         .collect();
+    for view in brisa_core::settings::StartView::ALL {
+        out.push(Item {
+            label: format!("{}: {}", t!("start.setting"), view.label()).into(),
+            words: t!("start.view_words").into(),
+            key: None,
+            run: Run::View(view),
+        });
+    }
+    out.push(Item {
+        label: t!("start.sidebar_toggle").into(),
+        words: t!("start.view_words").into(),
+        key: None,
+        run: Run::Sidebar,
+    });
+    if let Some(current) = priority {
+        for p in brisa_core::sources::Priority::ALL {
+            let mark = if p == current { " ✓" } else { "" };
+            out.push(Item {
+                label: format!("{}{mark}", t!("priority.palette", priority = p.label())).into(),
+                words: t!("priority.palette_words").into(),
+                key: None,
+                run: Run::Priority(p),
+            });
+        }
+    }
     if let Some(ask) = ask {
         let first = ask.default_target().key;
         let mut targets = ask.targets();
@@ -172,7 +206,11 @@ impl Brisa {
             return;
         }
         let brisa = cx.entity().downgrade();
-        let items = items(self.current.is_some().then_some(&self.settings.ask));
+        let source = self.current.as_ref().map(|a| a.source_id);
+        let items = items(
+            self.current.is_some().then_some(&self.settings.ask),
+            source.map(|id| self.priority_of(id)),
+        );
         let view = cx.new(|cx| PaletteView {
             state: cx.new(|cx| CommandState::new(window, cx)),
             hits: matching(&items, ""),
@@ -204,6 +242,13 @@ impl Brisa {
                 }
             }
             Run::Ask { target, question } => self.ask_ai(Some(&target), Some(&question), cx),
+            Run::Priority(p) => {
+                if let Some(id) = self.current.as_ref().map(|a| a.source_id) {
+                    self.set_priority(id, p, cx);
+                }
+            }
+            Run::View(view) => self.set_view(view, cx),
+            Run::Sidebar => self.toggle_sidebar(cx),
         }
     }
 }
@@ -277,8 +322,12 @@ mod tests {
 
     #[test]
     fn befehle_nach_woertern() {
-        let all = items(None);
-        assert_eq!(matching(&all, "").len(), ENTRIES.len());
+        let all = items(None, None);
+        assert_eq!(
+            matching(&all, "").len(),
+            ENTRIES.len() + 4,
+            "+ 3 Ansichten, Seitenleiste"
+        );
         let labels = |q: &str| -> Vec<String> {
             matching(&all, q)
                 .iter()
@@ -289,6 +338,21 @@ mod tests {
         assert_eq!(labels("OPML"), ["OPML importieren", "OPML exportieren"]);
         assert_eq!(labels("dunkel"), ["Hell oder dunkel wechseln"]);
         assert!(labels("gibt es nicht").is_empty());
+        assert_eq!(labels("startansicht").len(), 3);
+        // Mit offenem Artikel: Prio seiner Quelle, die aktuelle abgehakt.
+        let all = items(None, Some(brisa_core::sources::Priority::Normal));
+        let hits: Vec<String> = matching(&all, "prio")
+            .iter()
+            .map(|&i| all[i].label.to_string())
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                "Prio dieser Quelle: Hoch",
+                "Prio dieser Quelle: Normal ✓",
+                "Prio dieser Quelle: Tief"
+            ]
+        );
     }
 
     #[test]
@@ -298,8 +362,8 @@ mod tests {
             ..Default::default()
         };
         ask.set_questions(vec!["Erklär".into(), "Was tun?".into()]);
-        let all = items(Some(&ask));
-        assert_eq!(all.len(), ENTRIES.len() + 4, "2 Ziele × 2 Fragen");
+        let all = items(Some(&ask), None);
+        assert_eq!(all.len(), ENTRIES.len() + 4 + 4, "2 Ziele × 2 Fragen");
         let hits = matching(&all, "weiterfragen");
         assert_eq!(
             all[hits[0]].label.as_ref(),

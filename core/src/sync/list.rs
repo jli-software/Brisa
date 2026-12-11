@@ -28,8 +28,8 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{self, Db};
-use crate::sources::Priority;
 use crate::settings::{MAX_INTERVAL_MIN, MIN_INTERVAL_MIN};
+use crate::sources::Priority;
 
 /// Most categories and sources a `quellen.toml` may bring.
 pub const MAX_CATEGORIES: usize = 200;

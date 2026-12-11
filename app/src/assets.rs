@@ -43,7 +43,12 @@ gpui_kit::assets::icon_assets!(
         FileUp,
         FileDown,
         TriangleAlert,
-        MessageCircleQuestionMark
+        MessageCircleQuestionMark,
+        LayoutGrid,
+        List,
+        GalleryHorizontalEnd,
+        PanelLeftOpen,
+        PanelLeftClose
     ]
 );
 

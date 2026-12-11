@@ -11,6 +11,7 @@ mod palette;
 mod prefs;
 #[cfg(feature = "screenshot")]
 mod screenshot;
+mod start;
 mod sync;
 mod theme;
 mod updates;
@@ -75,6 +76,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextArticle, keys),
         KeyBinding::new("k", PrevArticle, keys),
         KeyBinding::new("up", PrevArticle, keys),
+        KeyBinding::new("right", NextArticle, keys),
+        KeyBinding::new("left", PrevArticle, keys),
         KeyBinding::new("m", ToggleRead, keys),
         KeyBinding::new("o", OpenInBrowser, keys),
         KeyBinding::new("enter", OpenInBrowser, keys),

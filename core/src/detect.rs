@@ -43,8 +43,10 @@ pub fn exploited(title: &str, content: &str) -> bool {
 pub fn revised_text(title: &str, content: &str) -> bool {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
-        Regex::new(r"(?i)(?:\brevised\s+on\s+\d|^\s*\[?updated?\]?\s*[:\-–]|\baktualisiert\s+am\s+\d)")
-            .expect("valid pattern")
+        Regex::new(
+            r"(?i)(?:\brevised\s+on\s+\d|^\s*\[?updated?\]?\s*[:\-–]|\baktualisiert\s+am\s+\d)",
+        )
+        .expect("valid pattern")
     });
     pattern.is_match(title) || pattern.is_match(content)
 }
@@ -110,9 +112,18 @@ mod tests {
         assert!(!later_version("1"));
         assert!(!later_version("1.0000000000"));
         assert!(!later_version("kaputt"));
-        assert!(revised_text("x", "CVSSv3 Score: 7.5 … Revised on 2026-12-10 00:00:00"));
+        assert!(revised_text(
+            "x",
+            "CVSSv3 Score: 7.5 … Revised on 2026-12-10 00:00:00"
+        ));
         assert!(revised_text("Updated: Chrome fix for CVE-2026-1", ""));
-        assert!(revised_text("x", "Aktualisiert am 10.12.2026: neue Versionen"));
-        assert!(!revised_text("Chrome update for Android", "We updated the docs."));
+        assert!(revised_text(
+            "x",
+            "Aktualisiert am 10.12.2026: neue Versionen"
+        ));
+        assert!(!revised_text(
+            "Chrome update for Android",
+            "We updated the docs."
+        ));
     }
 }

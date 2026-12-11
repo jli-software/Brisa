@@ -457,8 +457,10 @@ fn prio_kommt_auf_dem_anderen_geraet_an() {
     // Normal steht nicht in der Datei.
     let text = std::fs::read_to_string(root.join(SOURCES_FILE)).unwrap();
     assert!(!text.contains("priority"), "{text}");
-    a.db.set_priority(a.source_id("Eins"), Priority::High).unwrap();
-    a.db.set_priority(a.source_id("Zwei"), Priority::Low).unwrap();
+    a.db.set_priority(a.source_id("Eins"), Priority::High)
+        .unwrap();
+    a.db.set_priority(a.source_id("Zwei"), Priority::Low)
+        .unwrap();
     a.changed_sources();
     a.times.1 = crate::now() + 1;
     a.sync(&root, Mode::Normal);
@@ -470,7 +472,8 @@ fn prio_kommt_auf_dem_anderen_geraet_an() {
     assert_eq!(prio(&b, "Eins"), Priority::High);
     assert_eq!(prio(&b, "Zwei"), Priority::Low);
     // Zurück auf normal: verschwindet aus der Datei, kommt so an.
-    b.db.set_priority(b.source_id("Eins"), Priority::Normal).unwrap();
+    b.db.set_priority(b.source_id("Eins"), Priority::Normal)
+        .unwrap();
     b.changed_sources();
     b.times.1 = crate::now() + 2;
     b.sync(&root, Mode::Normal);
@@ -502,11 +505,19 @@ fn sprache_bleibt_auf_dem_geraet() {
     a.settings
         .view
         .set_language(LanguageChoice::Fixed(Lang::En));
+    a.settings
+        .view
+        .set_start_view(crate::settings::StartView::Focus);
+    a.settings.view.sidebar = true;
     a.settings.ai.products = vec![s("Exchange")];
     let r = a.sync(&root, Mode::Normal);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     let all = all_text(&root);
     assert!(!all.contains("language = "), "{all}");
+    assert!(
+        !all.contains("start = ") && !all.contains("sidebar"),
+        "{all}"
+    );
     let mut b = Device::new("laptop", &[]);
     b.settings
         .view
@@ -523,6 +534,12 @@ fn sprache_bleibt_auf_dem_geraet() {
     let r = a.sync(&root, Mode::Normal);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(a.settings.view.language(), LanguageChoice::Fixed(Lang::En));
+    assert_eq!(
+        b.settings.view.start_view(),
+        crate::settings::StartView::Wall,
+        "Ansicht bleibt auf dem Gerät"
+    );
+    assert!(!b.settings.view.sidebar);
 }
 
 #[test]
