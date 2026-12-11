@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.1 – 2026-12-11
+
+- **Updates now carry two signatures:** the post-quantum key is set
+  (`PUBLIC_KEY_PQ`, SLH-DSA-SHA2-128s). Every release file comes with
+  `.minisig` (Ed25519) and `.minisig2` (SLH-DSA); from this version on
+  Brisa installs an update only if both are valid. `install.sh` checks
+  both where minisign 2 or OpenSSL 3.5 is available.
+
 ## 0.12.0 – 2026-12-11
 
 Hardening: post-quantum where it matters, a faster start, a guarded supply

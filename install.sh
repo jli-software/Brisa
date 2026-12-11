@@ -30,7 +30,7 @@ repo="jli-software/Brisa"
 # Brisa's public signing key – the same as PUBLIC_KEY in core/src/update.rs.
 public_key="RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4Oq5Mar9"
 # The post-quantum key – the same as PUBLIC_KEY_PQ in core/src/update.rs.
-public_key_pq="PQ_PUBLIC_KEY_NOT_SET_YET"
+public_key_pq="U0yWT4vZf7ES1KOhKWiu3VwK7GyJPapgjjz8l80bzU1UA1e/FhHzZTXj"
 
 version=""      # empty = latest release
 source_dir=""   # set = install from this folder (an extracted package), no download

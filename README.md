@@ -85,7 +85,7 @@ package cannot pass as a newer one, nor a Linux package as `brisa.exe`):
 | File | Scheme | Public key |
 |---|---|---|
 | `<file>.minisig` | Ed25519 (classic) | `RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4Oq5Mar9` |
-| `<file>.minisig2` | SLH-DSA-SHA2-128s (post-quantum, hash-based, FIPS 205) | `PUBLIC_KEY_PQ` in [`core/src/update.rs`](core/src/update.rs) – being introduced; until it is set, releases carry `.minisig` only |
+| `<file>.minisig2` | SLH-DSA-SHA2-128s (post-quantum, hash-based, FIPS 205), since 0.12.1 | `U0yWT4vZf7ES1KOhKWiu3VwK7GyJPapgjjz8l80bzU1UA1e/FhHzZTXj` |
 
 Every Brisa checks `.minisig`; a Brisa that knows the post-quantum key
 requires `.minisig2` as well, so forging the classic signature alone (one
@@ -99,7 +99,7 @@ Check a file yourself:
 
 ```bash
 minisign -Vm brisa-linux-x86_64.tar.gz -P RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4Oq5Mar9
-minisign -Vm brisa-linux-x86_64.tar.gz -x brisa-linux-x86_64.tar.gz.minisig2 -P <PUBLIC_KEY_PQ>   # minisign 2
+minisign -Vm brisa-linux-x86_64.tar.gz -x brisa-linux-x86_64.tar.gz.minisig2 -P U0yWT4vZf7ES1KOhKWiu3VwK7GyJPapgjjz8l80bzU1UA1e/FhHzZTXj   # minisign 2
 sha256sum -c SHA256SUMS.txt --ignore-missing
 gh attestation verify brisa-linux-x86_64.tar.gz --repo jli-software/Brisa   # built by this repository's CI
 ```

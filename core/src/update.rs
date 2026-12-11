@@ -51,7 +51,7 @@ pub const PUBLIC_KEY: &str = "RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4O
 /// maintainer). Until then releases carry only the classic signature and
 /// Brisa checks only that; from the first build that knows the key, Brisa
 /// requires both. Same value as `public_key_pq` in `install.sh`.
-pub const PUBLIC_KEY_PQ: &str = "PQ_PUBLIC_KEY_NOT_SET_YET";
+pub const PUBLIC_KEY_PQ: &str = "U0yWT4vZf7ES1KOhKWiu3VwK7GyJPapgjjz8l80bzU1UA1e/FhHzZTXj";
 
 /// File ending of the classic signature.
 pub const SIG: &str = ".minisig";
