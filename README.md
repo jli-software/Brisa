@@ -90,8 +90,9 @@ secret `MINISIGN_KEY` and publishes the release with `SHA256SUMS.txt`.
 
 ## Data
 
-One SQLite file, `brisa.db`, the image cache `bilder/` and `settings.toml`
-(only what differs from the defaults) in the data folder of the system:
+One SQLite file, `brisa.db`, the image cache `bilder/`, `settings.toml`
+(only what differs from the defaults) and, with a sync folder, `sync/`
+(the last synced state) in the data folder of the system:
 
 | System  | Folder                                  |
 |---------|-----------------------------------------|
@@ -184,6 +185,49 @@ the reading version, cut to at most 6 000 characters and to what fits a
 safe address (8 KB). **Never** your profile („Was ich einsetze“, „Was für
 mich brisant ist“) or your own keywords.
 
+## Auf mehreren Geräten (sync folder)
+
+Settings → Allgemein → **„Sync-Ordner“** → „Ordner wählen …“: pick a folder
+that your cloud client (kDrive, OneDrive, Nextcloud, Dropbox …) brings to
+your other devices. Brisa keeps a folder `Brisa/` in it:
+
+| File | What |
+|------|------|
+| `einstellungen.toml` | every setting that differs from the defaults (theme, fetching, updates, AI profile and styles, budget, „Weiterfragen“) |
+| `quellen.toml` | categories in order, their sources and intervals |
+| `gelesen/<device>-YYYY-MM.txt` | read / unread, one file per device and month |
+| `ki/<device>-YYYY-MM.jsonl` | AI rating and reading help: another device takes them instead of paying again |
+| `konflikte/` | merged conflict copies of the cloud client, kept 30 days |
+
+Both TOML files carry `format = 1` and can be edited by hand. `<device>` is
+the computer's name plus a short random id. Device files older than 60
+days are deleted.
+
+**Never in the folder:** the API key or any other key or login (they stay
+in each device's keyring), the database, articles, images, and the sync
+folder setting itself. The budget is synced as a setting; each device
+counts its own spending.
+
+**On the next device** choose the same folder: Brisa asks „Übernehmen“
+(this device takes the folder's state) or „Zusammenführen“ (both together;
+on equal entries the folder wins). Then changes arrive without a restart –
+at the start, when the window gets the focus, every 2 minutes, after a
+refresh and a few seconds after a change.
+
+**Conflicts:** every device writes only its own `gelesen/` and `ki/` files,
+so those never collide. The two shared files are written atomically and
+merged three ways against the last synced state: different changes on two
+devices both stay, a source deleted on one device and edited on another
+stays. Only the same setting changed on two devices takes the newer
+change; the section „Sync-Ordner“ says which. Conflict copies the cloud
+client makes (`quellen_conflict_…`, `quellen (conflicted copy …)`,
+`quellen-PC.toml` …) are merged too and moved to `konflikte/`.
+
+A missing folder (cloud not connected), a broken or too large file or one
+from a newer Brisa leaves the device as it is and shows one line in the
+sidebar; the settings say what is wrong. „Ausschalten“ stops syncing on
+this device and leaves the files. Without a sync folder nothing changes.
+
 ## Keys
 
 | Key                | Action                       |
@@ -215,7 +259,10 @@ On macOS Cmd replaces Ctrl.
   `BRISA_SHOT_OPEN_TITLE=<part>`, `BRISA_SHOT_FILTER=mine|wichtig|mark-<key>`
   and `BRISA_SHOT_SETTINGS=1|allgemein|umfeld|ki|kategorien|weiterfragen`
   (`BRISA_SHOT_STYLE=<category>` switches its style there),
-  `BRISA_SHOT_ASK=1|<target>` (the menu of „Weiterfragen“), `BRISA_SHOT_ORIGINAL=1` and
+  `BRISA_SHOT_ASK=1|<target>` (the menu of „Weiterfragen“),
+  `BRISA_SHOT_SYNC=<folder>|1` (with `BRISA_SHOT_SETTINGS=allgemein`: the
+  section „Sync-Ordner“; a folder is set up, so never a real cloud folder),
+  `BRISA_SHOT_ORIGINAL=1` and
   `BRISA_SHOT_SCROLL=<px>` show other views; `BRISA_FAKE_AI=1` uses
   invented AI answers without network (`BRISA_FAKE_AI=<title part>` declines
   those, `BRISA_FAKE_AI=schreibt` leaves the reading help unwritten).
@@ -247,6 +294,11 @@ host; the article text is cleaned (control and invisible characters
 removed), cut and percent-encoded into the query, and opened without a
 shell (`open`, `xdg-open`, `url.dll`). The address is checked again right
 before it opens.
+
+Files in the sync folder are untrusted as well: size limits (1 MB for the
+shared files, 20 MB per device file), only `http`/`https` feed addresses,
+names and texts cut and cleaned, AI results checked like the AI's own
+answers. A file Brisa cannot use is left alone and named in the settings.
 
 ## License
 

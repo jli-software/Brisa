@@ -582,3 +582,22 @@ fn ordner_fehlt_klare_meldung() {
     assert!(!root.exists(), "nicht angelegt");
     let _ = a.data();
 }
+
+#[test]
+fn weiterfragen_reist_mit() {
+    let (_tmp, root) = folder();
+    let mut a = Device::new("mac", A_SOURCES);
+    a.settings.ask.target = s("Eigene KI");
+    a.settings.ask.send_text = true;
+    a.settings.ask.questions = vec![s("Was heisst das für mich?")];
+    a.settings.ask.targets = vec![crate::ask::CustomTarget {
+        name: s("Eigene KI"),
+        url: s("https://ki.example/?q={prompt}"),
+    }];
+    let r = a.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let mut b = Device::new("laptop", &[]);
+    let r = b.sync(&root, Mode::Adopt);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(b.settings.ask, a.settings.ask);
+}

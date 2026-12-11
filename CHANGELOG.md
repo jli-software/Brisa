@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.7.0 – 2026-12-11
+
+Sync folder: the same Brisa on every device.
+
+- **„Sync-Ordner“** in the settings (Allgemein): choose a folder that a
+  cloud client (kDrive, OneDrive, Nextcloud, Dropbox …) brings to your
+  other devices. Brisa keeps a folder `Brisa/` there with
+  `einstellungen.toml` (every setting that differs from the defaults,
+  `[ask]` included), `quellen.toml` (categories in order with their
+  sources and intervals), and per device and month `gelesen/` (read
+  status) and `ki/` (AI rating and reading help: another device does not
+  pay for them again). Device files older than 60 days go.
+- **Never in the folder:** the API key and other keys or logins (they stay
+  in each device's keyring), the database, articles, images, the sync
+  folder itself. The budget is a setting like the others; each device
+  counts its own spending.
+- **Second device:** a folder with Brisa's data asks first –
+  „Übernehmen“ (this device takes the folder's state) or
+  „Zusammenführen“ (both together, the folder wins on equal entries).
+- **Changes from other devices arrive without a restart:** at the start,
+  when the window gets the focus, every 2 minutes, after each refresh and a
+  few seconds after a change here.
+- **Conflicts:** three-way merge against the last synced state; only a
+  real contradiction (the same setting changed on two devices) takes the
+  newer change and says so in the section. Conflict copies of the cloud
+  clients are merged and moved to `Brisa/konflikte/` (kept 30 days).
+  Files are written atomically (temp file, then rename).
+- **Foreign data:** files from the folder are checked like feed content –
+  size limits, only `http`/`https` feeds, a broken or too large file or one
+  from a newer Brisa leaves this device's state as it is and says why.
+- The status line stays short; a sync problem shows as one line in the
+  sidebar only when there is one. „Ausschalten“ stops syncing on this
+  device and leaves the files.
+- Without a sync folder Brisa works exactly as before.
+
 ## 0.6.0 – 2026-12-11
 
 Weiterfragen: ask an AI app about an article.
