@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(s.questions(), DEFAULT_QUESTIONS);
         assert_eq!(s.default_target().name, "Claude");
         let mut s = AskSettings {
-            target: "Mioru".into(),
+            target: "Notizen".into(),
             send_text: true,
             ..Default::default()
         };
@@ -883,17 +883,17 @@ mod tests {
         s.set_questions(DEFAULT_QUESTIONS.map(String::from).to_vec());
         assert!(s.questions.is_empty(), "Vorgaben = nichts speichern");
         s.targets = vec![CustomTarget {
-            name: "Mioru".into(),
-            url: "https://mioru.example/ask?q={frage}".into(),
+            name: "Notizen".into(),
+            url: "https://notes.example/ask?q={frage}".into(),
         }];
         let text = toml::to_string(&s.to_toml().unwrap()).unwrap();
-        assert!(text.contains("target = \"Mioru\""), "{text}");
+        assert!(text.contains("target = \"Notizen\""), "{text}");
         assert!(text.contains("send_text = true"), "{text}");
         let back: AskSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.sanitized(), s);
         assert_eq!(
             s.default_target().templates,
-            ["https://mioru.example/ask?q={frage}"]
+            ["https://notes.example/ask?q={frage}"]
         );
     }
 
