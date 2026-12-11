@@ -1062,8 +1062,17 @@ impl Brisa {
                 Some(Entry::Day(days)) => self.day_header(*days, cx),
                 Some(Entry::Article { row }) => match layout {
                     Layout::Wall => self.tile(*row, false, cx),
-                    Layout::Light => self.light_line(*row, cx),
-                    Layout::Urgent => self.urgent_card(*row, cx),
+                    Layout::Light => div()
+                        .w_full()
+                        .px(px(16.))
+                        .child(self.light_line(*row, cx))
+                        .into_any_element(),
+                    Layout::Urgent => div()
+                        .w_full()
+                        .px(px(24.))
+                        .pt(px(14.))
+                        .child(self.urgent_card(*row, cx))
+                        .into_any_element(),
                     Layout::List | Layout::Focus => self.card(*row, cx),
                 },
                 Some(Entry::Bundle(b)) => self.bundle_line(b, cx),

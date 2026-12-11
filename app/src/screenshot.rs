@@ -26,7 +26,9 @@
 //! sidebar instead of the rail, `BRISA_SHOT_BUNDLE=<source>` opens the
 //! first bundle of that source, `BRISA_SHOT_READER=0` closes the reader
 //! beside the wall again, `BRISA_SHOT_MENU=x,y` right-clicks that window
-//! point (the priority of a source). Before the picture Brisa waits for the AI (with
+//! point (the priority of a source). `BRISA_SHOT_SPACE=wichtigste|leicht|
+//! dringend|<category>` chooses a button of the row on top (stage 18),
+//! `BRISA_SHOT_MIX=1` opens „Mischung“. Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
 use std::path::PathBuf;
@@ -57,6 +59,31 @@ pub fn after_open(
             if let Some(filter) = filter {
                 cx.update_window(window, |_, _, cx| {
                     brisa.update(cx, |this, cx| this.select_filter(filter, cx))
+                })?;
+            }
+            if let Ok(space) = std::env::var("BRISA_SHOT_SPACE") {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| {
+                        use brisa_core::mix::Space;
+                        let space = match space.as_str() {
+                            "wichtigste" => Some(Space::Top),
+                            "leicht" => Some(Space::Light),
+                            "dringend" => Some(Space::Urgent),
+                            name => this
+                                .categories
+                                .iter()
+                                .find(|c| c.name == name)
+                                .map(|c| Space::Category(c.id)),
+                        };
+                        if let Some(space) = space {
+                            this.select_space(space, cx)
+                        }
+                    })
+                })?;
+            }
+            if std::env::var_os("BRISA_SHOT_MIX").is_some() {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.toggle_mix(cx))
                 })?;
             }
             let view = match std::env::var("BRISA_SHOT_VIEW").as_deref() {
