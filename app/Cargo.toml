@@ -25,6 +25,10 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 # (`BRISA_SCREENSHOT=bild.png`), see `screenshot.rs`.
 screenshot = ["gpui-kit/test-support", "dep:image", "dep:anyhow"]
 
+[build-dependencies]
+# Embeds the icon into brisa.exe (Explorer, taskbar, window); Windows only.
+winresource = "0.1.34"
+
 [dev-dependencies]
 gpui-kit = { version = "0.13", features = ["test-support"] }
 semver = "1.0.28"

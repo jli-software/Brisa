@@ -135,6 +135,24 @@ jobs:
           cp target/release/brisa.exe dist/brisa.exe
           dist/brisa.exe --version
 
+      - name: Check icon and version info (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $info = (Get-Item dist/brisa.exe).VersionInfo
+          if ($info.ProductName -ne 'Brisa') { throw "no version info in brisa.exe" }
+          Add-Type -Namespace Win32 -Name Res -MemberDefinition @'
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+          public static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+          [DllImport("kernel32.dll")]
+          public static extern IntPtr FindResource(IntPtr module, IntPtr name, IntPtr type);
+          '@
+          # LOAD_LIBRARY_AS_DATAFILE; RT_GROUP_ICON = 14; id 1 is what GPUI loads.
+          $module = [Win32.Res]::LoadLibraryEx((Resolve-Path dist/brisa.exe).Path, [IntPtr]::Zero, 2)
+          if ($module -eq [IntPtr]::Zero) { throw "cannot open brisa.exe" }
+          if ([Win32.Res]::FindResource($module, [IntPtr]1, [IntPtr]14) -eq [IntPtr]::Zero) { throw "brisa.exe has no icon (id 1)" }
+          "ProductName=$($info.ProductName), icon id 1 embedded"
+
       - uses: actions/upload-artifact@v4
         with:
           name: brisa-${{ matrix.name }}

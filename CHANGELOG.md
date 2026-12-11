@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 – 2026-12-11
+
+- **Windows icon**: `brisa.exe` now carries the Brisa icon (Explorer,
+  taskbar, window) and version information (`app/build.rs`, `winresource`,
+  `packaging/icons/brisa.ico`). CI checks that both are embedded.
+
 ## 0.4.0 – 2026-12-11
 
 Linux, releases, self-update, open source.
