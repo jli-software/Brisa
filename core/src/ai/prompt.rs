@@ -149,6 +149,9 @@ FÜR BEIDE ARTEN, AUFGABE „Überblick“: für jeden Artikel genau ein Eintrag
 - title_de: der Titel in der Zielsprache, sinngemäss, knapp und sachlich, ohne \
 Übertreibung. Produkt- und Firmennamen, Modellnamen, Versionen und CVE-Nummern bleiben \
 unverändert. Hat ein Artikel same_language=\"yes\", gib den Originaltitel unverändert zurück.
+- gist_de: ein Satz in der Zielsprache, höchstens 20 Wörter: das Wichtigste für eine Karte \
+unter dem Titel – was passiert ist oder was neu ist, ohne den Titel zu wiederholen, ohne \
+„du“, ohne Wertung.
 - topic: eines von {topics}.
 
 ART „SICHERHEIT“
@@ -166,6 +169,9 @@ Produkten.
 - reason_de: ein Satz in der Zielsprache, höchstens 25 Wörter, sagt warum. Bei critical \
 und relevant beginnt er mit „Betrifft dich: “ und nennt das Produkt, z. B. „Betrifft dich: \
 Exchange Server, wird aktiv ausgenutzt, Patch verfügbar.“ Bei info sachlich, ohne „du“.
+- exploited: true nur, wenn der Text sagt, dass die Lücke bereits aktiv ausgenutzt wird \
+(Angriffe beobachtet, „in the wild“, Zero-Day mit Angriffen, Aufnahme in den CISA-Katalog \
+„Known Exploited“); sonst false. Ein veröffentlichter Exploit allein zählt nicht.
 Lesehilfe, assessment_de: 2 bis 4 Sätze in der Zielsprache, höchstens 90 Wörter.
 - Bei critical und relevant („Für dich“, an den Leser gerichtet mit „du“): Was bedeutet der \
 Artikel für ihn, nach dem Profil unten? Sag genau, was betroffen ist: Server oder Clients, \
@@ -181,10 +187,11 @@ Steht im Block rating=\"…\", gilt diese Einstufung; sonst die aus deinem Über
 ART „NEWS“
 Das Profil unten gilt hier nicht. Kein „du“, kein „Betrifft dich“.
 Überblick:
-- importance: high = wichtig in der Sache: ein neues grosses Modell oder Produkt, ein \
-Durchbruch, eine Entscheidung mit breiter Wirkung, ein Vorfall, über den man Bescheid \
-wissen muss. normal = alles andere: kleine Updates, Meinungen, Anleitungen, Werbung, \
-Wiederholungen. Im Zweifel normal.
+- importance: high nur für grosse News, über die man heute Bescheid wissen muss: ein neues \
+grosses Modell oder Produkt eines führenden Anbieters, ein echter Durchbruch, eine \
+Entscheidung oder ein Vorfall mit breiter Wirkung. Selten: höchstens etwa jede zehnte \
+Meldung. normal = alles andere: kleine Updates, neue Funktionen, Studien, Meinungen, \
+Anleitungen, Werbung, Wiederholungen. Im Zweifel normal.
 - reason_de: ein Satz in der Zielsprache, höchstens 25 Wörter, sachlich: worum es geht \
 und warum es wichtig ist oder nicht.
 - marks: 0 bis 2 Markierungen aus dieser Liste, nur wenn sie klar passen:
@@ -255,6 +262,9 @@ FOR BOTH STYLES, TASK \"overview\": exactly one entry per article, with its id.
 - title_de: the title in the target language, true to its meaning, short and factual, without \
 exaggeration. Product and company names, model names, versions and CVE numbers stay \
 unchanged. If an article has same_language=\"yes\", return the original title unchanged.
+- gist_de: one sentence in the target language, at most 20 words: the essence for a card \
+below the title – what happened or what is new, without repeating the title, without \
+\"you\", without judgement.
 - topic: one of {topics}.
 
 STYLE \"SECURITY\"
@@ -272,6 +282,9 @@ use.
 - reason_de: one sentence in the target language, at most 25 words, saying why. For critical \
 and relevant it starts with \"Affects you: \" and names the product, e.g. \"Affects you: \
 Exchange Server, actively exploited, patch available.\" For info factual, without \"you\".
+- exploited: true only if the text says the vulnerability is already being actively \
+exploited (attacks observed, \"in the wild\", zero-day with attacks, added to the CISA \
+\"Known Exploited\" catalog); else false. A published exploit alone does not count.
 Reading help, assessment_de: 2 to 4 sentences in the target language, at most 90 words.
 - For critical and relevant (\"For you\", addressing the reader as \"you\"): What does the \
 article mean for him, by the profile below? Say exactly what is affected: servers or clients, \
@@ -287,10 +300,10 @@ If the block holds rating=\"…\", that rating applies; else the one from your o
 STYLE \"NEWS\"
 The profile below does not apply here. No \"you\", no \"Affects you\".
 Overview:
-- importance: high = important in the matter itself: a new large model or product, a \
-breakthrough, a decision with broad effect, an incident one has to know about. normal = \
-everything else: small updates, opinions, guides, advertising, repetitions. When in doubt \
-normal.
+- importance: high only for big news one has to know about today: a new large model or \
+product from a leading provider, a real breakthrough, a decision or an incident with broad \
+effect. Rare: at most about one report in ten. normal = everything else: small updates, new \
+features, studies, opinions, guides, advertising, repetitions. When in doubt normal.
 - reason_de: one sentence in the target language, at most 25 words, factual: what it is about \
 and why it is important or not.
 - marks: 0 to 2 marks from this list, only where they clearly fit:
@@ -501,9 +514,11 @@ pub fn schema(kind: TaskKind, style: Style, translate: bool) -> Option<Value> {
                 "title_de": { "type": "string" },
                 "rating": { "type": "string", "enum": ["critical", "relevant", "info"] },
                 "reason_de": { "type": "string" },
+                "gist_de": { "type": "string" },
+                "exploited": { "type": "boolean" },
                 "topic": { "type": "string", "enum": topics }
             },
-            "required": ["id", "title_de", "rating", "reason_de", "topic"],
+            "required": ["id", "title_de", "rating", "reason_de", "gist_de", "exploited", "topic"],
             "additionalProperties": false
         }),
         Style::News => {
@@ -515,10 +530,11 @@ pub fn schema(kind: TaskKind, style: Style, translate: bool) -> Option<Value> {
                     "title_de": { "type": "string" },
                     "importance": { "type": "string", "enum": ["high", "normal"] },
                     "reason_de": { "type": "string" },
+                    "gist_de": { "type": "string" },
                     "marks": { "type": "array", "items": { "type": "string", "enum": marks } },
                     "topic": { "type": "string", "enum": topics }
                 },
-                "required": ["id", "title_de", "importance", "reason_de", "marks", "topic"],
+                "required": ["id", "title_de", "importance", "reason_de", "gist_de", "marks", "topic"],
                 "additionalProperties": false
             })
         }
@@ -828,6 +844,7 @@ und BSD",
                 "title_de",
                 "importance",
                 "reason_de",
+                "gist_de",
                 "marks",
                 "topic",
                 "facts_de",

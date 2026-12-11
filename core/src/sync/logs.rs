@@ -92,6 +92,12 @@ pub struct AiLine {
     pub importance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<String>,
+    /// The sentence for the card (stage 9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gist_de: Option<String>,
+    /// Actively exploited, by the AI or the words (stage 9).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exploited: bool,
     /// The reading help, if there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<ReadingLine>,
@@ -152,6 +158,8 @@ impl AiLine {
             title_de: limit(self.title_de, 1_000),
             rating: rating.map(|r| r.key().into()),
             reason_de: limit(self.reason_de, 2_000),
+            gist_de: limit(self.gist_de, crate::ai::check::MAX_GIST_CHARS),
+            exploited: self.exploited,
             topic: self.topic.map(|t| Topic::from_key(&t).key().into()),
             importance: match (style, self.importance.as_deref()) {
                 (Style::News, Some("high")) => Some("high".into()),
@@ -453,7 +461,8 @@ impl Logs {
                         "UPDATE articles SET title_de = ?2, rating = ?3, reason_de = ?4,
                                 topic = COALESCE(?5, topic), importance = ?6, marks = ?7,
                                 ai_style = ?8, overview_state = 'done', overview_at = ?9,
-                                overview_tries = 0
+                                overview_tries = 0, gist_de = ?10,
+                                exploited = exploited OR ?11
                          WHERE id = ?1",
                         params![
                             id,
@@ -464,7 +473,9 @@ impl Logs {
                             line.importance,
                             line.marks,
                             line.style,
-                            line.t
+                            line.t,
+                            line.gist_de,
+                            line.exploited
                         ],
                     )
                     .map_err(fail)?;
@@ -509,7 +520,8 @@ impl Logs {
             .prepare(
                 "SELECT s.url, a.guid, a.ai_style, a.title_de, a.rating, a.reason_de, a.topic,
                         a.importance, a.marks, a.overview_at, a.summary_state, a.summary_at,
-                        a.assessment_de, a.glossary, a.reading_de, a.technical_de
+                        a.assessment_de, a.glossary, a.reading_de, a.technical_de,
+                        a.gist_de, a.exploited
                  FROM articles a JOIN sources s ON s.id = a.source_id
                  WHERE a.overview_state = 'done' AND a.ai_style IS NOT NULL
                    AND (a.overview_at > ?1 OR (a.summary_state = 'done' AND a.summary_at > ?1))",
@@ -534,6 +546,8 @@ impl Logs {
                     topic: r.get(6)?,
                     importance: r.get(7)?,
                     marks: r.get(8)?,
+                    gist_de: r.get(16)?,
+                    exploited: r.get(17)?,
                     reading: summary_done
                         .then(|| -> rusqlite::Result<ReadingLine> {
                             Ok(ReadingLine {

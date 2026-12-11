@@ -102,6 +102,7 @@ struct Src {
     /// Its category, lower case.
     category: String,
     interval: Option<i64>,
+    priority: Option<String>,
     extra: toml::Table,
 }
 
@@ -143,6 +144,7 @@ fn index(list: &SourceList) -> Index {
                     title: s.title.clone(),
                     category: key.clone(),
                     interval: s.interval_min,
+                    priority: s.priority.clone(),
                     extra: s.extra.clone(),
                 },
             );
@@ -271,6 +273,12 @@ pub fn merge_sources(
             rs.map(|s| &s.interval),
             prefer_local,
         );
+        let (priority, c4) = pick(
+            bs.map(|s| &s.priority),
+            ls.map(|s| &s.priority),
+            rs.map(|s| &s.priority),
+            prefer_local,
+        );
         let (extra, _) = pick(
             bs.map(|s| &s.extra),
             ls.map(|s| &s.extra),
@@ -282,9 +290,10 @@ pub fn merge_sources(
             title: title.unwrap_or_else(|| any.title.clone()),
             category: category.unwrap_or_else(|| any.category.clone()),
             interval: interval.unwrap_or(any.interval),
+            priority: priority.unwrap_or_else(|| any.priority.clone()),
             extra: extra.unwrap_or_default(),
         };
-        if c1 || c2 || c3 {
+        if c1 || c2 || c3 || c4 {
             notes.push(crate::t!(
                 "sync.source_note",
                 source = src.title,
@@ -359,6 +368,7 @@ pub fn merge_sources(
                             title: s.title.clone(),
                             url: u.clone(),
                             interval_min: s.interval,
+                            priority: s.priority.clone(),
                             extra: s.extra.clone(),
                         }
                     })
@@ -386,6 +396,7 @@ mod tests {
                             title: title.to_string(),
                             url: format!("https://{url}/"),
                             interval_min: None,
+                            priority: None,
                             extra: Default::default(),
                         })
                         .collect(),

@@ -36,8 +36,48 @@ fn zoneless_dates(bytes: &[u8]) -> Cow<'_, [u8]> {
     .replace_all(bytes, &b"${1}${2}T${3}Z${4}"[..])
 }
 
+/// Guids of RSS entries the feed itself marks as a revision of an older
+/// one: `<pubVersion>1.1</pubVersion>` (one vendor's advisories) or
+/// `<item Revision="4.0">` (another one's update guide). feed-rs drops
+/// both, so they are read from the raw feed. Such an entry comes with the
+/// date of its last change as `pubDate` and would look brand new.
+fn revised_guids(bytes: &[u8]) -> Vec<String> {
+    static ITEM: OnceLock<Regex> = OnceLock::new();
+    static GUID: OnceLock<Regex> = OnceLock::new();
+    static VERSION: OnceLock<Regex> = OnceLock::new();
+    let item = ITEM.get_or_init(|| {
+        Regex::new(r"(?s)<item\b([^>]*)>(.*?)</item>").expect("valid pattern")
+    });
+    let guid = GUID.get_or_init(|| {
+        Regex::new(r"(?s)<guid\b[^>]*>\s*(.*?)\s*</guid>").expect("valid pattern")
+    });
+    let version = VERSION.get_or_init(|| {
+        Regex::new(r#"(?:\bRevision\s*=\s*"([\d.]+)"|<pubVersion>\s*([\d.]+)\s*</pubVersion>)"#)
+            .expect("valid pattern")
+    });
+    item.captures_iter(bytes)
+        .filter_map(|c| {
+            let (attributes, body) = (c.get(1)?.as_bytes(), c.get(2)?.as_bytes());
+            let revised = [attributes, body].into_iter().any(|part| {
+                version.captures(part).is_some_and(|v| {
+                    v.get(1)
+                        .or(v.get(2))
+                        .and_then(|m| std::str::from_utf8(m.as_bytes()).ok())
+                        .is_some_and(crate::detect::later_version)
+                })
+            });
+            if !revised {
+                return None;
+            }
+            let id = guid.captures(body)?.get(1)?.as_bytes();
+            Some(html::to_line(&String::from_utf8_lossy(id)))
+        })
+        .collect()
+}
+
 /// Parses a feed; `feed_url` resolves relative links.
 pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
+    let revised = revised_guids(bytes);
     let feed = feed_rs::parser::parse(&*zoneless_dates(bytes))
         .map_err(|e| crate::t!("feed.invalid", error = e))?;
     let title = feed
@@ -85,13 +125,17 @@ pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
                 .published
                 .or(entry.updated)
                 .map(|d| d.timestamp().as_second());
+            let content = html::to_text(&body);
+            let revised =
+                revised.contains(&guid) || crate::detect::revised_text(&title, &content);
             NewArticle {
                 guid,
                 link,
                 title,
-                content: html::to_text(&body),
+                content,
                 published,
                 image,
+                revised,
             }
         })
         .collect::<Vec<NewArticle>>();
@@ -169,6 +213,46 @@ mod tests {
             .join("../testdaten")
             .join(name);
         std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn ueberarbeitete_meldungen_erkennen() {
+        // Wie ein Hersteller-Feed mit `pubVersion` (Datum ohne Zone).
+        let advisory = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>A</title>
+          <item><title>Vulnerabilities in Node.js: October 2026</title>
+            <link>https://vendor.example/sa/node?x=1</link>
+            <description>On October 21, 2026, Node.js announced fixes.</description>
+            <pubDate>2026-12-09 18:24:24.0</pubDate><pubVersion>1.15</pubVersion>
+            <guid>https://vendor.example/sa/node</guid></item>
+          <item><title>New SNMP vulnerability</title>
+            <link>https://vendor.example/sa/snmp</link><description>First.</description>
+            <pubDate>2026-12-10 22:30:25.0</pubDate><pubVersion>1.0</pubVersion>
+            <guid>https://vendor.example/sa/snmp</guid></item>
+        </channel></rss>"#;
+        let parsed = parse(advisory, "https://vendor.example/rss").unwrap();
+        assert_eq!(parsed.items.len(), 2);
+        assert!(parsed.items[0].revised, "Version 1.15");
+        assert!(!parsed.items[1].revised, "Version 1.0");
+        assert!(parsed.items[1].published.is_some(), "Datum ohne Zone gelesen");
+        // Wie ein Update-Guide mit `Revision` am Eintrag.
+        let guide = br#"<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>G</title>
+          <item Revision="4.0000000000"><guid isPermaLink="false">CVE-2023-50387</guid>
+            <title>CVE-2023-50387 DNSSEC</title><description>Information published.</description>
+            <pubDate>Fri, 11 Dec 2026 01:06:13 -0800</pubDate></item>
+          <item Revision="1.0000000000"><guid isPermaLink="false">CVE-2026-145713</guid>
+            <title>CVE-2026-145713 AutoUpdate</title><description>Path traversal.</description>
+            <pubDate>Thu, 10 Dec 2026 08:00:00 -0800</pubDate></item>
+        </channel></rss>"#;
+        let parsed = parse(guide, "https://guide.example/rss").unwrap();
+        assert!(parsed.items[0].revised);
+        assert!(!parsed.items[1].revised);
+        // „Revised on“ im Text.
+        let text = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>F</title>
+          <item><title>Race condition in httpd</title><guid>FG-IR-26-291</guid>
+            <description><![CDATA[<p>CVSSv3 7.5</p><p><em>Revised on 2026-12-10 00:00:00</em></p>]]></description>
+            <pubDate>Wed, 09 Dec 2026 00:00:00 -0700</pubDate></item>
+        </channel></rss>"#;
+        assert!(parse(text, "https://f.example/rss").unwrap().items[0].revised);
     }
 
     #[test]

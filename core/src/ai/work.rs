@@ -644,6 +644,7 @@ mod tests {
             content: format!("Text zu {title}. Zweiter Satz."),
             published: Some(NOW - age_secs),
             image: None,
+            revised: false,
         }
     }
 

@@ -735,6 +735,11 @@ mod tests {
             image_state: ImageState::Pending,
             topic: crate::topic::Topic::News,
             rated: rating.is_some(),
+            priority: crate::sources::Priority::Normal,
+            revised: false,
+            exploited: false,
+            gist: None,
+            teaser: String::new(),
         };
         let news = |id: i64, title: &str, age: i64, important: bool, marks: Vec<Mark>| ArticleRow {
             category: "KI".into(),

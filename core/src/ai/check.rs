@@ -18,6 +18,8 @@ use crate::topic::Topic;
 pub const MAX_TITLE_CHARS: usize = 300;
 /// Longest reason (one sentence).
 pub const MAX_REASON_CHARS: usize = 400;
+/// Longest gist for a card (the prompt asks for at most 20 words).
+pub const MAX_GIST_CHARS: usize = 300;
 /// Longest „Für dich“ / „Kurz gesagt“ (2–4 sentences, at most 90 words,
 /// with room).
 pub const MAX_ASSESSMENT_CHARS: usize = 900;
@@ -41,6 +43,12 @@ pub struct Overview {
     pub grade: Grade,
     pub reason: String,
     pub topic: Topic,
+    /// One sentence for the cards (since stage 9); `None` if missing or
+    /// unusable – the card shows the start of the text then.
+    pub gist: Option<String>,
+    /// Security: the text says the vulnerability is actively exploited.
+    /// Always `false` for news.
+    pub exploited: bool,
 }
 
 /// The grade of an article, by style.
@@ -97,6 +105,10 @@ struct RawItem {
     marks: Vec<String>,
     reason_de: String,
     topic: String,
+    #[serde(default)]
+    gist_de: Option<String>,
+    #[serde(default)]
+    exploited: Option<bool>,
     #[serde(flatten)]
     help: RawHelp,
 }
@@ -334,6 +346,11 @@ fn entry(item: &RawItem, style: Style) -> Option<Overview> {
             .iter()
             .copied()
             .find(|t| t.key() == item.topic.trim())?,
+        gist: item
+            .gist_de
+            .as_deref()
+            .and_then(|g| line(g, MAX_GIST_CHARS, false)),
+        exploited: style == Style::Security && item.exploited == Some(true),
     })
 }
 

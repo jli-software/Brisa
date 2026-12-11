@@ -675,6 +675,7 @@ mod tests {
             content: String::new(),
             published: Some(now - age),
             image: image.map(str::to_string),
+            revised: false,
         };
         db.insert_articles(
             1,
@@ -741,6 +742,7 @@ mod tests {
                 content: String::new(),
                 published: Some(10),
                 image: None,
+                revised: false,
             }],
             10,
         )

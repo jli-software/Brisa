@@ -15,6 +15,9 @@
 //! Schema 6 (0.5.0) adds the full-text search (`articles_fts`, FTS5 over
 //! title, German title, text and German reading version, kept in step by
 //! triggers) and a refresh interval per source.
+//! Schema 7 (0.10/0.11, stage 9) adds the priority of a source on the start
+//! view, and per article: a revision of an older entry („aktualisiert“),
+//! „aktiv ausgenutzt“ and the AI's one-sentence gist for the cards.
 //! A migration that shipped is never changed: new columns get a new one.
 //!
 //! The interface reads on its own connection; a refresh writes on another
@@ -27,6 +30,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::ai::check::{Grade, Overview, Reading, Term};
 use crate::ai::{JobState, Mark, Rating, Style, Usage};
+use crate::sources::Priority;
 use crate::topic::{self, Topic};
 
 /// Error of a database query.
@@ -159,6 +163,15 @@ const MIGRATIONS: &[&str] = &[
         INSERT INTO articles_fts (rowid, title, title_de, content, reading_de)
         VALUES (new.id, new.title, new.title_de, new.content, new.reading_de);
     END;",
+    // 7 (stage 9): start view.
+    "-- `Priority::number`: -1 low, 0 normal, 1 high.
+    ALTER TABLE sources ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+    -- 1: the feed marks it as a revision of an older entry.
+    ALTER TABLE articles ADD COLUMN revised INTEGER NOT NULL DEFAULT 0;
+    -- 1: actively exploited (keywords on storing, or the AI).
+    ALTER TABLE articles ADD COLUMN exploited INTEGER NOT NULL DEFAULT 0;
+    -- The AI's gist: one sentence for the cards.
+    ALTER TABLE articles ADD COLUMN gist_de TEXT;",
 ];
 
 /// Overview answers an article may be missing from before it fails.
@@ -227,6 +240,8 @@ pub struct Source {
     pub icon_state: ImageState,
     /// Own refresh interval in minutes; `None`: the default.
     pub interval_min: Option<i64>,
+    /// Room on the start view (right click).
+    pub priority: Priority,
 }
 
 /// What happens to the entries of a feed when they are stored.
@@ -295,7 +310,21 @@ pub struct ArticleRow {
     /// The AI has rated it (overview done): only then can it be folded
     /// away („Nur Betroffenes zeigen“).
     pub rated: bool,
+    /// Its source's priority on the start view.
+    pub priority: Priority,
+    /// A revision of an older entry („aktualisiert“): never „Gerade eben“.
+    pub revised: bool,
+    /// Actively exploited (keywords or AI): always „Dringend“.
+    pub exploited: bool,
+    /// The AI's one sentence for the card, if it wrote one.
+    pub gist: Option<String>,
+    /// The start of the text (for a card without gist), at most
+    /// [`TEASER_CHARS`] characters.
+    pub teaser: String,
 }
+
+/// Characters of the text a list row carries for its card.
+pub const TEASER_CHARS: usize = 240;
 
 /// A whole article for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,6 +357,12 @@ pub struct Article {
     pub glossary: Vec<Term>,
     /// The German reading version of the whole article.
     pub reading_de: Option<String>,
+    /// The AI's one sentence for the cards.
+    pub gist: Option<String>,
+    /// Actively exploited (keywords or AI).
+    pub exploited: bool,
+    /// A revision of an older entry.
+    pub revised: bool,
     /// Language of the source's feed (`de`, `en`), if it names one.
     pub language: Option<String>,
     /// The style the AI prepared it in (`None`: not yet).
@@ -407,6 +442,9 @@ pub struct NewArticle {
     pub published: Option<i64>,
     /// An image from the feed (absolute http/https URL), if it has one.
     pub image: Option<String>,
+    /// The feed marks it as a revision of an older entry
+    /// (`feed::revised_guids`, `detect::revised_text`): „aktualisiert“.
+    pub revised: bool,
 }
 
 /// An article whose page Brisa still has to look at for a preview image.
@@ -476,7 +514,12 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", true)
             .map_err(fail)?;
         let mut db = Self { conn };
+        let before = db.schema_version().map_err(fail)?;
         db.migrate()?;
+        if before > 0 && before < 7 {
+            db.fill_exploited()
+                .map_err(|e| format!("Datenbank-Erkennung: {e}"))?;
+        }
         db.fill_topics()
             .map_err(|e| format!("Datenbank-Themen: {e}"))?;
         Ok(db)
@@ -514,6 +557,35 @@ impl Db {
             tx.commit().map_err(fail)?;
         }
         Ok(())
+    }
+
+    /// Marks stored articles as actively exploited by their words (after
+    /// the migration to schema 7; new ones get it on storing). Returns how
+    /// many it marked.
+    pub fn fill_exploited(&mut self) -> rusqlite::Result<usize> {
+        let all: Vec<(i64, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, title, substr(content, 1, ?1) FROM articles WHERE exploited = 0",
+            )?;
+            stmt.query_map([crate::detect::EXPLOITED_CHARS as i64 * 4], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let hits: Vec<i64> = all
+            .into_iter()
+            .filter(|(_, title, content)| crate::detect::exploited(title, content))
+            .map(|(id, _, _)| id)
+            .collect();
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE articles SET exploited = 1 WHERE id = ?1")?;
+            for id in &hits {
+                stmt.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(hits.len())
     }
 
     /// Sets the topic of articles that have none (after the migration from
@@ -595,7 +667,7 @@ impl Db {
             "SELECT s.id, s.category_id, s.title, s.url,
                     (SELECT COUNT(*) FROM articles a WHERE a.source_id = s.id AND a.read = 0),
                     s.last_fetch, s.last_success, s.last_error, s.icon_url, s.icon_state,
-                    s.interval_min
+                    s.interval_min, s.priority
              FROM sources s JOIN categories c ON c.id = s.category_id
              ORDER BY c.position, s.position, s.title",
         )?;
@@ -612,6 +684,7 @@ impl Db {
                 icon_url: r.get(8)?,
                 icon_state: ImageState::from_key(&r.get::<_, String>(9)?),
                 interval_min: r.get(10)?,
+                priority: Priority::from_number(r.get(11)?),
             })
         })?
         .collect()
@@ -656,7 +729,8 @@ impl Db {
             "SELECT a.id, a.source_id, s.category_id, s.title, COALESCE(a.title_de, a.title),
                     a.published, a.read, a.image_url, a.image_state, a.topic,
                     a.title, a.title_de, a.rating, c.name, a.importance, a.marks,
-                    a.overview_state = 'done'
+                    a.overview_state = 'done', s.priority, a.revised, a.exploited, a.gist_de,
+                    substr(a.content, 1, {TEASER_CHARS})
              FROM articles a JOIN sources s ON s.id = a.source_id
              JOIN categories c ON c.id = s.category_id
              WHERE {condition} {matching}
@@ -683,6 +757,11 @@ impl Db {
                 important: important_of(r.get(14)?),
                 marks: marks_of(r.get(15)?),
                 rated: r.get(16)?,
+                priority: Priority::from_number(r.get(17)?),
+                revised: r.get(18)?,
+                exploited: r.get(19)?,
+                gist: r.get(20)?,
+                teaser: r.get(21)?,
             })
         })?
         .collect()
@@ -697,7 +776,7 @@ impl Db {
                         s.category_id, c.name, a.image_url, a.image_state, a.topic,
                         a.overview_state, a.summary_state, a.assessment_de, a.glossary,
                         a.reading_de, s.language, a.ai_style, a.importance, a.marks,
-                        a.technical_de
+                        a.technical_de, a.gist_de, a.exploited, a.revised
                  FROM articles a JOIN sources s ON s.id = a.source_id
                  JOIN categories c ON c.id = s.category_id WHERE a.id = ?1",
                 [id],
@@ -733,6 +812,9 @@ impl Db {
                         important: important_of(r.get(24)?),
                         marks: marks_of(r.get(25)?),
                         technical_de: r.get(26)?,
+                        gist: r.get(27)?,
+                        exploited: r.get(28)?,
+                        revised: r.get(29)?,
                     })
                 },
             )
@@ -784,8 +866,8 @@ impl Db {
             let mut insert = tx.prepare(
                 "INSERT OR IGNORE INTO articles
                      (source_id, guid, link, title, content, published, fetched, image_url, topic,
-                      read)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                      read, revised, exploited)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             // A known article without image yet (e.g. from before 0.2.0)
             // takes the feed's image.
@@ -820,6 +902,8 @@ impl Db {
                     item.image,
                     topic::topic(&item.title, &category).key(),
                     read,
+                    item.revised,
+                    crate::detect::exploited(&item.title, &item.content),
                 ])?;
                 added += new;
                 if new == 0
@@ -1084,6 +1168,7 @@ impl Db {
             "UPDATE articles SET title_de = CASE WHEN ?6 THEN NULL ELSE ?2 END,
                     rating = ?3, reason_de = ?4, topic = ?5,
                     overview_state = 'done', overview_at = ?7,
+                    gist_de = ?11, exploited = exploited OR ?12,
                     assessment_de = CASE WHEN ai_style IS ?8 THEN assessment_de END,
                     technical_de = CASE WHEN ai_style IS ?8 THEN technical_de END,
                     ai_style = ?8, importance = ?9, marks = ?10
@@ -1098,8 +1183,19 @@ impl Db {
                 now,
                 style.key(),
                 importance,
-                marks
+                marks,
+                o.gist,
+                o.exploited
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Sets the priority of a source on the start view.
+    pub fn set_priority(&self, source_id: i64, priority: Priority) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sources SET priority = ?2 WHERE id = ?1",
+            params![source_id, priority.number()],
         )?;
         Ok(())
     }
@@ -1614,6 +1710,7 @@ mod tests {
             content: "Text".into(),
             published,
             image: None,
+            revised: false,
         }
     }
 
@@ -1936,6 +2033,8 @@ mod tests {
             grade: Grade::Security(Rating::Critical),
             reason: "Betrifft dich: Exchange.".into(),
             topic: Topic::Vulnerability,
+            gist: Some("Kernsatz.".into()),
+            exploited: true,
         };
         db.save_overview(&overview(a, "Deutscher Titel"), false, now)
             .unwrap();
@@ -2015,6 +2114,8 @@ mod tests {
             grade: Grade::Security(Rating::Info),
             reason: "Allgemein.".into(),
             topic: Topic::Ai,
+            gist: None,
+            exploited: false,
         };
         db.save_overview(&security, false, now).unwrap();
         let help = Reading {
@@ -2291,6 +2392,84 @@ mod tests {
     }
 
     #[test]
+    fn migration_von_schema_6_prio_und_erkennung() {
+        // Eine Datenbank, wie Brisa 0.5.0 bis 0.9.x sie schreibt.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..6] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 6).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url, last_success)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed', 100);
+                 INSERT INTO articles (source_id, guid, title, content, published, fetched)
+                 VALUES (1, 'g1', 'Exchange zero-day exploited in attacks', '', 100, 100),
+                        (1, 'g2', 'Weekly roundup', 'Nothing special.', 90, 90);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let sources = db.sources().unwrap();
+        assert_eq!(sources[0].priority, Priority::Normal, "fehlt = normal");
+        db.set_priority(1, Priority::High).unwrap();
+        assert_eq!(db.sources().unwrap()[0].priority, Priority::High);
+        let rows = db.articles(Filter::All, 10).unwrap();
+        assert!(rows[0].exploited, "Stichwort nach der Migration erkannt");
+        assert!(!rows[1].exploited);
+        assert!(rows.iter().all(|r| !r.revised && r.gist.is_none()));
+        assert_eq!(rows[0].priority, Priority::High);
+        assert_eq!(rows[1].teaser, "Nothing special.");
+    }
+
+    #[test]
+    fn ueberarbeitung_und_ausgenutzt_beim_speichern() {
+        let mut db = seeded();
+        let source = db.sources().unwrap()[0].id;
+        let mut revised = item("r", Some(1_000));
+        revised.revised = true;
+        let mut hot = item("h", Some(1_000));
+        hot.title = "Fortinet flaw under active exploitation".into();
+        db.insert_articles(source, &[revised, hot, item("n", Some(1_000))], 2_000)
+            .unwrap();
+        let rows = db.articles(Filter::All, 10).unwrap();
+        let by = |guid: &str| {
+            let title = if guid == "h" {
+                "Fortinet flaw under active exploitation".to_string()
+            } else {
+                format!("Titel {guid}")
+            };
+            rows.iter().find(|r| r.original_title == title).unwrap().clone()
+        };
+        assert!(by("r").revised && !by("r").exploited);
+        assert!(by("h").exploited && !by("h").revised);
+        assert!(!by("n").revised && !by("n").exploited);
+        // Die KI kann „ausgenutzt“ dazugeben, nie wegnehmen.
+        let id = by("h").id;
+        let mut o = crate::ai::check::Overview {
+            id,
+            title: "T".into(),
+            grade: Grade::Security(Rating::Info),
+            reason: "r".into(),
+            topic: Topic::Vulnerability,
+            gist: Some("Ein Satz.".into()),
+            exploited: false,
+        };
+        db.save_overview(&o, false, 3_000).unwrap();
+        let article = db.article(id).unwrap().unwrap();
+        assert!(article.exploited);
+        assert_eq!(article.gist.as_deref(), Some("Ein Satz."));
+        o.id = by("n").id;
+        o.exploited = true;
+        db.save_overview(&o, false, 3_000).unwrap();
+        assert!(db.article(o.id).unwrap().unwrap().exploited);
+    }
+
+    #[test]
     fn migration_von_schema_5_mit_suche() {
         // Eine Datenbank, wie Brisa 0.3.5 bis 0.4.x sie schreibt.
         let dir = tempfile::tempdir().unwrap();
@@ -2316,7 +2495,7 @@ mod tests {
             .unwrap();
         }
         let mut db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(db.sources().unwrap()[0].interval_min, None);
         // Bestehende Artikel sind gleich durchsuchbar (Index neu gebaut).
         let hits = |db: &Db, q: &str| -> Vec<String> {

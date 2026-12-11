@@ -103,6 +103,7 @@ impl Device {
                     content: "Text".into(),
                     published: Some(crate::now() - 3_600),
                     image: None,
+                    revised: false,
                 }],
                 crate::now(),
             )
@@ -434,6 +435,48 @@ fn unbekannte_felder_einer_neueren_version_bleiben() {
     let sources = std::fs::read_to_string(root.join(SOURCES_FILE)).unwrap();
     assert!(sources.contains("prio = \"hoch\""), "{sources}");
     assert!(sources.contains("Drei neu"), "{sources}");
+}
+
+#[test]
+fn prio_kommt_auf_dem_anderen_geraet_an() {
+    use crate::sources::Priority;
+    let (_tmp, root) = folder();
+    let mut a = Device::new("mac", A_SOURCES);
+    a.sync(&root, Mode::Normal);
+    let mut b = Device::new("laptop", &[]);
+    b.sync(&root, Mode::Adopt);
+    let prio = |d: &Device, title: &str| {
+        d.db.sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.title == title)
+            .unwrap()
+            .priority
+    };
+    assert_eq!(prio(&b, "Eins"), Priority::Normal, "fehlt = normal");
+    // Normal steht nicht in der Datei.
+    let text = std::fs::read_to_string(root.join(SOURCES_FILE)).unwrap();
+    assert!(!text.contains("priority"), "{text}");
+    a.db.set_priority(a.source_id("Eins"), Priority::High).unwrap();
+    a.db.set_priority(a.source_id("Zwei"), Priority::Low).unwrap();
+    a.changed_sources();
+    a.times.1 = crate::now() + 1;
+    a.sync(&root, Mode::Normal);
+    let text = std::fs::read_to_string(root.join(SOURCES_FILE)).unwrap();
+    assert!(text.contains("priority = \"high\""), "{text}");
+    let r = b.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert!(r.sources.changed);
+    assert_eq!(prio(&b, "Eins"), Priority::High);
+    assert_eq!(prio(&b, "Zwei"), Priority::Low);
+    // Zurück auf normal: verschwindet aus der Datei, kommt so an.
+    b.db.set_priority(b.source_id("Eins"), Priority::Normal).unwrap();
+    b.changed_sources();
+    b.times.1 = crate::now() + 2;
+    b.sync(&root, Mode::Normal);
+    a.sync(&root, Mode::Normal);
+    assert_eq!(prio(&a, "Eins"), Priority::Normal);
+    assert_eq!(prio(&a, "Zwei"), Priority::Low);
 }
 
 #[test]

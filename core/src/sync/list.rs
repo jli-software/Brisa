@@ -10,7 +10,11 @@
 //! title = "heise Security"
 //! url = "https://www.heise.de/security/rss/news-atom.xml"
 //! interval_min = 30
+//! priority = "high"
 //! ```
+//!
+//! `priority` (stage 9) is left out when normal; a version without it
+//! keeps it as an unknown field.
 //!
 //! Style, „Worauf achten“ and „Nur Betroffenes zeigen“ of a category live
 //! in `einstellungen.toml` (as in `settings.toml`). Fields this version does
@@ -24,6 +28,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{self, Db};
+use crate::sources::Priority;
 use crate::settings::{MAX_INTERVAL_MIN, MIN_INTERVAL_MIN};
 
 /// Most categories and sources a `quellen.toml` may bring.
@@ -53,13 +58,31 @@ pub struct SourceEntry {
     /// Own refresh interval in minutes; none: the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_min: Option<i64>,
+    /// Room on the start view: `"high"` or `"low"`; none: normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
 
+impl SourceEntry {
+    /// The priority; missing or unknown: normal.
+    pub fn priority(&self) -> Priority {
+        self.priority
+            .as_deref()
+            .and_then(Priority::from_key)
+            .unwrap_or_default()
+    }
+}
+
+/// How a priority is written: normal is left out.
+pub fn priority_entry(priority: Priority) -> Option<String> {
+    (priority != Priority::Normal).then(|| priority.key().to_string())
+}
+
 /// A category as this version compares it: name and (title, URL,
-/// interval) of each source.
-pub type PlainCategory = (String, Vec<(String, String, Option<i64>)>);
+/// interval, priority) of each source.
+pub type PlainCategory = (String, Vec<(String, String, Option<i64>, Priority)>);
 
 impl SourceList {
     /// From the file's table (without `format`); unusable entries become
@@ -123,10 +146,12 @@ impl SourceList {
                 let interval_min = source.interval_min.filter(|m| {
                     (i64::from(MIN_INTERVAL_MIN)..=i64::from(MAX_INTERVAL_MIN)).contains(m)
                 });
+                let priority = priority_entry(source.priority());
                 out[ix].sources.push(SourceEntry {
                     title,
                     url,
                     interval_min,
+                    priority,
                     extra: source.extra,
                 });
                 sources += 1;
@@ -156,7 +181,7 @@ impl SourceList {
                     c.name.clone(),
                     c.sources
                         .iter()
-                        .map(|s| (s.title.clone(), s.url.clone(), s.interval_min))
+                        .map(|s| (s.title.clone(), s.url.clone(), s.interval_min, s.priority()))
                         .collect(),
                 )
             })
@@ -192,6 +217,7 @@ impl SourceList {
                         title: s.title.clone(),
                         url: s.url.clone(),
                         interval_min: s.interval_min,
+                        priority: priority_entry(s.priority),
                         extra: src_extra
                             .get(s.url.as_str())
                             .map(|t| (*t).clone())
@@ -282,12 +308,18 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
                         db.set_source_interval(s.id, source.interval_min)
                             .map_err(fail)?;
                     }
+                    if s.priority != source.priority() {
+                        db.set_priority(s.id, source.priority()).map_err(fail)?;
+                    }
                 }
                 None => {
                     let id = db.add_source(category_id, &source.title, &source.url)?;
                     if source.interval_min.is_some() {
                         db.set_source_interval(id, source.interval_min)
                             .map_err(fail)?;
+                    }
+                    if source.priority() != Priority::Normal {
+                        db.set_priority(id, source.priority()).map_err(fail)?;
                     }
                     applied.added += 1;
                 }
@@ -396,6 +428,7 @@ mod tests {
                 content: String::new(),
                 published: Some(1),
                 image: None,
+                revised: false,
             }],
             10,
         )

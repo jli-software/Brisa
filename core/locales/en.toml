@@ -572,3 +572,15 @@ usage_limit_until = "subscription limit reached until {time}"
 not_included = "Codex is not included in this ChatGPT plan"
 model_unsupported = "model {model} not available – choose another"
 subscription = "ChatGPT subscription"
+
+[start]
+band_urgent = "Urgent"
+band_fresh = "Just in"
+band_important = "Important for you"
+band_rest = "What else happened"
+band_older = "Older"
+
+[priority]
+low = "Low"
+normal = "Normal"
+high = "High"

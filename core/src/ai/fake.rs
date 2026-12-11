@@ -317,6 +317,7 @@ impl Fake {
                 "title_de": a.title,
                 "importance": if important { "high" } else { "normal" },
                 "reason_de": reason,
+                "gist_de": gist_of(a, de),
                 "marks": marks,
                 "topic": topic::topic(&a.title, &a.category).key(),
             });
@@ -327,6 +328,8 @@ impl Fake {
             "title_de": a.title,
             "rating": rating.key(),
             "reason_de": reason,
+            "gist_de": gist_of(a, de),
+            "exploited": crate::detect::exploited(&a.title, &a.text),
             "topic": topic::topic(&a.title, &a.category).key(),
         })
     }
@@ -470,6 +473,25 @@ fn glossary_of(text: &str, de: bool) -> Vec<serde_json::Value> {
 
 /// „Kurz gesagt“: the title and the first sentence of the text (the fake
 /// cannot translate).
+/// The gist for a card: the first sentence of the text, at most 20 words;
+/// without text a fixed sentence.
+fn gist_of(a: &Seen, de: bool) -> String {
+    let first = a
+        .text
+        .split_inclusive(['.', '!', '?'])
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .take(20)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if first.is_empty() {
+        pick(de, "Kurze Meldung ohne weiteren Text.", "A short report without more text.")
+    } else {
+        first
+    }
+}
+
 fn facts_of(a: &Seen, de: bool) -> String {
     let text = a.text.trim();
     let first = text

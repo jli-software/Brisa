@@ -6,6 +6,61 @@
 
 use crate::db::SeedCategory;
 
+/// How much room a source gets on the start view (right click on it).
+/// 🔴, 🟡 and ⭐ beat it: something urgent never disappears.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Priority {
+    /// Bundled early: one article per band, the rest behind „+N weitere“.
+    Low,
+    #[default]
+    Normal,
+    /// Never bundled, and its articles count as „Wichtig für dich“.
+    High,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 3] = [Priority::High, Priority::Normal, Priority::Low];
+
+    /// The name in the sync folder (`quellen.toml`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Priority::Low => "low",
+            Priority::Normal => "normal",
+            Priority::High => "high",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Priority> {
+        Priority::ALL.into_iter().find(|p| p.key() == key.trim())
+    }
+
+    /// The value in the database (`sources.priority`).
+    pub fn number(self) -> i64 {
+        match self {
+            Priority::Low => -1,
+            Priority::Normal => 0,
+            Priority::High => 1,
+        }
+    }
+
+    pub fn from_number(n: i64) -> Priority {
+        match n {
+            n if n < 0 => Priority::Low,
+            0 => Priority::Normal,
+            _ => Priority::High,
+        }
+    }
+
+    /// Name for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::Low => crate::t!("priority.low"),
+            Priority::Normal => crate::t!("priority.normal"),
+            Priority::High => crate::t!("priority.high"),
+        }
+    }
+}
+
 pub const START: &[SeedCategory] = &[
     SeedCategory {
         name: "Security",

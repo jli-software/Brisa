@@ -572,3 +572,15 @@ usage_limit_until = "Abo-Kontingent aufgebraucht bis {time}"
 not_included = "Codex ist in diesem ChatGPT-Abo nicht enthalten"
 model_unsupported = "Modell {model} nicht verfügbar – anderes wählen"
 subscription = "ChatGPT-Abo"
+
+[start]
+band_urgent = "Dringend"
+band_fresh = "Gerade eben"
+band_important = "Wichtig für dich"
+band_rest = "Was sonst noch war"
+band_older = "Älter"
+
+[priority]
+low = "Tief"
+normal = "Normal"
+high = "Hoch"

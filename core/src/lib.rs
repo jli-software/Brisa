@@ -7,6 +7,7 @@
 pub mod ai;
 pub mod ask;
 pub mod db;
+pub mod detect;
 pub mod discover;
 pub mod feed;
 pub mod fetch;
@@ -20,6 +21,7 @@ pub mod refresh;
 pub mod secret;
 pub mod settings;
 pub mod sources;
+pub mod start;
 pub mod sync;
 pub mod time;
 pub mod topic;
