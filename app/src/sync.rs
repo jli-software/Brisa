@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use brisa_core::db::Db;
 use brisa_core::sync::{self, LogJob, LogReport, Logs, Mode, Plan, ReadEvent};
+use brisa_core::t;
 use gpui_kit::*;
 
 use crate::view::Brisa;
@@ -424,7 +425,7 @@ impl Brisa {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Als Sync-Ordner wählen".into()),
+            prompt: Some(t!("sync_app.choose").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -447,7 +448,11 @@ impl Brisa {
             return;
         }
         if let Err(e) = std::fs::create_dir_all(&root) {
-            self.sync.problems = vec![format!("{} nicht anlegbar: {e}", root.display())];
+            self.sync.problems = vec![t!(
+                "sync_app.not_creatable",
+                folder = root.display(),
+                error = e
+            )];
             cx.notify();
             return;
         }
@@ -529,12 +534,10 @@ impl Brisa {
     /// „Zuletzt abgeglichen 12:05“ for the settings.
     pub(crate) fn sync_line(&self) -> SharedString {
         match (self.sync_root(), self.sync.last) {
-            (None, _) => "Aus: Quellen und Einstellungen gelten nur auf diesem Gerät".into(),
-            (Some(_), _) if self.sync.running => "Gleiche ab …".into(),
-            (Some(_), Some(at)) => {
-                format!("Zuletzt abgeglichen {}", brisa_core::time::clock(at)).into()
-            }
-            (Some(_), None) => "Noch nicht abgeglichen".into(),
+            (None, _) => t!("sync_app.off").into(),
+            (Some(_), _) if self.sync.running => t!("sync_app.running").into(),
+            (Some(_), Some(at)) => t!("sync_app.last", time = brisa_core::time::clock(at)).into(),
+            (Some(_), None) => t!("sync_app.never").into(),
         }
     }
 }

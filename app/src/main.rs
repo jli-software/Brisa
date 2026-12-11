@@ -42,6 +42,7 @@ actions!(
         ManageSources,
         AddCategory,
         ToggleTheme,
+        ToggleLanguage,
         ImportOpml,
         ExportOpml,
         Rerate,
@@ -139,6 +140,20 @@ fn ai_setup() -> (Arc<dyn brisa_core::secret::KeyStore>, view::ProviderFn) {
     )
 }
 
+/// The interface language: `BRISA_LANG` (`de`, `en`: screenshots,
+/// trying), else „Sprache“ in `settings.toml`, else the system's. Set
+/// before the window, so its first texts are right.
+fn init_language(settings_path: &std::path::Path) {
+    use brisa_core::settings::LanguageChoice;
+    let choice = match std::env::var("BRISA_LANG") {
+        Ok(code) => LanguageChoice::from_key(&code),
+        Err(_) => brisa_core::settings::load(settings_path)
+            .map(|s| s.view.language())
+            .unwrap_or_default(),
+    };
+    brisa_core::i18n::set_lang(choice.resolve());
+}
+
 /// Windows: Brisa's own title bar, so it blends into the window.
 fn own_title_bar() -> bool {
     cfg!(target_os = "windows")
@@ -154,6 +169,7 @@ fn main() {
     let data_dir = brisa_core::paths::data_dir();
     let images = brisa_core::images::Cache::in_data_dir(&data_dir);
     let settings_path = brisa_core::settings::settings_file(&data_dir);
+    init_language(&settings_path);
     let app = gpui_kit::application().with_assets(assets::BrisaAssets);
     app.run(move |cx| {
         fonts::init(cx);
@@ -203,7 +219,7 @@ fn main() {
         let updates = if shot.is_none() {
             updates::system()
         } else {
-            updates::Updates::Off("Bildschirmfoto")
+            updates::Updates::Off(updates::Why::Screenshot)
         };
         // Screenshots never open another app.
         let open: brisa_core::ask::OpenFn = if shot.is_none() {

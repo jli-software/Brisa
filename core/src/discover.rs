@@ -31,14 +31,14 @@ pub struct Found {
 pub fn normalize(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
-        return Err("Bitte eine Adresse eingeben".into());
+        return Err(crate::t!("discover.no_address").into());
     }
     let with_scheme = if input.contains("://") {
         input.to_string()
     } else {
         format!("https://{input}")
     };
-    links::safe_link(&with_scheme).ok_or_else(|| "Nur http- und https-Adressen".into())
+    links::safe_link(&with_scheme).ok_or_else(|| crate::t!("error.only_http").into())
 }
 
 /// Finds the feed behind `input`.
@@ -55,7 +55,7 @@ pub fn probe(input: &str, fetch: &FetchFn) -> Result<Found, String> {
     }
     let candidates = html::feed_links(&text, &url);
     if candidates.is_empty() {
-        return Err("Auf dieser Seite ist kein Feed (RSS/Atom) angegeben".into());
+        return Err(crate::t!("discover.no_feed").into());
     }
     let mut last = String::new();
     for (candidate, title) in candidates.into_iter().take(MAX_CANDIDATES) {
@@ -64,7 +64,7 @@ pub fn probe(input: &str, fetch: &FetchFn) -> Result<Found, String> {
             Err(e) => last = e,
         }
     }
-    Err(format!("Der Feed der Seite geht nicht: {last}"))
+    Err(crate::t!("discover.feed_broken", error = last))
 }
 
 /// „Hinzufügen“: stores the found source in `category_id` under `title`

@@ -3,31 +3,33 @@
 use chrono::{Datelike as _, Local, TimeZone as _};
 
 /// Short age for the article list: `jetzt`, `5 Min.`, `3 Std.`, `2 T.`,
-/// older than a week the date (`03.11.` or `03.11.25` in another year).
+/// older than a week the date (`03.11.` or `03.11.25` in another year);
+/// in English `now`, `5 min`, `3 h`, `2 d`, `3 Nov`, `3 Nov 25`.
 pub fn age_label(published: i64, now: i64) -> String {
     let secs = (now - published).max(0);
     match secs {
-        0..60 => "jetzt".into(),
-        60..3_600 => format!("{} Min.", secs / 60),
-        3_600..86_400 => format!("{} Std.", secs / 3_600),
-        86_400..604_800 => format!("{} T.", secs / 86_400),
+        0..60 => crate::t!("time.now").into(),
+        60..3_600 => crate::t!("time.minutes", n = secs / 60),
+        3_600..86_400 => crate::t!("time.hours", n = secs / 3_600),
+        86_400..604_800 => crate::t!("time.days", n = secs / 86_400),
         _ => {
             let (Some(date), Some(today)) = (local(published), local(now)) else {
                 return String::new();
             };
             if date.year() == today.year() {
-                date.format("%d.%m.").to_string()
+                date.format(crate::t!("time.format_day")).to_string()
             } else {
-                date.format("%d.%m.%y").to_string()
+                date.format(crate::t!("time.format_day_year")).to_string()
             }
         }
     }
 }
 
-/// Date and time for the reader: `10.12.2026, 14:32`.
+/// Date and time for the reader: `10.12.2026, 14:32` (`10 Dec 2026,
+/// 14:32`).
 pub fn date_time(ts: i64) -> String {
     local(ts)
-        .map(|d| d.format("%d.%m.%Y, %H:%M").to_string())
+        .map(|d| d.format(crate::t!("time.format_date_time")).to_string())
         .unwrap_or_default()
 }
 
@@ -59,6 +61,20 @@ mod tests {
         assert!(old.len() == 6 && old.ends_with('.'), "{old}");
         let older = age_label(now - 400 * 86_400, now);
         assert_eq!(older.len(), 8, "{older}");
+    }
+
+    #[test]
+    fn auf_englisch() {
+        crate::i18n::pin_thread(crate::i18n::Lang::En);
+        let now = 1_784_000_000;
+        assert_eq!(age_label(now, now), "now");
+        assert_eq!(age_label(now - 5 * 60, now), "5 min");
+        assert_eq!(age_label(now - 3 * 3600, now), "3 h");
+        assert_eq!(age_label(now - 2 * 86_400, now), "2 d");
+        let old = age_label(now - 30 * 86_400, now);
+        assert!(old.ends_with("Jun"), "{old}");
+        let text = date_time(1_800_000_000);
+        assert!(text.contains("Jan 2027, "), "{text}");
     }
 
     #[test]

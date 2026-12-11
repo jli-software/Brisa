@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use brisa_core::t;
 use brisa_core::update::{self, Outcome, Platform};
 use gpui_kit::*;
 
@@ -24,7 +25,30 @@ pub enum Updates {
     /// It can: the run, and the binary to start again.
     On { run: UpdateFn, exe: PathBuf },
     /// It cannot, and why (settings show it).
-    Off(&'static str),
+    Off(Why),
+}
+
+/// Why this Brisa does not update itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    NoPlatform,
+    NoExe,
+    Disabled,
+    Screenshot,
+    Skip(update::Skip),
+}
+
+impl Why {
+    /// In the interface language (asked each time: it can switch).
+    pub fn describe(self) -> &'static str {
+        match self {
+            Why::NoPlatform => t!("updates.no_platform"),
+            Why::NoExe => t!("updates.no_exe"),
+            Why::Disabled => t!("updates.disabled"),
+            Why::Screenshot => t!("updates.screenshot"),
+            Why::Skip(skip) => skip.describe(),
+        }
+    }
 }
 
 /// What the updater did so far, for the status line and the settings.
@@ -42,17 +66,17 @@ pub struct UpdateState {
 /// The real updater for this Brisa, after cleaning up the last update.
 pub fn system() -> Updates {
     let Some(platform) = Platform::current() else {
-        return Updates::Off("für diese Plattform nicht verfügbar");
+        return Updates::Off(Why::NoPlatform);
     };
     let Some(exe) = update::installed_exe() else {
-        return Updates::Off("Programmdatei nicht gefunden");
+        return Updates::Off(Why::NoExe);
     };
     update::clean_up(platform, &exe);
     if std::env::var_os("BRISA_NO_UPDATE").is_some() {
-        return Updates::Off("ausgeschaltet (BRISA_NO_UPDATE)");
+        return Updates::Off(Why::Disabled);
     }
     if let Some(reason) = update::skip_reason(platform, &exe) {
-        return Updates::Off(reason);
+        return Updates::Off(Why::Skip(reason));
     }
     let target = exe.clone();
     let run: UpdateFn =
@@ -147,18 +171,18 @@ impl Brisa {
                     installed: Some(v), ..
                 },
             ) => {
-                format!("Update {v} installiert – beim nächsten Start aktiv")
+                t!("update.installed", version = v)
             }
-            (Updates::Off(why), _) => format!("Updates: {why}"),
+            (Updates::Off(why), _) => t!("updates.off", why = why.describe()),
             (
                 _,
                 UpdateState {
                     problem: Some(p), ..
                 },
-            ) => format!("Letzte Prüfung: {p}"),
-            (_, UpdateState { running: true, .. }) => "Prüfe …".into(),
-            (_, UpdateState { current: true, .. }) => "ist aktuell".into(),
-            _ => "Updates von GitHub, signiert".into(),
+            ) => t!("updates.last_check", problem = p),
+            (_, UpdateState { running: true, .. }) => t!("updates.checking").into(),
+            (_, UpdateState { current: true, .. }) => t!("updates.current").into(),
+            _ => t!("updates.signed").into(),
         };
         format!("Brisa {version} · {state}").into()
     }

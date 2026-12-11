@@ -218,31 +218,36 @@ fn read_base(data_dir: &Path, root: &Path, file: &str) -> Option<String> {
 /// The table of a file: `format` checked and removed.
 fn doc_table(text: &str, file: &str) -> Result<toml::Table, String> {
     let mut table: toml::Table = toml::from_str(text)
-        .map_err(|e| format!("{file} ist fehlerhaft: {}", e.message().trim()))?;
+        .map_err(|e| crate::t!("file.broken", file = file, error = e.message().trim()))?;
     match table.remove("format") {
         None => {}
         Some(toml::Value::Integer(n)) if n <= FORMAT => {}
         Some(toml::Value::Integer(n)) => {
-            return Err(format!(
-                "{file} stammt von einer neueren Brisa-Version (Format {n}) – \
-                 bitte Brisa aktualisieren"
-            ));
+            return Err(crate::t!("sync.newer_format", file = file, format = n));
         }
-        Some(_) => return Err(format!("{file} ist fehlerhaft: „format“ ist keine Zahl")),
+        Some(_) => return Err(crate::t!("sync.format_not_number", file = file)),
     }
     Ok(table)
 }
 
-/// The synced part of the settings as a table: all but `[sync]`.
+/// The synced part of the settings as a table: all but `[sync]` and the
+/// interface language (both this device's own).
 fn settings_table(settings: &Settings) -> toml::Table {
     let mut s = settings.clone();
     s.sync = Default::default();
+    s.view.language = String::new();
     toml::from_str(&settings::to_toml(&s)).unwrap_or_default()
+}
+
+/// `view.language`: per device, never merged (a folder written by hand
+/// may have it).
+fn is_device_language(key: &[String]) -> bool {
+    key.len() == 2 && key[0] == "view" && key[1] == "language"
 }
 
 fn settings_flat(table: &toml::Table) -> Flat {
     let mut flat = merge::flatten(table);
-    flat.retain(|k, _| k.first().is_none_or(|k| k != "sync"));
+    flat.retain(|k, _| k.first().is_none_or(|k| k != "sync") && !is_device_language(k));
     flat
 }
 
@@ -288,6 +293,8 @@ fn settings_text(flat: &Flat) -> String {
     format!(
         "# Brisa: Einstellungen, die auf allen Geräten gelten (wie settings.toml,\n\
          # nur was vom Standard abweicht). Von Hand änderbar.\n\
+         # Brisa: settings for every device (as settings.toml, only what differs\n\
+         # from the defaults). May be edited by hand.\n\
          format = {FORMAT}\n\n{body}"
     )
 }
@@ -338,10 +345,8 @@ pub fn plan(root: &Path, data_dir: &Path, db: &Db, local: &Local, mode: Mode) ->
         ..Plan::default()
     };
     if !root.is_dir() {
-        plan.problems.push(format!(
-            "Der Sync-Ordner {} ist nicht da (Cloud nicht verbunden?)",
-            root.display()
-        ));
+        plan.problems
+            .push(crate::t!("sync.folder_missing", folder = root.display()));
         return plan;
     }
     let out = plan_settings(root, data_dir, local, mode, &mut plan);
@@ -355,9 +360,9 @@ pub fn plan(root: &Path, data_dir: &Path, db: &Db, local: &Local, mode: Mode) ->
 
 fn winner(prefer_local: bool) -> &'static str {
     if prefer_local {
-        "von diesem Gerät behalten"
+        crate::t!("sync.kept_here")
     } else {
-        "vom anderen Gerät übernommen"
+        crate::t!("sync.taken_from_other")
     }
 }
 
@@ -373,7 +378,8 @@ fn plan_settings(
     let parse = |text: &str| -> Result<Flat, String> {
         let table = doc_table(text, SETTINGS_FILE)?;
         let text = toml::to_string(&table).unwrap_or_default();
-        settings::parse(&text).map_err(|e| format!("{SETTINGS_FILE} ist fehlerhaft: {e}"))?;
+        settings::parse(&text)
+            .map_err(|e| crate::t!("file.broken", file = SETTINGS_FILE, error = e))?;
         Ok(settings_flat(&table))
     };
     let base: Option<Flat> = match mode {
@@ -384,13 +390,15 @@ fn plan_settings(
         Ok(Some((text, at))) => match parse(&text) {
             Ok(flat) => (Some(flat), at),
             Err(e) => {
-                plan.problems.push(format!("{e} – dein Stand bleibt"));
+                plan.problems
+                    .push(crate::t!("sync.yours_stays", problem = e));
                 return out;
             }
         },
         Ok(None) => (None, 0),
         Err(e) => {
-            plan.problems.push(format!("{e} – dein Stand bleibt"));
+            plan.problems
+                .push(crate::t!("sync.yours_stays", problem = e));
             return out;
         }
     };
@@ -404,10 +412,10 @@ fn plan_settings(
             let prefer_local = mode == Mode::Normal && local.settings_at > remote_at;
             let (m, conflicts) = merge::merge_flat(&base_flat, &mine, r, prefer_local);
             for key in conflicts {
-                plan.notes.push(format!(
-                    "Einstellung „{}“: {}",
-                    key.join("."),
-                    winner(prefer_local)
+                plan.notes.push(crate::t!(
+                    "sync.setting_note",
+                    setting = key.join("."),
+                    note = winner(prefer_local)
                 ));
             }
             m
@@ -421,29 +429,38 @@ fn plan_settings(
                 let newer = files::modified(&copy).unwrap_or(0) > remote_at;
                 let (m, conflicts) = merge::merge_flat(&base_flat, &merged, &flat, !newer);
                 for key in conflicts {
-                    plan.notes.push(format!(
-                        "Konfliktkopie, Einstellung „{}“: {}",
-                        key.join("."),
-                        if newer { "aus der Kopie" } else { "bleibt" }
+                    plan.notes.push(crate::t!(
+                        "sync.copy_setting_note",
+                        setting = key.join("."),
+                        note = if newer {
+                            crate::t!("sync.from_copy")
+                        } else {
+                            crate::t!("sync.stays")
+                        }
                     ));
                 }
                 merged = m;
                 out.copies.push(copy);
             }
-            Err(e) => plan
-                .problems
-                .push(format!("Konfliktkopie {}: {e}", files::name(&copy))),
+            Err(e) => plan.problems.push(crate::t!(
+                "sync.copy_problem",
+                file = files::name(&copy),
+                error = e
+            )),
         }
     }
     let (mut settings, merged) = match normalize(&merged) {
         Ok(v) => v,
         Err(e) => {
-            plan.problems
-                .push(format!("{SETTINGS_FILE}: {e} – dein Stand bleibt"));
+            plan.problems.push(crate::t!(
+                "sync.yours_stays",
+                problem = format!("{SETTINGS_FILE}: {e}")
+            ));
             return DocOut::default();
         }
     };
     settings.sync = local.settings.sync.clone();
+    settings.view.language = local.settings.view.language.clone();
     if settings != *local.settings {
         plan.settings = Some(settings);
     }
@@ -468,7 +485,7 @@ fn plan_sources(
     let parse = |text: &str, problems: &mut Vec<String>| -> Result<SourceList, String> {
         let table = doc_table(text, SOURCES_FILE)?;
         SourceList::from_table(table, problems)
-            .map_err(|e| format!("{SOURCES_FILE} ist fehlerhaft: {e}"))
+            .map_err(|e| crate::t!("file.broken", file = SOURCES_FILE, error = e))
     };
     let base = match mode {
         Mode::Normal => {
@@ -482,20 +499,23 @@ fn plan_sources(
         Ok(Some((text, at))) => match parse(&text, &mut problems) {
             Ok(list) => Some((list, at)),
             Err(e) => {
-                plan.problems.push(format!("{e} – dein Stand bleibt"));
+                plan.problems
+                    .push(crate::t!("sync.yours_stays", problem = e));
                 return Ok(out);
             }
         },
         Ok(None) => None,
         Err(e) => {
-            plan.problems.push(format!("{e} – dein Stand bleibt"));
+            plan.problems
+                .push(crate::t!("sync.yours_stays", problem = e));
             return Ok(out);
         }
     };
     for p in problems {
         plan.problems.push(format!("{SOURCES_FILE}: {p}"));
     }
-    let mine = SourceList::from_db(db, &base).map_err(|e| format!("Datenbank: {e}"))?;
+    let mine =
+        SourceList::from_db(db, &base).map_err(|e| crate::t!("error.database", error = e))?;
     let remote_at = remote.as_ref().map(|(_, at)| *at).unwrap_or(0);
     let mut merged = match (&remote, mode) {
         (None, _) => mine.clone(),
@@ -515,14 +535,19 @@ fn plan_sources(
             Ok(list) => {
                 let newer = files::modified(&copy).unwrap_or(0) > remote_at;
                 let (m, notes) = merge::merge_sources(&base, &merged, &list, !newer);
-                plan.notes
-                    .extend(notes.into_iter().map(|n| format!("Konfliktkopie: {n}")));
+                plan.notes.extend(
+                    notes
+                        .into_iter()
+                        .map(|n| crate::t!("sync.copy_note", note = n)),
+                );
                 merged = m;
                 out.copies.push(copy);
             }
-            Err(e) => plan
-                .problems
-                .push(format!("Konfliktkopie {}: {e}", files::name(&copy))),
+            Err(e) => plan.problems.push(crate::t!(
+                "sync.copy_problem",
+                file = files::name(&copy),
+                error = e
+            )),
         }
     }
     let merged = merged.sanitized(&mut Vec::new());
@@ -594,7 +619,7 @@ pub fn run_logs(logs: &mut Logs, db: &Db, job: &LogJob) -> LogReport {
     let mut report = LogReport::default();
     let root = job.root;
     if job.device.is_empty() {
-        report.problems.push("Kein Gerätename".into());
+        report.problems.push(crate::t!("sync.no_device").into());
         return report;
     }
     if job.initial

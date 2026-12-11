@@ -39,7 +39,7 @@ fn zoneless_dates(bytes: &[u8]) -> Cow<'_, [u8]> {
 /// Parses a feed; `feed_url` resolves relative links.
 pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
     let feed = feed_rs::parser::parse(&*zoneless_dates(bytes))
-        .map_err(|e| format!("Kein gültiger Feed: {e}"))?;
+        .map_err(|e| crate::t!("feed.invalid", error = e))?;
     let title = feed
         .title
         .map(|t| html::to_line(&t.content))
@@ -61,7 +61,7 @@ pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
                 .as_ref()
                 .map(|t| html::to_line(&t.content))
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "(ohne Titel)".into());
+                .unwrap_or_else(|| crate::t!("feed.untitled").into());
             // Full text if there is one, else the summary.
             let summary = entry.summary.as_ref().map(|s| s.content.clone());
             let full = entry

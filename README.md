@@ -8,18 +8,45 @@ with the JavaScript framework of the same name.
 
 - Your own sources (RSS/Atom) in your own categories: add a site by its address (Brisa finds the feed), rename, move, delete, OPML import and export
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
-- Every article readable in German: what it means for you, hard terms explained, and a German reading version of English articles (AI via Claude Haiku; the provider is swappable, Codex login planned)
+- In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku; the provider is swappable, Codex login planned)
 - Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.5.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.8.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
-the articles of the last 7 days a German title and a rating – security news
-by your profile, AI news on the merits – and helps reading them: „Für dich“
-or „Kurz gesagt“, „Technisch erklärt“ for news, „Kurz erklärt“ and a German
+the articles of the last 7 days a title in your language and a rating –
+security news by your profile, AI news on the merits – and helps reading
+them: „Für dich“ (For you) or „Kurz gesagt“ (In short), „Technisch erklärt“
+(Technically explained) for news, „Kurz erklärt“ (Explained briefly) and a
 reading version. You manage sources and categories yourself, search all
-articles, and choose light, dark or the system theme. Microsoft 365 follows.
+articles, choose light, dark or the system theme, keep several devices in
+step through a sync folder, and use Brisa in German or English. Microsoft
+365 follows.
+
+## Language / Sprache
+
+Brisa speaks **German** (the main language, Swiss spelling) and
+**English**. On the first start it follows the system: German if the
+system's preferred language is German, otherwise English. Settings →
+General → **Language** („Sprache“: *As the system* · *Deutsch* · *English*)
+switches at once, without a restart – the window, open dialogs, the command
+palette and the key hints; the palette also has „Switch language“. The
+choice stays on this device and never goes into the sync folder.
+
+The AI writes in the **target language** (settings, „AI“); left empty it
+follows the interface. With English as target, English articles get no
+reading version and German ones do. Not translated: the names of sources
+and categories (also the start categories „Security“, „KI“, „Microsoft“),
+article texts beyond what the AI writes, and log messages.
+
+![Brisa in German, light](docs/screenshot-de.png)
+
+All interface texts live in `core/locales/de.toml` and `en.toml`, one key
+each, with placeholders and singular/plural forms; a test checks that both
+files have the same keys and placeholders and that every key in the code
+exists. Another language is a third file plus one more `Lang` in
+`core/src/i18n.rs` (code, own name, table).
 
 ## Install
 
@@ -127,8 +154,8 @@ marked.
   categories), plus a free „Worauf achten“ hint for the AI (prefilled for
   KI). Changing the style never re-prepares silently: Brisa asks above the
   list, with an estimate of the cost.
-- The **overview** rates every article of the last 7 days: German title
-  and one sentence why. Sicherheit: 🔴 critical · 🟡 relevant · ⚪ info by
+- The **overview** rates every article of the last 7 days: a title in the
+  target language (see Language) and one sentence why. Sicherheit: 🔴 critical · 🟡 relevant · ⚪ info by
   your profile. News: ⭐ important or not, on the merits, and up to two
   marks (Neues Modell, Neue Funktion, Forschung, Sicherheit, Firmen & Geld,
   Recht).
@@ -137,9 +164,9 @@ marked.
   you: servers or clients, public or internal, how urgent, what to do),
   **„Kurz gesagt“** for ⚪ and news (the hard facts), **„Technisch
   erklärt“** for news, **„Kurz erklärt“** (up to three hard terms) and, for
-  articles in another language, a **German reading version** of the whole
-  text. `t` switches between it and the original. German articles are only
-  assessed, not translated (when a feed names no language, Brisa
+  articles in another language, a **reading version** of the whole
+  text. `t` switches between it and the original. Articles in the target
+  language are only assessed, not translated (when a feed names no language, Brisa
   recognises it).
 - **Eigene Stichwörter** (settings, „Mein Umfeld“): a word from this list
   in a title lifts a security article to at least 🟡, like a product – but
@@ -236,7 +263,7 @@ this device and leaves the files. Without a sync folder nothing changes.
 | j / ↓, k / ↑       | Next / previous article      |
 | m                  | Toggle read / unread         |
 | o, Enter           | Open in the browser          |
-| t                  | German reading version / original |
+| t                  | Reading version / original   |
 | a                  | Weiterfragen: ask the default AI app about the article |
 | Ctrl+C (Cmd+C)     | Copy the selected text (select with the mouse, double/triple click for word/paragraph) |
 | Esc                | Clear the selection          |
@@ -282,7 +309,7 @@ shown only from the local cache; tracking pixels are dropped.
 
 Article text sent to the AI is untrusted too: it goes in marked blocks, the
 AI has no tools, and its answer must match a JSON schema and is checked
-again before anything is stored. The German reading version is shown as
+again before anything is stored. The reading version is shown as
 plain text with the reader's own marks, never as HTML. A manipulated rating cannot hide an
 article that names one of your products (safety net). The API key is only
 in the system keyring, never in `settings.toml`, the database, a log or an

@@ -45,20 +45,49 @@ pub const MAX_TEMPLATE_CHARS: usize = 500;
 pub const MAX_TARGETS: usize = 10;
 pub const MAX_QUESTIONS: usize = 6;
 
-/// The question templates until the user changes them.
-pub const DEFAULT_QUESTIONS: [&str; 3] = [
-    "Erklär mir das.",
-    "Betrifft mich das, und was muss ich tun?",
-    "Erklär mir das technisch genau.",
-];
+/// The question templates until the user changes them, in the interface
+/// language.
+pub fn default_questions() -> Vec<String> {
+    default_questions_in(crate::i18n::lang())
+}
+
+fn default_questions_in(lang: crate::i18n::Lang) -> Vec<String> {
+    use crate::i18n::text_in;
+    [
+        text_in(lang, "ask.question_explain"),
+        text_in(lang, "ask.question_concerns_me"),
+        text_in(lang, "ask.question_technical"),
+    ]
+    .map(String::from)
+    .to_vec()
+}
 
 /// Schemes an address may have: the web and the checked apps.
 pub const SCHEMES: [&str; 3] = ["https", "claude", "codex"];
 
-/// Placeholders in templates.
+/// Placeholders in templates (German; since 0.8.0 the English
+/// [`QUESTION_EN`] and [`TITLE_EN`] work as well).
 pub const QUESTION: &str = "{frage}";
 pub const TITLE: &str = "{titel}";
 pub const LINK: &str = "{link}";
+pub const QUESTION_EN: &str = "{question}";
+pub const TITLE_EN: &str = "{title}";
+
+/// The placeholders as the interface names them, in its language.
+pub fn placeholders() -> String {
+    match crate::i18n::lang() {
+        crate::i18n::Lang::De => format!("{QUESTION}, {TITLE}, {LINK}"),
+        crate::i18n::Lang::En => format!("{QUESTION_EN}, {TITLE_EN}, {LINK}"),
+    }
+}
+
+/// `{frage}` in the interface language.
+pub fn question_placeholder() -> &'static str {
+    match crate::i18n::lang() {
+        crate::i18n::Lang::De => QUESTION,
+        crate::i18n::Lang::En => QUESTION_EN,
+    }
+}
 
 /// A target built into Brisa: the desktop app first, else the web.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +131,7 @@ pub struct AskSettings {
     pub target: String,
     /// „Text mitgeben“: the reading version goes along (cut).
     pub send_text: bool,
-    /// The question templates; empty: [`DEFAULT_QUESTIONS`].
+    /// The question templates; empty: [`default_questions`].
     pub questions: Vec<String>,
     /// Own targets.
     pub targets: Vec<CustomTarget>,
@@ -122,16 +151,20 @@ impl AskSettings {
     /// The question templates in use.
     pub fn questions(&self) -> Vec<String> {
         if self.questions.is_empty() {
-            DEFAULT_QUESTIONS.iter().map(|q| q.to_string()).collect()
+            default_questions()
         } else {
             self.questions.clone()
         }
     }
 
-    /// Sets the templates; the defaults are stored as „none“.
+    /// Sets the templates; the defaults (of either language) are stored as
+    /// „none“.
     pub fn set_questions(&mut self, questions: Vec<String>) {
         let questions = clean_questions(questions);
-        self.questions = if questions.is_empty() || questions == DEFAULT_QUESTIONS {
+        let default = crate::i18n::Lang::ALL
+            .into_iter()
+            .any(|l| questions == default_questions_in(l));
+        self.questions = if questions.is_empty() || default {
             Vec::new()
         } else {
             questions
@@ -251,20 +284,20 @@ pub fn clean_targets(targets: Vec<CustomTarget>) -> Vec<CustomTarget> {
 }
 
 /// An own target from the settings fields, checked: `Err` says what is
-/// wrong, in German.
+/// wrong, in the interface language.
 pub fn check_target(name: &str, url: &str) -> Result<CustomTarget, String> {
     let name = one_line(name, usize::MAX);
     if name.is_empty() {
-        return Err("Name fehlt".into());
+        return Err(crate::t!("ask.name_missing").into());
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("Name: höchstens {MAX_NAME_CHARS} Zeichen"));
+        return Err(crate::t!("ask.name_too_long", max = MAX_NAME_CHARS));
     }
     if BUILTIN
         .iter()
         .any(|b| b.key.eq_ignore_ascii_case(&name) || b.name.eq_ignore_ascii_case(&name))
     {
-        return Err(format!("„{name}“ ist schon eingebaut"));
+        return Err(crate::t!("ask.builtin", name = name));
     }
     let url = url.trim().to_string();
     check_template(&url)?;
@@ -275,30 +308,33 @@ pub fn check_target(name: &str, url: &str) -> Result<CustomTarget, String> {
 /// after the host (they can never change where the address goes).
 pub fn check_template(template: &str) -> Result<(), String> {
     if template.is_empty() {
-        return Err("Adresse fehlt".into());
+        return Err(crate::t!("ask.address_missing").into());
     }
     if template.chars().count() > MAX_TEMPLATE_CHARS {
-        return Err(format!("Adresse: höchstens {MAX_TEMPLATE_CHARS} Zeichen"));
+        return Err(crate::t!("ask.address_too_long", max = MAX_TEMPLATE_CHARS));
     }
     if template
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\')
     {
-        return Err("Adresse ohne Leerzeichen und Anführungszeichen".into());
+        return Err(crate::t!("ask.address_spaces").into());
     }
     let filled = fill(template, "x", "x", "x");
     if filled.contains(['{', '}']) {
-        return Err("Unbekannter Platzhalter (erlaubt: {frage}, {titel}, {link})".into());
+        return Err(crate::t!(
+            "ask.unknown_placeholder",
+            allowed = placeholders()
+        ));
     }
-    let url = url::Url::parse(&filled).map_err(|_| "Keine gültige Adresse".to_string())?;
+    let url = url::Url::parse(&filled).map_err(|_| crate::t!("ask.address_invalid").to_string())?;
     if !SCHEMES.contains(&url.scheme()) {
-        return Err(format!(
-            "Nur Adressen mit {} erlaubt",
-            SCHEMES.map(|s| format!("{s}://")).join(", ")
+        return Err(crate::t!(
+            "ask.schemes",
+            schemes = SCHEMES.map(|s| format!("{s}://")).join(", ")
         ));
     }
     if !url.has_host() || url.host_str().is_none_or(str::is_empty) {
-        return Err("Adresse ohne Host".into());
+        return Err(crate::t!("ask.no_host").into());
     }
     // Before the first placeholder: scheme, host and at least the start
     // of the path or query.
@@ -306,7 +342,10 @@ pub fn check_template(template: &str) -> Result<(), String> {
         let head = &template[..at];
         let rest = head.split_once("://").map(|(_, r)| r).unwrap_or("");
         if !rest.contains(['/', '?', '#']) {
-            return Err("Platzhalter erst nach dem Host (z. B. …/new?q={frage})".into());
+            return Err(crate::t!(
+                "ask.placeholder_after_host",
+                example = format!("…/new?q={}", question_placeholder())
+            ));
         }
     }
     Ok(())
@@ -346,8 +385,11 @@ pub fn prompt(question: &str, article: &Article, text_chars: usize) -> (String, 
         .filter(|l| l.chars().count() <= MAX_LINK_CHARS)
         .unwrap_or_default();
     let question = one_line(question, MAX_QUESTION_CHARS);
-    let mut out = if question.contains(TITLE) || question.contains(LINK) {
-        question.replace(TITLE, &title).replace(LINK, &link)
+    let mut out = if [TITLE, TITLE_EN, LINK].iter().any(|p| question.contains(p)) {
+        question
+            .replace(TITLE, &title)
+            .replace(TITLE_EN, &title)
+            .replace(LINK, &link)
     } else {
         let lines: Vec<&str> = [title.as_str(), link.as_str()]
             .into_iter()
@@ -372,10 +414,12 @@ pub fn prompt(question: &str, article: &Article, text_chars: usize) -> (String, 
                 part = part.trim_end().to_string();
                 part.push_str(" …");
             }
-            out.push_str("\n\nArtikeltext");
-            if cut {
-                out.push_str(" (gekürzt)");
-            }
+            out.push_str("\n\n");
+            out.push_str(if cut {
+                crate::t!("ask.article_text_cut")
+            } else {
+                crate::t!("ask.article_text")
+            });
             out.push_str(":\n");
             out.push_str(&part);
         }
@@ -409,7 +453,9 @@ pub fn request(target: &Target, question: &str, article: &Article, send_text: bo
             .collect();
         urls.iter().all(|u| u.len() <= MAX_URL).then_some(urls)
     };
-    let carries = templates.iter().any(|t| t.contains(QUESTION));
+    let carries = templates
+        .iter()
+        .any(|t| t.contains(QUESTION) || t.contains(QUESTION_EN));
     let (full, full_cut) = prompt(question, &article, MAX_TEXT_CHARS);
     if carries {
         if let Some(urls) = build(&full) {
@@ -465,7 +511,7 @@ pub fn request(target: &Target, question: &str, article: &Article, send_text: bo
 /// that holds them (`https://claude.ai/new?q={frage}` → `…/new`).
 fn bare(template: &str) -> Option<String> {
     let mut out = template.to_string();
-    for p in [QUESTION, TITLE, LINK] {
+    for p in [QUESTION, QUESTION_EN, TITLE, TITLE_EN, LINK] {
         out = out.replace(p, "");
     }
     // Empty query parameters drop out.
@@ -487,7 +533,9 @@ fn bare(template: &str) -> Option<String> {
 fn fill(template: &str, question: &str, title: &str, link: &str) -> String {
     template
         .replace(QUESTION, question)
+        .replace(QUESTION_EN, question)
         .replace(TITLE, title)
+        .replace(TITLE_EN, title)
         .replace(LINK, link)
 }
 
@@ -572,7 +620,7 @@ pub type OpenFn = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Syn
 /// Opens `url` with the app the system has for its scheme. Checks the
 /// address again; never through a shell.
 pub fn system_open(url: &str) -> Result<(), String> {
-    let url = checked_url(url).ok_or("Adresse nicht erlaubt")?;
+    let url = checked_url(url).ok_or(crate::t!("ask.address_not_allowed"))?;
     let scheme = url.split(':').next().unwrap_or_default().to_string();
     platform::open(&url, &scheme)
 }
@@ -593,7 +641,7 @@ mod platform {
         if status.success() {
             Ok(())
         } else {
-            Err(format!("Keine App für {scheme}://"))
+            Err(crate::t!("ask.no_app", scheme = scheme))
         }
     }
 }
@@ -614,7 +662,7 @@ mod platform {
                 .output()
                 .map_err(|e| format!("xdg-mime: {e}"))?;
             if String::from_utf8_lossy(&out.stdout).trim().is_empty() {
-                return Err(format!("Keine App für {scheme}://"));
+                return Err(crate::t!("ask.no_app", scheme = scheme));
             }
         }
         let mut child = Command::new("xdg-open")
@@ -628,7 +676,7 @@ mod platform {
         while start.elapsed() < Duration::from_secs(3) {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(_)) => return Err(format!("Keine App für {scheme}://")),
+                Ok(Some(_)) => return Err(crate::t!("ask.no_app", scheme = scheme)),
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
                 Err(e) => return Err(format!("xdg-open: {e}")),
             }
@@ -658,7 +706,7 @@ mod platform {
                 .status()
                 .is_ok_and(|s| s.success());
             if !known {
-                return Err(format!("Keine App für {scheme}://"));
+                return Err(crate::t!("ask.no_app", scheme = scheme));
             }
         }
         Command::new("rundll32.exe")
@@ -668,7 +716,7 @@ mod platform {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("Öffnen: {e}"))
+            .map_err(|e| crate::t!("ask.open_failed", error = e))
     }
 }
 
@@ -700,7 +748,7 @@ mod tests {
         assert_eq!(encode("&#?=+/\n"), "%26%23%3F%3D%2B%2F%0A");
         assert_eq!(encode("A-z_0.9~"), "A-z_0.9~");
         let target = AskSettings::default().default_target();
-        let r = request(&target, DEFAULT_QUESTIONS[0], &article(), false);
+        let r = request(&target, &default_questions()[0], &article(), false);
         assert!(!r.paste);
         assert_eq!(r.urls.len(), 2, "App, dann Web");
         assert!(r.urls[0].starts_with("claude://claude.ai/new?q="));
@@ -760,6 +808,54 @@ mod tests {
         }
         // Mehr Text passte nicht mehr: knapp unter der Grenze.
         assert!(r.urls[1].len() > MAX_URL - 100, "{}", r.urls[1].len());
+    }
+
+    #[test]
+    fn frage_genau_einmal_in_der_adresse() {
+        use crate::i18n::{Lang, pin_thread};
+        for lang in Lang::ALL {
+            pin_thread(lang);
+            let target = AskSettings::default().default_target();
+            let question = &default_questions()[0];
+            let r = request(&target, question, &article(), false);
+            assert_eq!(r.urls.len(), 2, "App, dann Web");
+            for url in &r.urls {
+                let q = query(url, "q");
+                assert_eq!(q, r.prompt);
+                assert_eq!(q.matches(question.as_str()).count(), 1, "{q}");
+                assert_eq!(q.matches(article().title).count(), 1, "{q}");
+                let pairs = url::Url::parse(url).unwrap().query_pairs().count();
+                assert_eq!(pairs, 1, "{url}");
+            }
+        }
+        pin_thread(Lang::De);
+    }
+
+    #[test]
+    fn englische_platzhalter_und_vorgaben() {
+        use crate::i18n::{Lang, pin_thread};
+        pin_thread(Lang::En);
+        assert_eq!(default_questions()[0], "Explain this to me.");
+        assert_eq!(placeholders(), "{question}, {title}, {link}");
+        let target = AskSettings::default().default_target();
+        let r = request(
+            &target,
+            "What does {link} say on {title}?",
+            &article(),
+            false,
+        );
+        assert_eq!(
+            r.prompt,
+            "What does https://example.com/a?x=1&y=2#frag say on Lücke in Exchange & Outlook #1?"
+        );
+        assert!(check_target("Notes", "https://notes.example/?q={question}").is_ok());
+        let e = check_target("Notes", "https://notes.example/?q={frag}").unwrap_err();
+        assert!(e.starts_with("Unknown placeholder"), "{e}");
+        // Die deutschen Vorgaben gelten auch auf Englisch als Vorgaben.
+        let mut s = AskSettings::default();
+        s.set_questions(default_questions_in(Lang::De));
+        assert!(s.questions.is_empty());
+        pin_thread(Lang::De);
     }
 
     #[test]
@@ -867,7 +963,7 @@ mod tests {
     fn einstellungen_nur_abweichungen() {
         let s = AskSettings::default();
         assert_eq!(s.to_toml(), None);
-        assert_eq!(s.questions(), DEFAULT_QUESTIONS);
+        assert_eq!(s.questions(), default_questions());
         assert_eq!(s.default_target().name, "Claude");
         let mut s = AskSettings {
             target: "Notizen".into(),
@@ -880,7 +976,7 @@ mod tests {
             "Erklär mir das.".into(),
         ]);
         assert_eq!(s.questions, ["Erklär mir das."]);
-        s.set_questions(DEFAULT_QUESTIONS.map(String::from).to_vec());
+        s.set_questions(default_questions());
         assert!(s.questions.is_empty(), "Vorgaben = nichts speichern");
         s.targets = vec![CustomTarget {
             name: "Notizen".into(),

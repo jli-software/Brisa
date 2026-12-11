@@ -226,9 +226,9 @@ pub fn merge_sources(
     let (b, l, r) = (index(base), index(local), index(remote));
     let mut notes = Vec::new();
     let winner = if prefer_local {
-        "von diesem Gerät behalten"
+        crate::t!("sync.kept_here")
     } else {
-        "vom anderen Gerät übernommen"
+        crate::t!("sync.taken_from_other")
     };
     // Sources first: they may bring a category back.
     let all_urls: Vec<&String> = {
@@ -248,10 +248,7 @@ pub fn merge_sources(
         }
         if bs.is_some() && (ls.is_none() || rs.is_none()) {
             let s = ls.or(rs).expect("one side has it");
-            notes.push(format!(
-                "Quelle „{}“: auf einem Gerät gelöscht, auf dem anderen geändert – bleibt",
-                s.title
-            ));
+            notes.push(crate::t!("sync.deleted_and_changed", source = s.title));
             sources.insert(url.clone(), s.clone());
             continue;
         }
@@ -288,7 +285,11 @@ pub fn merge_sources(
             extra: extra.unwrap_or_default(),
         };
         if c1 || c2 || c3 {
-            notes.push(format!("Quelle „{}“: {winner}", src.title));
+            notes.push(crate::t!(
+                "sync.source_note",
+                source = src.title,
+                note = winner
+            ));
         }
         sources.insert(url.clone(), src);
     }
@@ -324,7 +325,11 @@ pub fn merge_sources(
         let any = lc.or(rc).or(bc).expect("one side has it");
         let name = name.unwrap_or_else(|| any.name.clone());
         if c1 {
-            notes.push(format!("Kategorie „{name}“: {winner}"));
+            notes.push(crate::t!(
+                "sync.category_note",
+                category = name,
+                note = winner
+            ));
         }
         cats.insert(
             key.clone(),

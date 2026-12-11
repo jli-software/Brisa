@@ -21,6 +21,7 @@ use brisa_core::refresh::{Plan, Summary};
 use brisa_core::secret::KeyStore;
 use brisa_core::settings::{AiSettings, Settings};
 use brisa_core::topic::Topic;
+use brisa_core::{t, tn};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -35,7 +36,7 @@ use crate::updates::{UpdateState, Updates};
 use crate::{
     AddCategory, AddSource, AskAi, ClearSelection, CopyText, ExportOpml, FocusSearch, ImportOpml,
     ManageSources, NextArticle, OpenInBrowser, OpenPalette, OpenSettings, PrevArticle, Quit,
-    Refresh, Rerate, ToggleOriginal, ToggleRead, ToggleTheme,
+    Refresh, Rerate, ToggleLanguage, ToggleOriginal, ToggleRead, ToggleTheme,
 };
 
 /// Automatic refresh: this often Brisa looks which sources are due (each
@@ -121,8 +122,13 @@ struct View<'a> {
     open: &'a [i64],
 }
 
+/// The search field's placeholder, in the interface language.
+pub(crate) fn search_placeholder() -> String {
+    t!("list.search", key = crate::shortcut("f"))
+}
+
 fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
-    let fail = |e: brisa_core::db::DbError| format!("Datenbank: {e}");
+    let fail = |e: brisa_core::db::DbError| t!("error.database", error = e);
     let now = brisa_core::now();
     let filter = view.filter;
     let mut articles = db.search(filter, view.query, LIST_LIMIT).map_err(fail)?;
@@ -226,7 +232,7 @@ impl Brisa {
         let db = match Db::open(&options.db_path) {
             Ok(mut db) => {
                 if let Err(e) = db.seed(brisa_core::sources::START) {
-                    status = format!("Startquellen nicht gespeichert: {e}").into();
+                    status = t!("status.seed_failed", error = e).into();
                 }
                 Some(db)
             }
@@ -238,7 +244,7 @@ impl Brisa {
         let settings = match brisa_core::settings::load(&options.settings_path) {
             Ok(s) => s,
             Err(e) => {
-                status = format!("Einstellungen: {e}").into();
+                status = t!("status.settings_problem", error = e).into();
                 Settings::default()
             }
         };
@@ -270,7 +276,7 @@ impl Brisa {
         });
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(format!("Suchen ({})", crate::shortcut("f")))
+                .placeholder(search_placeholder())
                 .clean_on_escape()
         });
         let subscriptions = vec![
@@ -436,7 +442,7 @@ impl Brisa {
         }
         self.refreshing = true;
         if !only_due {
-            self.status = "Aktualisiere …".into();
+            self.status = t!("status.refreshing").into();
         }
         cx.notify();
         let path = self.db_path.clone();
@@ -462,21 +468,18 @@ impl Brisa {
         }
         self.status = match result {
             Ok(s) => {
-                let mut text = format!(
-                    "Aktualisiert {} · {} neu",
-                    brisa_core::time::clock(brisa_core::now()),
-                    s.new_articles
+                let mut text = t!(
+                    "status.refreshed",
+                    time = brisa_core::time::clock(brisa_core::now()),
+                    n = s.new_articles
                 );
                 if s.failed > 0 {
-                    text.push_str(&format!(
-                        " · {} {} mit Fehler",
-                        s.failed,
-                        if s.failed == 1 { "Quelle" } else { "Quellen" }
-                    ));
+                    text.push_str(" · ");
+                    text.push_str(&tn!("status.failed_sources", s.failed));
                 }
                 text
             }
-            Err(e) => format!("Aktualisieren fehlgeschlagen: {e}"),
+            Err(e) => t!("status.refresh_failed", error = e),
         }
         .into();
         self.reload();
@@ -677,7 +680,7 @@ impl Brisa {
         };
         let n = db
             .reset_ai(brisa_core::now() - work::WINDOW_SECS)
-            .map_err(|e| format!("Datenbank: {e}"))?;
+            .map_err(|e| t!("error.database", error = e))?;
         self.ai.problem = None;
         self.update_ai_status();
         self.run_ai(cx);
@@ -695,14 +698,20 @@ impl Brisa {
         let names = self
             .restyles
             .iter()
-            .map(|r| format!("„{}“ ist jetzt {}", r.category, r.style.label()))
+            .map(|r| {
+                t!(
+                    "restyle.now",
+                    category = r.category,
+                    style = r.style.label()
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
-        let detail = format!(
-            "{} Artikel der letzten {} Tage in der neuen Art aufbereiten? Geschätzt {}",
+        let detail = tn!(
+            "restyle.question",
             articles,
-            work::DAYS,
-            ai::francs(ai::estimate_chf(articles))
+            days = work::DAYS,
+            cost = ai::francs(ai::estimate_chf(articles))
         );
         Some((names, detail))
     }
@@ -718,7 +727,7 @@ impl Brisa {
         for r in &self.restyles {
             n += db
                 .restyle(r.category_id, r.style, since)
-                .map_err(|e| format!("Datenbank: {e}"))?;
+                .map_err(|e| t!("error.database", error = e))?;
         }
         self.ai.problem = None;
         self.reload();
@@ -868,6 +877,36 @@ impl Brisa {
         cx.notify();
     }
 
+    /// „Sprache“ (settings, palette): applies at once and stays on this
+    /// device (`[view] language`, never in the sync folder).
+    pub(crate) fn set_language(
+        &mut self,
+        choice: brisa_core::settings::LanguageChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.settings.clone();
+        settings.view.set_language(choice);
+        let saved = brisa_core::settings::save(&self.settings_path, &settings);
+        self.settings = settings;
+        brisa_core::i18n::set_lang(choice.resolve());
+        self.relabel(window, cx);
+        if let Err(e) = saved {
+            self.status = e.into();
+        }
+    }
+
+    /// After a language switch: the texts kept outside of `render`.
+    pub(crate) fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = search_placeholder();
+        self.search
+            .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        self.status = t!("status.ready").into();
+        self.reload();
+        self.update_ai_status();
+        cx.notify();
+    }
+
     /// Opens article `ix` of the list in the reader and marks it read.
     pub(crate) fn open_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         let (Some(row), Some(db)) = (self.articles.get_mut(ix), &self.db) else {
@@ -880,12 +919,12 @@ impl Brisa {
                     row.read = true;
                     now_read = Some(row.id);
                 }
-                Err(e) => self.status = format!("Datenbank: {e}").into(),
+                Err(e) => self.status = t!("error.database", error = e).into(),
             }
         }
         match db.article(row.id) {
             Ok(article) => self.current = article,
-            Err(e) => self.status = format!("Datenbank: {e}").into(),
+            Err(e) => self.status = t!("error.database", error = e).into(),
         }
         self.selected = Some(ix);
         self.show_original = false;
@@ -918,7 +957,7 @@ impl Brisa {
         };
         let read = !article.read;
         if let Err(e) = db.set_read(article.id, read) {
-            self.status = format!("Datenbank: {e}").into();
+            self.status = t!("error.database", error = e).into();
             return;
         }
         article.read = read;
@@ -963,6 +1002,12 @@ impl Brisa {
     }
 
     /// The AI is still writing the reading version of `article`.
+    /// The reading version is in the interface language („Deutsche
+    /// Fassung“, „English version“); else it is called „Lesefassung“.
+    fn reading_in_own_language(&self) -> bool {
+        self.settings.ai.target_code() == Some(brisa_core::i18n::lang().code())
+    }
+
     fn reading_pending(&self, article: &Article) -> bool {
         let blocked = self.ai.problem.as_ref().is_some_and(|p| !p.is_transient());
         article.summary == JobState::Pending
@@ -984,7 +1029,7 @@ impl Brisa {
         {
             Some(link) => cx.open_url(&link),
             None => {
-                self.status = "Kein gültiger Link (nur http/https)".into();
+                self.status = t!("status.bad_link").into();
                 cx.notify();
             }
         }
@@ -1114,6 +1159,22 @@ impl Brisa {
         self.set_appearance(next, window, cx);
     }
 
+    /// Deutsch ↔ English (palette): the other one of what shows.
+    fn on_toggle_language(
+        &mut self,
+        _: &ToggleLanguage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use brisa_core::i18n::Lang;
+        use brisa_core::settings::LanguageChoice;
+        let next = match brisa_core::i18n::lang() {
+            Lang::De => Lang::En,
+            Lang::En => Lang::De,
+        };
+        self.set_language(LanguageChoice::Fixed(next), window, cx);
+    }
+
     fn on_import_opml(&mut self, _: &ImportOpml, window: &mut Window, cx: &mut Context<Self>) {
         self.import_opml(window, cx);
     }
@@ -1130,9 +1191,9 @@ impl Brisa {
 
     fn filter_title(&self) -> String {
         match self.filter {
-            Filter::All => "Alle Artikel".into(),
-            Filter::Mine => "Betrifft mich".into(),
-            Filter::Important => "Wichtig".into(),
+            Filter::All => t!("nav.all_articles").into(),
+            Filter::Mine => t!("nav.mine").into(),
+            Filter::Important => t!("nav.important").into(),
             Filter::Mark(mark) => mark.label().into(),
             Filter::Category(id) => self
                 .categories
@@ -1239,7 +1300,7 @@ impl Brisa {
                         .text_color(theme.warning)
                         .child(Icon::new(IconName::TriangleAlert).xsmall())
                         .tooltip(move |window, cx| {
-                            Tooltip::new(format!("Letzter Abruf fehlgeschlagen: {message}"))
+                            Tooltip::new(t!("nav.last_fetch_failed", error = message))
                                 .build(window, cx)
                         }),
                 )
@@ -1264,7 +1325,7 @@ impl Brisa {
             self.nav_item(
                 NavItem {
                     id: "nav-all".into(),
-                    label: "Alle".into(),
+                    label: t!("nav.all").into(),
                     count: self.unread_total - self.counts.folded_total(),
                     filter: Filter::All,
                     source: false,
@@ -1282,7 +1343,7 @@ impl Brisa {
             self.nav_item(
                 NavItem {
                     id: "nav-mine".into(),
-                    label: "Betrifft mich".into(),
+                    label: t!("nav.mine").into(),
                     count: self.counts.mine,
                     filter: Filter::Mine,
                     source: false,
@@ -1303,7 +1364,7 @@ impl Brisa {
                 self.nav_item(
                     NavItem {
                         id: "nav-important".into(),
-                        label: "Wichtig".into(),
+                        label: t!("nav.important").into(),
                         count: self.counts.important,
                         filter: Filter::Important,
                         source: false,
@@ -1406,7 +1467,7 @@ impl Brisa {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::Rss).text_color(cx.theme().muted_foreground))
-                        .label("Quellen verwalten")
+                        .label(t!("nav.manage_sources"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.open_manage(false, window, cx)),
                         ),
@@ -1443,7 +1504,7 @@ impl Brisa {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(Lucide::Plus))
-                                .tooltip(format!("Quelle hinzufügen ({})", crate::shortcut("n")))
+                                .tooltip(t!("nav.add_source", key = crate::shortcut("n")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_add_source(window, cx)
                                 })),
@@ -1455,7 +1516,7 @@ impl Brisa {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(Lucide::Settings))
-                                .tooltip(format!("Einstellungen ({})", crate::shortcut(",")))
+                                .tooltip(t!("nav.settings", key = crate::shortcut(",")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_settings(window, cx)
                                 })),
@@ -1468,7 +1529,7 @@ impl Brisa {
                                 .small()
                                 .icon(IconName::RefreshCw)
                                 .loading(self.refreshing)
-                                .tooltip(format!("Aktualisieren ({})", crate::shortcut("r")))
+                                .tooltip(t!("nav.refresh", key = crate::shortcut("r")))
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         ),
                     ),
@@ -1496,7 +1557,7 @@ impl Brisa {
                     .gap_1()
                     .child(div().debug_selector(|| "status".into()).child(
                         if self.status.is_empty() {
-                            SharedString::from("Bereit")
+                            SharedString::from(t!("status.ready"))
                         } else {
                             self.status.clone()
                         },
@@ -1522,15 +1583,13 @@ impl Brisa {
                 .rounded_md()
                 .bg(theme.primary.opacity(0.12))
                 .text_color(theme.foreground)
-                .child(format!(
-                    "Update {version} installiert – beim nächsten Start aktiv"
-                ))
+                .child(t!("update.installed", version = version))
                 .child(
                     div().debug_selector(|| "update-restart".into()).child(
                         Button::new("update-restart")
                             .primary()
                             .xsmall()
-                            .label("Jetzt neu starten")
+                            .label(t!("update.restart_now"))
                             .on_click(cx.listener(|this, _, _, cx| this.restart_now(cx))),
                     ),
                 )
@@ -1543,22 +1602,27 @@ impl Brisa {
     pub(crate) fn ai_status_text(&self) -> (SharedString, bool) {
         let cost = ai::francs(self.ai.month_cost);
         if self.ai.no_keyring.is_some() {
-            return ("KI aus: kein Schlüsselbund – Einstellungen".into(), true);
+            return (t!("ai_status.no_keyring").into(), true);
         }
         if !self.ai.has_key {
-            return ("KI aus: kein API-Schlüssel – Einstellungen".into(), true);
+            return (t!("ai_status.no_key").into(), true);
         }
         if let Some(problem) = &self.ai.problem {
             let waiting = problem.is_transient();
             return (
-                format!("KI: {} · {cost}", problem.describe()).into(),
+                t!(
+                    "ai_status.problem",
+                    problem = problem.describe(),
+                    cost = cost
+                )
+                .into(),
                 !waiting,
             );
         }
         let text = match (self.ai.running, self.ai.open) {
-            (true, open) => format!("KI arbeitet: {open} offen · {cost} diesen Monat"),
-            (false, 0) => format!("KI: alles eingestuft · {cost} diesen Monat"),
-            (false, open) => format!("KI: {open} offen · {cost} diesen Monat"),
+            (true, open) => t!("ai_status.working", open = open, cost = cost),
+            (false, 0) => t!("ai_status.done", cost = cost),
+            (false, open) => t!("ai_status.open", open = open, cost = cost),
         };
         (text.into(), false)
     }
@@ -1616,12 +1680,7 @@ impl Brisa {
                         .pt(px(2.))
                         .child(Icon::new(Lucide::FolderSync).size(px(12.))),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child("Sync-Ordner: Problem – Einstellungen"),
-                ),
+                .child(div().flex_1().min_w_0().child(t!("sync_status.problem"))),
         )
     }
 
@@ -1786,19 +1845,13 @@ impl Brisa {
         let searching = !self.query.trim().is_empty();
         let body = if self.articles.is_empty() {
             let (title, hint) = if searching {
-                (
-                    "Keine Treffer",
-                    "Andere oder weniger Wörter versuchen; Esc leert die Suche",
-                )
+                (t!("list.no_hits"), t!("list.no_hits_hint"))
             } else if self.refreshing {
-                ("Artikel werden geholt …", "")
+                (t!("list.fetching"), "")
             } else if !self.folded.is_empty() {
-                (
-                    "Nichts, was dich betrifft",
-                    "Die übrigen sind oben eingeklappt",
-                )
+                (t!("list.nothing_mine"), t!("list.nothing_mine_hint"))
             } else {
-                ("Keine Artikel", "Aktualisieren holt neue")
+                (t!("list.empty"), t!("list.empty_hint"))
             };
             empty_state(title, hint, cx).into_any_element()
         } else {
@@ -1840,15 +1893,13 @@ impl Brisa {
                     .text_color(theme.muted_foreground)
                     .child(if searching {
                         let n = self.articles.len();
-                        if n == 1 {
-                            "1 Treffer".to_string()
-                        } else if n >= LIST_LIMIT {
-                            format!("über {LIST_LIMIT} Treffer")
+                        if n >= LIST_LIMIT {
+                            t!("list.over_hits", n = LIST_LIMIT)
                         } else {
-                            format!("{n} Treffer")
+                            tn!("list.hits", n)
                         }
                     } else if unread > 0 {
-                        format!("{unread} ungelesen")
+                        t!("list.unread", n = unread)
                     } else {
                         String::new()
                     }),
@@ -1899,11 +1950,10 @@ impl Brisa {
             .map(|f| {
                 let id = f.category_id;
                 let news = self.settings.ai.style(&f.category) == Style::News;
-                let what = match (f.rows, news) {
-                    (1, false) => "1 weiterer, betrifft dich nicht".to_string(),
-                    (n, false) => format!("{n} weitere, betreffen dich nicht"),
-                    (1, true) => "1 weiterer, nicht wichtig".to_string(),
-                    (n, true) => format!("{n} weitere, nicht wichtig"),
+                let what = if news {
+                    tn!("list.folded_news", f.rows)
+                } else {
+                    tn!("list.folded_security", f.rows)
                 };
                 let text = if several {
                     format!("{}: {what}", f.category)
@@ -1935,7 +1985,11 @@ impl Brisa {
                                 Button::new(SharedString::from(format!("fold-toggle-{id}")))
                                     .ghost()
                                     .xsmall()
-                                    .label(if f.open { "Einklappen" } else { "Anzeigen" })
+                                    .label(if f.open {
+                                        t!("list.fold")
+                                    } else {
+                                        t!("list.unfold")
+                                    })
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.toggle_fold(id, cx)),
                                     ),
@@ -2013,7 +2067,7 @@ impl Brisa {
                             Button::new("restyle-later")
                                 .ghost()
                                 .small()
-                                .label("Nicht jetzt")
+                                .label(t!("restyle.later"))
                                 .on_click(cx.listener(|this, _, _, cx| this.restyle_later(cx))),
                         ),
                     )
@@ -2022,7 +2076,7 @@ impl Brisa {
                             Button::new("restyle-go")
                                 .primary()
                                 .small()
-                                .label("Neu aufbereiten")
+                                .label(t!("restyle.go"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Err(e) = this.restyle(cx) {
                                         this.status = e.into();
@@ -2062,21 +2116,13 @@ impl Brisa {
         let assessment: Option<(SharedString, bool)> = match article.assessment_de.as_ref().or(old)
         {
             Some(text) => Some((text.clone().into(), false)),
-            None if declined => Some((
-                "Die KI hat diesen Artikel nicht bearbeitet (Sicherheitsfilter). Der \
-                     Originaltext steht unten."
-                    .into(),
-                true,
-            )),
-            None if article.summary == JobState::Failed => Some((
-                "Keine Lesehilfe: die Antwort der KI war unbrauchbar.".into(),
-                true,
-            )),
+            None if declined => Some((t!("reader.declined").into(), true)),
+            None if article.summary == JobState::Failed => Some((t!("reader.failed").into(), true)),
             None if self.ai.has_key && !blocked => Some((
                 if news {
-                    "Zusammenfassung wird geschrieben …"
+                    t!("reader.summary_pending")
                 } else {
-                    "Einschätzung wird geschrieben …"
+                    t!("reader.assessment_pending")
                 }
                 .into(),
                 true,
@@ -2096,11 +2142,11 @@ impl Brisa {
                     .iter()
                     .any(|x| x.eq_ignore_ascii_case(p))
                 {
-                    "Was ich einsetze"
+                    t!("prefs.products")
                 } else {
-                    "Eigene Stichwörter"
+                    t!("prefs.keywords")
                 };
-                Some(format!("Betrifft dich: {p} (steht in „{from}“)."))
+                Some(t!("reader.net_reason", product = p, from = from))
             }
             _ if news || concerns || rating.is_none() => article.reason_de.clone(),
             _ => None,
@@ -2112,18 +2158,18 @@ impl Brisa {
         let theme = cx.theme();
         let (color, label) = if news {
             match (article.important, prepared) {
-                (true, _) => (theme.warning, "Wichtig"),
-                (false, true) => (theme.muted_foreground, "News"),
-                (false, false) if declined => (theme.muted_foreground, "Nicht eingestuft"),
-                (false, false) => (theme.muted_foreground, "Noch nicht eingestuft"),
+                (true, _) => (theme.warning, t!("nav.important")),
+                (false, true) => (theme.muted_foreground, t!("style.news")),
+                (false, false) if declined => (theme.muted_foreground, t!("reader.not_rated")),
+                (false, false) => (theme.muted_foreground, t!("reader.not_rated_yet")),
             }
         } else {
             (
                 rating_color(rating, cx),
                 match rating {
                     Some(r) => r.label(),
-                    None if declined => "Nicht eingestuft",
-                    None => "Noch nicht eingestuft",
+                    None if declined => t!("reader.not_rated"),
+                    None => t!("reader.not_rated_yet"),
                 },
             )
         };
@@ -2131,7 +2177,11 @@ impl Brisa {
             color,
             label,
             star: news && article.important,
-            heading: if concerns { "FÜR DICH" } else { "KURZ GESAGT" },
+            heading: if concerns {
+                t!("reader.for_you")
+            } else {
+                t!("reader.in_short")
+            },
             assessment,
             technical: article.technical_de.clone().filter(|_| news),
             glossary: article.glossary.clone(),
@@ -2235,7 +2285,7 @@ impl Brisa {
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.muted_foreground)
                         .child(Icon::new(Lucide::Cpu).size(px(12.)))
-                        .child("TECHNISCH ERKLÄRT"),
+                        .child(t!("reader.technical")),
                 )
                 .child(
                     div()
@@ -2273,7 +2323,7 @@ impl Brisa {
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.muted_foreground)
                         .child(Icon::new(Lucide::BookOpen).size(px(12.)))
-                        .child("KURZ ERKLÄRT"),
+                        .child(t!("reader.glossary")),
                 )
                 .children(info.glossary.iter().enumerate().map(|(i, t)| {
                     div().text_color(theme.muted_foreground).child(
@@ -2375,11 +2425,8 @@ impl Brisa {
                 .h_full()
                 .bg(theme.background)
                 .child(empty_state(
-                    "Artikel auswählen",
-                    format!(
-                        "j/k blättern · m gelesen/ungelesen · o im Browser · a weiterfragen · {} alle Befehle",
-                        crate::shortcut("k")
-                    ),
+                    t!("reader.choose"),
+                    t!("reader.choose_hint", key = crate::shortcut("k")),
                     cx,
                 ))
                 .into_any_element();
@@ -2395,7 +2442,7 @@ impl Brisa {
             .primary()
             .small()
             .icon(IconName::ExternalLink)
-            .label("Im Browser öffnen")
+            .label(t!("reader.open_browser"))
             .disabled(!has_link)
             .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
         let ask = self.render_ask(cx);
@@ -2403,9 +2450,9 @@ impl Brisa {
             .ghost()
             .small()
             .label(if read {
-                "Als ungelesen markieren (m)"
+                t!("reader.mark_unread")
             } else {
-                "Als gelesen markieren (m)"
+                t!("reader.mark_read")
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_read(cx)));
         let color = crate::theme::category_color(self.category_position(article.category_id), cx);
@@ -2455,11 +2502,12 @@ impl Brisa {
             .filter(|_| !self.show_original);
         let text = german.unwrap_or(&article.content);
         let minutes = brisa_core::html::reading_minutes(text);
-        let meta = format!(
-            "{} · {} Min. Lesezeit",
-            brisa_core::time::date_time(article.published),
-            minutes
+        let meta = t!(
+            "reader.meta",
+            date = brisa_core::time::date_time(article.published),
+            minutes = minutes
         );
+        let own = self.reading_in_own_language();
         let mut body: Vec<AnyElement> = Vec::new();
         if self.reading_pending(article) {
             body.push(
@@ -2472,7 +2520,11 @@ impl Brisa {
                     .italic()
                     .text_color(theme.muted_foreground)
                     .child(Icon::new(Lucide::Languages).size(px(14.)))
-                    .child("Deutsche Fassung wird geschrieben … Bis dahin das Original.")
+                    .child(if own {
+                        t!("reader.version_pending_own")
+                    } else {
+                        t!("reader.version_pending")
+                    })
                     .into_any_element(),
             );
         }
@@ -2480,7 +2532,7 @@ impl Brisa {
             body.push(
                 div()
                     .text_color(theme.muted_foreground)
-                    .child("Der Feed liefert keinen Text. Der ganze Artikel steht im Browser.")
+                    .child(t!("reader.no_text"))
                     .into_any_element(),
             );
         } else {
@@ -2494,10 +2546,7 @@ impl Brisa {
                     .text_sm()
                     .italic()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Die deutsche Fassung umfasst den Anfang des Artikels; der Rest steht \
-                         im Original (t).",
-                    )
+                    .child(t!("reader.version_partial"))
                     .into_any_element(),
             );
         }
@@ -2530,7 +2579,7 @@ impl Brisa {
                     .debug_selector(|| "reader-original".into())
                     .child(sel.text(
                         "sel-original",
-                        format!("Original: {}", article.title),
+                        t!("reader.original_title", title = article.title),
                         Sel::ORIGINAL,
                     ))
             });
@@ -2545,10 +2594,10 @@ impl Brisa {
                     .outline()
                     .small()
                     .icon(Icon::new(Lucide::Languages))
-                    .label(if self.show_original {
-                        "Deutsch (t)"
-                    } else {
-                        "Original (t)"
+                    .label(match (self.show_original, own) {
+                        (true, true) => t!("reader.toggle_own"),
+                        (true, false) => t!("reader.toggle_version"),
+                        (false, _) => t!("reader.toggle_original"),
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_original(cx))),
             )
@@ -2570,10 +2619,10 @@ impl Brisa {
                 .text_xs()
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.muted_foreground)
-                .child(if german.is_some() {
-                    "DEUTSCHE FASSUNG · KI"
-                } else {
-                    "ORIGINAL"
+                .child(match (german.is_some(), own) {
+                    (true, true) => t!("reader.version_own"),
+                    (true, false) => t!("reader.version"),
+                    (false, _) => t!("reader.original"),
                 })
         });
         // The picture on top (0.3.3: text – picture – text was
@@ -2683,7 +2732,7 @@ impl Brisa {
                 move |menu, window, cx| {
                     let none = !TextSelection::has_selection(window, cx);
                     menu.action_context(focus.clone()).menu_with_disabled(
-                        "Kopieren",
+                        t!("reader.copy"),
                         Box::new(CopyText),
                         none,
                     )
@@ -2705,7 +2754,7 @@ impl Brisa {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(if self.unread_total > 0 {
-                        format!("Brisa – {} ungelesen", self.unread_total)
+                        t!("title.unread", n = self.unread_total)
                     } else {
                         "Brisa".into()
                     }),
@@ -2988,7 +3037,7 @@ fn news_marks(ix: usize, row: &ArticleRow, cx: &App) -> Vec<AnyElement> {
                 .text_color(color)
                 .font_weight(FontWeight::BOLD)
                 .child(Icon::new(Lucide::Star).size(px(12.)))
-                .when(row.marks.len() < 2, |d| d.child("Wichtig"))
+                .when(row.marks.len() < 2, |d| d.child(t!("nav.important")))
                 .into_any_element(),
         );
     }
@@ -3222,6 +3271,7 @@ impl Render for Brisa {
             .on_action(cx.listener(Self::on_manage_sources))
             .on_action(cx.listener(Self::on_add_category))
             .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(Self::on_toggle_language))
             .on_action(cx.listener(Self::on_import_opml))
             .on_action(cx.listener(Self::on_export_opml))
             .on_action(cx.listener(Self::on_rerate))

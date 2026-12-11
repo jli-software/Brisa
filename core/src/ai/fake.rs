@@ -7,8 +7,9 @@
 //! The title stays as it is. The reading help: „Für dich“ from the rating
 //! (⚪ and news: „Kurz gesagt“ with the facts, news also „Technisch
 //! erklärt“), „Kurz erklärt“ from a few known terms in the text, and as the
-//! reading version the article's own text under German headings (the fake
-//! cannot translate). Titles can be set to be declined or cut off (the
+//! reading version the article's own text under headings (the fake cannot
+//! translate). It answers in German for the German system text, else in
+//! English (0.8.0). Titles can be set to be declined or cut off (the
 //! whole answer, or in the reading version), and an error can be set for
 //! every request.
 
@@ -154,7 +155,7 @@ impl Fake {
         self.tasks.lock().map(|t| t.clone()).unwrap_or_default()
     }
 
-    fn rate(&self, title: &str, products: &[String]) -> (Rating, String) {
+    fn rate(&self, title: &str, products: &[String], de: bool) -> (Rating, String) {
         let lower = title.to_lowercase();
         let product = super::net::hit(title, products);
         let urgent = URGENT.iter().any(|w| lower.contains(w));
@@ -162,23 +163,43 @@ impl Fake {
         match (product, urgent, security) {
             (Some(p), true, _) => (
                 Rating::Critical,
-                format!("Betrifft dich: {p}, wird aktiv ausgenutzt."),
+                if de {
+                    format!("Betrifft dich: {p}, wird aktiv ausgenutzt.")
+                } else {
+                    format!("Affects you: {p}, actively exploited.")
+                },
             ),
             (None, true, _) => (
                 Rating::Critical,
-                "Betrifft dich: aktiv ausgenutzte Lücke, sofort prüfen.".into(),
+                pick(
+                    de,
+                    "Betrifft dich: aktiv ausgenutzte Lücke, sofort prüfen.",
+                    "Affects you: actively exploited vulnerability, check now.",
+                ),
             ),
             (Some(p), false, _) => (
                 Rating::Relevant,
-                format!("Betrifft dich: {p}, wichtig für deine Arbeit."),
+                if de {
+                    format!("Betrifft dich: {p}, wichtig für deine Arbeit.")
+                } else {
+                    format!("Affects you: {p}, matters for your work.")
+                },
             ),
             (None, false, true) => (
                 Rating::Relevant,
-                "Betrifft dich: verbreitete Sicherheitslücke, im Auge behalten.".into(),
+                pick(
+                    de,
+                    "Betrifft dich: verbreitete Sicherheitslücke, im Auge behalten.",
+                    "Affects you: widespread vulnerability, keep an eye on it.",
+                ),
             ),
             (None, false, false) => (
                 Rating::Info,
-                "Allgemeine Meldung ohne Bezug zum Profil.".into(),
+                pick(
+                    de,
+                    "Allgemeine Meldung ohne Bezug zum Profil.",
+                    "General report without reference to the profile.",
+                ),
             ),
         }
     }
@@ -191,55 +212,81 @@ impl Fake {
         products: &[String],
         translate: bool,
         style: Style,
+        de: bool,
     ) {
         let Some(a) = a else {
             return;
         };
         if style == Style::News {
-            out["facts_de"] = json!(facts_of(a));
+            out["facts_de"] = json!(facts_of(a, de));
             let lower = format!("{} {}", a.title, a.text).to_lowercase();
             out["technical_de"] = json!(if TECHNICAL.iter().any(|w| lower.contains(w)) {
-                "Das Modell arbeitet mit einem grösseren Kontextfenster und wurde auf                  öffentlichen Benchmarks gemessen. Gewichte und Architektur nennt der Text                  nicht; die Zahlen stammen vom Hersteller."
+                pick(
+                    de,
+                    "Das Modell arbeitet mit einem grösseren Kontextfenster und wurde auf \
+                     öffentlichen Benchmarks gemessen. Gewichte und Architektur nennt der Text \
+                     nicht; die Zahlen stammen vom Hersteller.",
+                    "The model works with a larger context window and was measured on public \
+                     benchmarks. The text names neither weights nor architecture; the figures \
+                     come from the maker.",
+                )
             } else {
-                ""
+                String::new()
             });
-            out["glossary"] = json!(glossary_of(&format!("{} {}", a.title, a.text)));
+            out["glossary"] = json!(glossary_of(&format!("{} {}", a.title, a.text), de));
             if translate {
-                out["reading_de"] = json!(reading_of(a));
+                out["reading_de"] = json!(reading_of(a, de));
             }
             return;
         }
-        let (rating, _) = self.rate(&a.title, products);
+        let (rating, _) = self.rate(&a.title, products, de);
         let product = super::net::hit(&a.title, products);
-        let assessment = match (rating, product) {
-            (Rating::Critical, Some(p)) => format!(
+        let assessment = match (rating, product, de) {
+            (Rating::Critical, Some(p), true) => format!(
                 "Betrifft dich direkt: Du setzt {p} ein, und die Lücke wird aktiv \
                  ausgenutzt. Heikel sind vor allem Server, die vom Internet erreichbar \
                  sind. Der Text nennt keine betroffenen Versionen; prüfe deine Systeme \
                  und spiele den Patch sofort ein."
             ),
-            (Rating::Critical, None) => "Eine aktiv ausgenutzte Lücke. Der Text nennt \
+            (Rating::Critical, Some(p), false) => format!(
+                "Affects you directly: you use {p}, and the vulnerability is actively \
+                 exploited. Risky are above all servers reachable from the internet. The \
+                 text names no affected versions; check your systems and apply the patch \
+                 now."
+            ),
+            (Rating::Critical, None, true) => "Eine aktiv ausgenutzte Lücke. Der Text nennt \
                  nicht, ob Server oder Clients betroffen sind; prüfe, ob du das Produkt \
                  einsetzt."
                 .into(),
-            (Rating::Relevant, Some(p)) => format!(
+            (Rating::Critical, None, false) => "An actively exploited vulnerability. The \
+                 text does not say whether servers or clients are affected; check whether \
+                 you use the product."
+                .into(),
+            (Rating::Relevant, Some(p), true) => format!(
                 "Betrifft {p}, das du einsetzt, ist aber nicht dringend. Lies nach, ob \
                  deine Version betroffen ist, und plane das Update ein."
             ),
-            (Rating::Relevant, None) => "Eine verbreitete Sicherheitslücke, die dein \
+            (Rating::Relevant, Some(p), false) => format!(
+                "Concerns {p}, which you use, but is not urgent. Read whether your \
+                 version is affected, and plan the update."
+            ),
+            (Rating::Relevant, None, true) => "Eine verbreitete Sicherheitslücke, die dein \
                  Umfeld treffen kann. Im Auge behalten."
                 .into(),
+            (Rating::Relevant, None, false) => "A widespread vulnerability that may hit \
+                 your environment. Keep an eye on it."
+                .into(),
             // „Kurz gesagt“: the facts, no „du“.
-            (Rating::Info, _) => facts_of(a),
+            (Rating::Info, _, _) => facts_of(a, de),
         };
         out["assessment_de"] = json!(assessment);
-        out["glossary"] = json!(glossary_of(&format!("{} {}", a.title, a.text)));
+        out["glossary"] = json!(glossary_of(&format!("{} {}", a.title, a.text), de));
         if translate {
-            out["reading_de"] = json!(reading_of(a));
+            out["reading_de"] = json!(reading_of(a, de));
         }
     }
 
-    fn item(&self, a: &Seen, products: &[String], style: Style) -> serde_json::Value {
+    fn item(&self, a: &Seen, products: &[String], style: Style, de: bool) -> serde_json::Value {
         if style == Style::News {
             let lower = a.title.to_lowercase();
             let important = IMPORTANT.iter().any(|w| lower.contains(w));
@@ -249,10 +296,11 @@ impl Fake {
                 .map(|(mark, _)| mark.key())
                 .take(2)
                 .collect();
-            let reason = if important {
-                "Neues grosses Modell, wichtig für alle, die KI einsetzen."
-            } else {
-                "Kleinere Meldung ohne grosse Tragweite."
+            let reason = match (important, de) {
+                (true, true) => "Neues grosses Modell, wichtig für alle, die KI einsetzen.",
+                (true, false) => "A new large model, important for everyone who uses AI.",
+                (false, true) => "Kleinere Meldung ohne grosse Tragweite.",
+                (false, false) => "A smaller report without much reach.",
             };
             return json!({
                 "id": a.id,
@@ -263,7 +311,7 @@ impl Fake {
                 "topic": topic::topic(&a.title, &a.category).key(),
             });
         }
-        let (rating, reason) = self.rate(&a.title, products);
+        let (rating, reason) = self.rate(&a.title, products, de);
         json!({
             "id": a.id,
             "title_de": a.title,
@@ -300,12 +348,13 @@ impl Provider for Fake {
                 .any(|a| list.iter().any(|p| a.title.to_lowercase().contains(p)))
         };
         let products = profile_products(&task.system);
+        let de = super::prompt::is_german(&task.system);
         let text = match task.kind {
             TaskKind::Ping => "OK".to_string(),
             TaskKind::Overview => json!({
                 "articles": seen
                     .iter()
-                    .map(|a| self.item(a, &products, task.style))
+                    .map(|a| self.item(a, &products, task.style, de))
                     .collect::<Vec<_>>()
             })
             .to_string(),
@@ -317,13 +366,14 @@ impl Provider for Fake {
                     &products,
                     task.translate,
                     task.style,
+                    de,
                 );
                 help.to_string()
             }
             TaskKind::Full => {
                 let mut item = seen
                     .first()
-                    .map(|a| self.item(a, &products, task.style))
+                    .map(|a| self.item(a, &products, task.style, de))
                     .unwrap_or_default();
                 self.help(
                     &mut item,
@@ -331,6 +381,7 @@ impl Provider for Fake {
                     &products,
                     task.translate,
                     task.style,
+                    de,
                 );
                 item.to_string()
             }
@@ -351,49 +402,61 @@ impl Provider for Fake {
     }
 }
 
-/// Terms the fake explains, by a part to look for.
-const TERMS: &[(&str, &str, &str)] = &[
+/// German or English.
+fn pick(de: bool, german: &str, english: &str) -> String {
+    if de { german } else { english }.to_string()
+}
+
+/// Terms the fake explains, by a part to look for: term, German, English.
+const TERMS: &[(&str, &str, &str, &str)] = &[
     (
         "remote code",
         "RCE – Remote Code Execution",
         "Ein Angreifer kann über das Netz eigenen Code auf dem Gerät ausführen.",
+        "An attacker can run their own code on the device over the network.",
     ),
     (
         "zero-day",
         "Zero-Day",
         "Eine Lücke, die Angreifer ausnutzen, bevor es einen Patch dafür gibt.",
+        "A vulnerability attackers exploit before there is a patch for it.",
     ),
     (
         "cve-",
         "CVE",
         "Die weltweit eindeutige Nummer einer bekannten Sicherheitslücke.",
+        "The worldwide unique number of a known vulnerability.",
     ),
     (
         "ransomware",
         "Ransomware",
         "Schadsoftware, die Daten verschlüsselt und für den Schlüssel Lösegeld verlangt.",
+        "Malware that encrypts data and demands a ransom for the key.",
     ),
     (
         "phishing",
         "Phishing",
         "Gefälschte Nachrichten, die zur Eingabe von Passwörtern verleiten sollen.",
+        "Fake messages meant to trick people into entering passwords.",
     ),
 ];
 
 /// Up to three known terms in `text`.
-fn glossary_of(text: &str) -> Vec<serde_json::Value> {
+fn glossary_of(text: &str, de: bool) -> Vec<serde_json::Value> {
     let lower = text.to_lowercase();
     TERMS
         .iter()
-        .filter(|(part, _, _)| lower.contains(part))
+        .filter(|(part, _, _, _)| lower.contains(part))
         .take(3)
-        .map(|(_, term, text)| json!({ "term": term, "text": text }))
+        .map(|(_, term, german, english)| {
+            json!({ "term": term, "text": if de { german } else { english } })
+        })
         .collect()
 }
 
 /// „Kurz gesagt“: the title and the first sentence of the text (the fake
 /// cannot translate).
-fn facts_of(a: &Seen) -> String {
+fn facts_of(a: &Seen, de: bool) -> String {
     let text = a.text.trim();
     let first = text
         .split_inclusive(['.', '!', '?'])
@@ -403,31 +466,48 @@ fn facts_of(a: &Seen) -> String {
     let first: String = first.chars().take(300).collect();
     let title = a.title.trim().trim_end_matches('.');
     if first.is_empty() {
-        format!("{title}. Mehr nennt der Feed nicht.")
+        format!(
+            "{title}. {}",
+            pick(de, "Mehr nennt der Feed nicht.", "The feed says no more.")
+        )
     } else {
         format!("{title}. {first}")
     }
 }
 
-/// The article's own text under German headings: the first paragraph,
-/// then the rest.
-fn reading_of(a: &Seen) -> String {
+/// The article's own text under headings: the first paragraph, then the
+/// rest.
+fn reading_of(a: &Seen, de: bool) -> String {
     let text = a.text.trim();
     if text.is_empty() {
-        return "Der Feed liefert nur den Titel.".into();
+        return pick(
+            de,
+            "Der Feed liefert nur den Titel.",
+            "The feed has only the title.",
+        );
     }
     let (first, rest) = text.split_once("\n\n").unwrap_or((text, ""));
-    let mut out = format!("## Das Wichtigste\n\n{first}");
+    let mut out = format!(
+        "## {}\n\n{first}",
+        pick(de, "Das Wichtigste", "The essentials")
+    );
     if !rest.trim().is_empty() {
-        out.push_str("\n\n## Die Einzelheiten\n\n");
+        out.push_str(&format!(
+            "\n\n## {}\n\n",
+            pick(de, "Die Einzelheiten", "The details")
+        ));
         out.push_str(rest.trim());
     }
     out
 }
 
-/// The products under „Was ich einsetze:“ in the system text.
+/// The products under „Was ich einsetze:“ („What I use:“) in the system
+/// text.
 fn profile_products(system: &str) -> Vec<String> {
-    let Some((_, rest)) = system.split_once("Was ich einsetze:\n") else {
+    let Some((_, rest)) = system
+        .split_once("Was ich einsetze:\n")
+        .or_else(|| system.split_once("What I use:\n"))
+    else {
         return Vec::new();
     };
     rest.lines()
@@ -489,10 +569,13 @@ mod tests {
         let task = Task {
             kind: TaskKind::Overview,
             system: prompt::system(&settings, &["Security".into()]),
-            user: prompt::overview(&[
-                input(1, "Exchange: Lücke wird aktiv ausgenutzt"),
-                input(2, "Neues aus der Forschung"),
-            ]),
+            user: prompt::overview(
+                &[
+                    input(1, "Exchange: Lücke wird aktiv ausgenutzt"),
+                    input(2, "Neues aus der Forschung"),
+                ],
+                true,
+            ),
             ids: vec![1, 2],
             translate: false,
             style: Style::Security,
@@ -511,7 +594,7 @@ mod tests {
         let task = Task {
             kind: TaskKind::Reading,
             system: prompt::system(&settings, &["Security".into()]),
-            user: prompt::reading(&article, false),
+            user: prompt::reading(&article, false, true),
             ids: vec![3],
             translate: true,
             style: Style::Security,
@@ -552,7 +635,7 @@ mod tests {
         let task = Task {
             kind: TaskKind::Overview,
             system: system.clone(),
-            user: prompt::overview(&news),
+            user: prompt::overview(&news, true),
             ids: vec![1, 2],
             translate: false,
             style: Style::News,
@@ -580,7 +663,7 @@ mod tests {
         let task = Task {
             kind: TaskKind::Full,
             system: system.clone(),
-            user: prompt::reading(&news[0], true),
+            user: prompt::reading(&news[0], true, true),
             ids: vec![1],
             translate: true,
             style: Style::News,
@@ -600,7 +683,7 @@ mod tests {
         let task = Task {
             kind: TaskKind::Reading,
             system,
-            user: prompt::reading(&info, false),
+            user: prompt::reading(&info, false, true),
             ids: vec![3],
             translate: false,
             style: Style::Security,

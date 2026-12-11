@@ -259,7 +259,7 @@ pub fn clean_name(name: &str) -> Result<String, String> {
         .take(80)
         .collect();
     if name.is_empty() {
-        Err("Der Name ist leer".into())
+        Err(crate::t!("db.name_empty").into())
     } else {
         Ok(name)
     }
@@ -1295,7 +1295,7 @@ impl Db {
             .name_taken("categories", "name", &name, 0)
             .map_err(fail)?
         {
-            return Err(format!("Die Kategorie „{name}“ gibt es schon"));
+            return Err(crate::t!("db.category_exists", name = name));
         }
         self.conn
             .execute(
@@ -1334,12 +1334,12 @@ impl Db {
         let old = self
             .category_name(id)
             .map_err(fail)?
-            .ok_or("Kategorie nicht gefunden")?;
+            .ok_or(crate::t!("db.category_not_found"))?;
         if self
             .name_taken("categories", "name", &name, id)
             .map_err(fail)?
         {
-            return Err(format!("Die Kategorie „{name}“ gibt es schon"));
+            return Err(crate::t!("db.category_exists", name = name));
         }
         self.conn
             .execute(
@@ -1414,14 +1414,14 @@ impl Db {
     /// URL, or the URL is there already.
     pub fn add_source(&self, category_id: i64, title: &str, url: &str) -> Result<i64, String> {
         let title = clean_name(title)?;
-        let url = crate::links::safe_link(url.trim()).ok_or("Nur http- und https-Adressen")?;
+        let url = crate::links::safe_link(url.trim()).ok_or(crate::t!("error.only_http"))?;
         let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
         if self.source_by_url(&url).map_err(fail)?.is_some() {
-            return Err("Diese Quelle gibt es schon".into());
+            return Err(crate::t!("db.source_exists").into());
         }
         self.category_name(category_id)
             .map_err(fail)?
-            .ok_or("Kategorie nicht gefunden")?;
+            .ok_or(crate::t!("db.category_not_found"))?;
         self.conn
             .execute(
                 "INSERT INTO sources (category_id, title, url, position)

@@ -163,6 +163,9 @@ fn window_ai<'a>(
     ai: &Ai,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Brisa>, &'a mut VisualTestContext) {
+    // German unless a test switches (only this thread: tests run side by
+    // side).
+    brisa_core::i18n::pin_thread(brisa_core::i18n::Lang::De);
     cx.update(|cx| {
         crate::fonts::init(cx);
         gpui_kit::init(cx);
@@ -190,7 +193,7 @@ fn window_ai<'a>(
                     settings_path,
                     keys,
                     provider,
-                    updates: crate::updates::Updates::Off("Test"),
+                    updates: crate::updates::Updates::Off(crate::updates::Why::Disabled),
                     // Tests never open an app (see `tests/ask.rs`).
                     open: Arc::new(|_: &str| Err("Test: nichts öffnen".into())),
                 },
@@ -726,7 +729,7 @@ fn ohne_schluesselbund_klare_meldung_statt_absturz(cx: &mut TestAppContext) {
         assert!(!b.ai.has_key);
         assert_eq!(
             b.ai.no_keyring.as_deref(),
-            Some(brisa_core::secret::NO_KEYRING)
+            Some(brisa_core::secret::no_keyring())
         );
         let (text, alarm) = b.ai_status_text();
         assert!(text.contains("kein Schlüsselbund"), "{text}");
@@ -1533,4 +1536,5 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
 }
 
 mod ask;
+mod language;
 mod sync;

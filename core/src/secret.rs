@@ -11,28 +11,30 @@ pub const SERVICE: &str = "Brisa";
 pub const ANTHROPIC_ACCOUNT: &str = "anthropic-api-key";
 
 /// The keyring by its name on this system, for the settings.
-pub const KEYRING_NAME: &str = if cfg!(target_os = "windows") {
-    "im Schlüsselbund von Windows (Anmeldeinformationsverwaltung)"
-} else if cfg!(target_os = "macos") {
-    "im Schlüsselbund von macOS"
-} else {
-    "im Schlüsselbund des Systems (Secret Service)"
-};
+pub fn keyring_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        crate::t!("keyring.in_windows")
+    } else if cfg!(target_os = "macos") {
+        crate::t!("keyring.in_macos")
+    } else {
+        crate::t!("keyring.in_linux")
+    }
+}
 
 /// What the user can do when there is no keyring. On Linux the Secret
 /// Service is often missing (sway, a bare window manager).
-pub const NO_KEYRING: &str = if cfg!(any(target_os = "windows", target_os = "macos")) {
-    "Der Schlüsselbund des Systems ist nicht erreichbar. Ohne ihn läuft Brisa ohne KI."
-} else {
-    "Kein Schlüsselbund gefunden: Brisa braucht einen Secret Service, z. B. \
-     gnome-keyring oder KeePassXC mit eingeschalteter Secret-Service-Integration, \
-     entsperrt bei der Anmeldung. Ohne ihn läuft Brisa ohne KI."
-};
+pub fn no_keyring() -> &'static str {
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        crate::t!("keyring.unreachable")
+    } else {
+        crate::t!("keyring.missing_linux")
+    }
+}
 
 /// Where the key lives: the system keyring, in tests a memory.
 pub trait KeyStore: Send + Sync {
     /// Whether there is a keyring at all; `Err` explains what is missing
-    /// ([`NO_KEYRING`]).
+    /// ([`no_keyring`]).
     fn available(&self) -> Result<(), String> {
         Ok(())
     }
@@ -58,7 +60,7 @@ impl KeyStore for SystemKeyStore {
         keyring::Entry::store_status()
             .as_ref()
             .map(|_| ())
-            .map_err(|_| NO_KEYRING.to_string())
+            .map_err(|_| no_keyring().to_string())
     }
 
     fn get(&self) -> Result<Option<String>, String> {
@@ -84,13 +86,13 @@ impl KeyStore for SystemKeyStore {
 /// The kind of keyring error, never its contents.
 fn describe(error: keyring::Error) -> String {
     let kind = match error {
-        keyring::Error::NoStorageAccess(_) => "kein Zugriff",
-        keyring::Error::PlatformFailure(_) => "Systemfehler",
-        keyring::Error::NoDefaultStore => "nicht verfügbar",
-        keyring::Error::BadEncoding(_) => "Eintrag unlesbar",
-        _ => "Fehler",
+        keyring::Error::NoStorageAccess(_) => crate::t!("keyring.no_access"),
+        keyring::Error::PlatformFailure(_) => crate::t!("keyring.system_error"),
+        keyring::Error::NoDefaultStore => crate::t!("keyring.unavailable"),
+        keyring::Error::BadEncoding(_) => crate::t!("keyring.bad_entry"),
+        _ => crate::t!("keyring.error"),
     };
-    format!("Schlüsselbund: {kind}")
+    crate::t!("keyring.problem", kind = kind)
 }
 
 /// A key store in memory (tests, screenshots).
@@ -119,14 +121,14 @@ impl MemoryKeyStore {
 
     fn check(&self) -> Result<(), String> {
         self.available()
-            .map_err(|_| "Schlüsselbund: nicht verfügbar".to_string())
+            .map_err(|_| crate::t!("keyring.problem", kind = crate::t!("keyring.unavailable")))
     }
 }
 
 impl KeyStore for MemoryKeyStore {
     fn available(&self) -> Result<(), String> {
         if self.missing {
-            Err(NO_KEYRING.to_string())
+            Err(no_keyring().to_string())
         } else {
             Ok(())
         }
@@ -155,16 +157,16 @@ impl KeyStore for MemoryKeyStore {
 pub fn check_key(key: &str) -> Result<String, &'static str> {
     let key = key.trim();
     if key.is_empty() {
-        return Err("Kein Schlüssel eingegeben");
+        return Err(crate::t!("key.empty"));
     }
     if key.len() < 20 || key.len() > 400 {
-        return Err("Das sieht nicht nach einem API-Schlüssel aus (Länge)");
+        return Err(crate::t!("key.length"));
     }
     if !key.chars().all(|c| c.is_ascii_graphic()) {
-        return Err("Der Schlüssel enthält Leer- oder Sonderzeichen");
+        return Err(crate::t!("key.characters"));
     }
     if !key.starts_with("sk-ant-") {
-        return Err("Anthropic-Schlüssel beginnen mit „sk-ant-“");
+        return Err(crate::t!("key.prefix"));
     }
     Ok(key.to_string())
 }
@@ -187,7 +189,7 @@ mod tests {
     #[test]
     fn ohne_schluesselbund_klare_meldung() {
         let store = MemoryKeyStore::missing();
-        assert_eq!(store.available().unwrap_err(), NO_KEYRING);
+        assert_eq!(store.available().unwrap_err(), no_keyring());
         assert!(store.get().is_err());
         assert!(store.set("sk-ant-test").is_err());
         assert!(MemoryKeyStore::default().available().is_ok());

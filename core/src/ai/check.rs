@@ -124,7 +124,7 @@ struct RawHelp {
 /// `style`. `Err` if the answer is not the JSON of the schema at all.
 pub fn overview(text: &str, asked: &[i64], style: Style) -> Result<Vec<Overview>, String> {
     let raw: RawOverview =
-        serde_json::from_str(text).map_err(|_| "Antwort ist kein gültiges JSON".to_string())?;
+        serde_json::from_str(text).map_err(|_| crate::t!("ai_check.not_json").to_string())?;
     let mut out: Vec<Overview> = Vec::new();
     for item in raw.articles {
         if !asked.contains(&item.id) || out.iter().any(|o| o.id == item.id) {
@@ -141,7 +141,7 @@ pub fn overview(text: &str, asked: &[i64], style: Style) -> Result<Vec<Overview>
 /// asked for (otherwise one in the answer is ignored).
 pub fn reading(text: &str, translate: bool, style: Style) -> Result<Reading, String> {
     let raw: RawHelp =
-        serde_json::from_str(text).map_err(|_| "Antwort ist kein gültiges JSON".to_string())?;
+        serde_json::from_str(text).map_err(|_| crate::t!("ai_check.not_json").to_string())?;
     help(&raw, translate, style)
 }
 
@@ -154,7 +154,7 @@ pub fn full(
     style: Style,
 ) -> Result<(Overview, Reading), String> {
     let raw: RawItem =
-        serde_json::from_str(text).map_err(|_| "Antwort ist kein gültiges JSON".to_string())?;
+        serde_json::from_str(text).map_err(|_| crate::t!("ai_check.not_json").to_string())?;
     full_item(&raw, id, translate, style)
 }
 
@@ -188,9 +188,9 @@ fn full_item(
     style: Style,
 ) -> Result<(Overview, Reading), String> {
     if raw.id != id {
-        return Err("Antwort für einen anderen Artikel".into());
+        return Err(crate::t!("ai_check.other_article").into());
     }
-    let overview = entry(raw, style).ok_or("Überblick unvollständig")?;
+    let overview = entry(raw, style).ok_or(crate::t!("ai_check.overview_incomplete"))?;
     Ok((overview, help(&raw.help, translate, style)?))
 }
 
@@ -203,7 +203,7 @@ fn help(raw: &RawHelp, translate: bool, style: Style) -> Result<Reading, String>
     };
     let assessment = assessment
         .and_then(|s| line(s, MAX_ASSESSMENT_CHARS, false))
-        .ok_or("Einschätzung leer oder zu lang")?;
+        .ok_or(crate::t!("ai_check.assessment_bad"))?;
     let technical = technical.and_then(|s| line(s, MAX_TECHNICAL_CHARS, false));
     let glossary = raw
         .glossary

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.8.0 – 2026-12-11
+
+German and English: every label, message, question and hint in both
+languages.
+
+- **„Sprache“ / Language** in the settings (Allgemein / General): *As the
+  system* · *Deutsch* · *English*. The first start follows the system
+  (German if the preferred language is German, otherwise English). The
+  switch applies at once, without a restart: window, open dialogs, the
+  command palette, key hints, status line. The palette has „Sprache
+  wechseln“ / „Switch language“. The choice stays on the device
+  (`[view] language` in `settings.toml`) and never goes into the sync
+  folder.
+- **AI in the target language:** the „Zielsprache“ / target language (KI /
+  AI page) left empty now follows the interface (was: always German). The
+  instructions to the AI exist in German and English; with English as
+  target, English articles get no reading version and German ones do. The
+  reader says „Deutsche Fassung“ / „English version“ when the AI writes in
+  the interface language, else „Lesefassung“ / „Reading version“. The
+  safety net is unchanged.
+- **Per language:** placeholders, singular and plural, dates and times
+  (`11.12.2026, 14:32` / `11 Dec 2026, 14:32`), francs (`0.42 Fr.` /
+  `CHF 0.42`), the default questions of „Weiterfragen“ / „Ask further“ and
+  their placeholders (`{frage}`, `{titel}` or `{question}`, `{title}`;
+  both work in either language).
+- **Sync files:** the header comments of `einstellungen.toml` and
+  `quellen.toml` are in both languages; the format stays `format = 1`, no
+  key or file name changes.
+- **Not translated:** names of sources and categories (also the start
+  categories), article texts beyond the AI's, logs.
+- **Under the hood:** all texts in `core/locales/de.toml` and `en.toml`
+  (454 keys), read by a small module `core/src/i18n.rs` (`t!`, `tn!`);
+  tests check that both tables have the same keys and placeholders, none
+  empty, no ß, and that every key in the code exists and every key is
+  used. New UI tests in English (status line, settings, the question
+  above the list, „Ask further“, palette) and for switching without a
+  restart; `BRISA_LANG=de|en` picks the language for screenshots.
+- README: section „Language / Sprache“, screenshots in English and German.
+
 ## 0.7.0 – 2026-12-11
 
 Sync folder: the same Brisa on every device.

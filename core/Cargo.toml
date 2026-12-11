@@ -32,6 +32,8 @@ minisign-verify = "0.3.2"
 tar = "0.4.46"
 semver = "1.0.28"
 flate2 = "1.1.11"
+# The system language (already in the build through GPUI).
+sys-locale = "0.3.2"
 
 [dev-dependencies]
 minisign = "0.11.0"

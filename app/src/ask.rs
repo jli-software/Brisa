@@ -8,6 +8,7 @@
 //! the app fills its prompt field, the user sends it there.
 
 use brisa_core::ask::{self as core_ask, Request, Target};
+use brisa_core::t;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -38,7 +39,7 @@ impl Brisa {
         cx: &mut Context<Self>,
     ) {
         let Some(article) = &self.current else {
-            self.status = "Kein Artikel offen".into();
+            self.status = t!("asking.no_article").into();
             cx.notify();
             return;
         };
@@ -69,12 +70,12 @@ impl Brisa {
             settings.send_text,
         );
         self.ask_menu.open = false;
-        self.status = format!("Öffne {} …", request.target).into();
+        self.status = t!("asking.opening", target = request.target).into();
         cx.notify();
         let open = self.open.clone();
         let urls = request.urls.clone();
         let job = cx.background_executor().spawn(async move {
-            let mut last = String::from("keine Adresse");
+            let mut last = t!("asking.no_address").to_string();
             for (ix, url) in urls.iter().enumerate() {
                 match open(url) {
                     Ok(()) => return Ok(ix),
@@ -98,8 +99,7 @@ impl Brisa {
         self.ask_menu.open = open && self.current.is_some();
         if self.ask_menu.open {
             self.ask_menu.target = None;
-            let input = cx
-                .new(|cx| InputState::new(window, cx).placeholder("Eigene Frage … (Enter fragt)"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("asking.own")));
             let events = cx.subscribe_in(&input, window, |this, state, event, _, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     let question = state.read(cx).value().to_string();
@@ -128,18 +128,18 @@ impl Brisa {
             .outline()
             .small()
             .icon(Icon::new(Lucide::MessageCircleQuestionMark))
-            .label("Weiterfragen (a)")
-            .tooltip(format!(
-                "In {} fragen: „{}“",
-                self.settings.ask.default_target().name,
-                self.settings.ask.questions()[0]
+            .label(t!("asking.button"))
+            .tooltip(t!(
+                "asking.button_tip",
+                target = self.settings.ask.default_target().name,
+                question = self.settings.ask.questions()[0]
             ))
             .on_click(cx.listener(|this, _, _, cx| this.ask_ai(None, None, cx)));
         let arrow = Button::new("ask-more")
             .outline()
             .small()
             .icon(IconName::ChevronDown)
-            .tooltip("Ziel und Frage wählen");
+            .tooltip(t!("asking.more_tip"));
         let entity = cx.entity();
         // Above the arrow: the buttons sit low in the reader.
         let menu = Popover::new("ask-menu")
@@ -215,9 +215,9 @@ impl Brisa {
                 })
         });
         let send_text = if settings.send_text {
-            "Mit Artikeltext (gekürzt) · ändern in den Einstellungen"
+            t!("asking.with_text")
         } else {
-            "Titel und Link gehen mit · Profil nie"
+            t!("asking.without_text")
         };
         div()
             .debug_selector(|| "ask-menu".into())
@@ -253,33 +253,37 @@ impl Brisa {
 
 /// The status line after opening: where it went, and what to do.
 fn asked(request: &Request, result: Result<usize, String>, cx: &mut App) -> String {
-    let paste = format!("mit {} einfügen", crate::shortcut("v"));
-    let cut = if request.cut { " · Text gekürzt" } else { "" };
+    let paste = t!("asking.paste", key = crate::shortcut("v"));
+    let cut = if request.cut {
+        format!(" {}", t!("asking.cut"))
+    } else {
+        String::new()
+    };
     match result {
         Ok(_) if request.paste => {
             cx.write_to_clipboard(ClipboardItem::new_string(request.prompt.clone()));
-            format!(
-                "{} geöffnet – Frage in der Zwischenablage, {paste}{cut}",
-                request.target
+            t!(
+                "asking.opened_paste",
+                target = request.target,
+                paste = paste,
+                cut = cut
             )
         }
         Ok(ix) => {
             let web = request.urls.len() > 1 && ix + 1 == request.urls.len();
-            format!(
-                "{} {} – Frage prüfen und senden{cut}",
-                request.target,
-                if web && ix > 0 {
-                    "im Browser geöffnet (keine App gefunden)"
-                } else {
-                    "geöffnet"
-                }
-            )
+            if web && ix > 0 {
+                t!("asking.opened_web", target = request.target, cut = cut)
+            } else {
+                t!("asking.opened", target = request.target, cut = cut)
+            }
         }
         Err(e) => {
             cx.write_to_clipboard(ClipboardItem::new_string(request.prompt.clone()));
-            format!(
-                "{} nicht geöffnet ({e}) – Frage in der Zwischenablage, {paste}",
-                request.target
+            t!(
+                "asking.not_opened",
+                target = request.target,
+                error = e,
+                paste = paste
             )
         }
     }

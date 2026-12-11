@@ -9,13 +9,15 @@ use gpui_kit::*;
 use crate::view::Brisa;
 use crate::{
     AddCategory, AddSource, ExportOpml, FocusSearch, ImportOpml, ManageSources, OpenSettings,
-    Refresh, Rerate, ToggleTheme,
+    Refresh, Rerate, ToggleLanguage, ToggleTheme,
 };
+use brisa_core::t;
 
 /// One command: label, more words it is found by, the key after Ctrl/⌘.
 pub struct Entry {
-    pub label: &'static str,
-    pub words: &'static str,
+    /// In the interface language (asked each time: it can switch).
+    pub label: fn() -> &'static str,
+    pub words: fn() -> &'static str,
     pub key: Option<&'static str>,
     pub action: fn() -> Box<dyn Action>,
 }
@@ -23,62 +25,68 @@ pub struct Entry {
 /// The commands, in this order.
 pub const ENTRIES: &[Entry] = &[
     Entry {
-        label: "Aktualisieren",
-        words: "abrufen neu holen refresh laden",
+        label: || t!("palette.refresh"),
+        words: || t!("palette.refresh_words"),
         key: Some("r"),
         action: || Box::new(Refresh),
     },
     Entry {
-        label: "Quelle hinzufügen",
-        words: "feed rss atom adresse neu abonnieren",
+        label: || t!("palette.add_source"),
+        words: || t!("palette.add_source_words"),
         key: Some("n"),
         action: || Box::new(AddSource),
     },
     Entry {
-        label: "Quellen verwalten",
-        words: "umbenennen löschen verschieben intervall kategorien ordnen",
+        label: || t!("palette.manage"),
+        words: || t!("palette.manage_words"),
         key: None,
         action: || Box::new(ManageSources),
     },
     Entry {
-        label: "Kategorie hinzufügen",
-        words: "neu ordner gruppe",
+        label: || t!("palette.add_category"),
+        words: || t!("palette.add_category_words"),
         key: None,
         action: || Box::new(AddCategory),
     },
     Entry {
-        label: "Suchen",
-        words: "finden suche volltext",
+        label: || t!("palette.search"),
+        words: || t!("palette.search_words"),
         key: Some("f"),
         action: || Box::new(FocusSearch),
     },
     Entry {
-        label: "Einstellungen",
-        words: "optionen profil ki schlüssel stichwörter aufbewahrung",
+        label: || t!("palette.settings"),
+        words: || t!("palette.settings_words"),
         key: Some(","),
         action: || Box::new(OpenSettings),
     },
     Entry {
-        label: "Hell oder dunkel wechseln",
-        words: "theme farbe darstellung hell dunkel modus",
+        label: || t!("palette.theme"),
+        words: || t!("palette.theme_words"),
         key: None,
         action: || Box::new(ToggleTheme),
     },
     Entry {
-        label: "OPML importieren",
-        words: "import datei quellen übernehmen",
+        label: || t!("palette.language"),
+        words: || t!("palette.language_words"),
+        key: None,
+        action: || Box::new(ToggleLanguage),
+    },
+    Entry {
+        label: || t!("palette.import"),
+        words: || t!("palette.import_words"),
         key: None,
         action: || Box::new(ImportOpml),
     },
     Entry {
-        label: "OPML exportieren",
-        words: "export datei quellen sichern",
+        label: || t!("palette.export"),
+        words: || t!("palette.export_words"),
         key: None,
         action: || Box::new(ExportOpml),
     },
     Entry {
-        label: "Neu einstufen",
-        words: "ki bewertung profil nochmals einschätzung",
+        label: || t!("palette.rerate"),
+        words: || t!("palette.rerate_words"),
         key: None,
         action: || Box::new(Rerate),
     },
@@ -109,8 +117,8 @@ pub fn items(ask: Option<&brisa_core::ask::AskSettings>) -> Vec<Item> {
         .iter()
         .enumerate()
         .map(|(ix, e)| Item {
-            label: e.label.into(),
-            words: e.words.into(),
+            label: (e.label)().into(),
+            words: (e.words)().into(),
             key: e.key,
             run: Run::Entry(ix),
         })
@@ -124,7 +132,7 @@ pub fn items(ask: Option<&brisa_core::ask::AskSettings>) -> Vec<Item> {
             for question in ask.questions() {
                 out.push(Item {
                     label: format!("{}: {question}", target.name).into(),
-                    words: "weiterfragen ki fragen erklären chat app".into(),
+                    words: t!("palette.ask_words").into(),
                     key: None,
                     run: Run::Ask {
                         target: target.key.clone(),
@@ -228,7 +236,7 @@ impl Render for PaletteView {
         Command::new(&self.state)
             .items(items)
             .filterable(false)
-            .placeholder("Befehl suchen …")
+            .placeholder(t!("palette.placeholder"))
             .bordered(false)
             .large()
             .max_h(px(420.))
@@ -236,7 +244,7 @@ impl Render for PaletteView {
                 div()
                     .p_3()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Kein passender Befehl")
+                    .child(t!("palette.empty"))
             })
             .on_query(move |query, _, cx| {
                 let _ = query_owner.update(cx, |this, cx| {

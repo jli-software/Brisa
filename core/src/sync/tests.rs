@@ -451,6 +451,38 @@ fn kein_schluessel_im_ordner() {
 }
 
 #[test]
+fn sprache_bleibt_auf_dem_geraet() {
+    use crate::i18n::Lang;
+    use crate::settings::LanguageChoice;
+    let (_tmp, root) = folder();
+    let mut a = Device::new("mac", A_SOURCES);
+    a.settings
+        .view
+        .set_language(LanguageChoice::Fixed(Lang::En));
+    a.settings.ai.products = vec![s("Exchange")];
+    let r = a.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let all = all_text(&root);
+    assert!(!all.contains("language = "), "{all}");
+    let mut b = Device::new("laptop", &[]);
+    b.settings
+        .view
+        .set_language(LanguageChoice::Fixed(Lang::De));
+    let r = b.sync(&root, Mode::Adopt);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(b.settings.ai.products, ["Exchange"]);
+    assert_eq!(
+        b.settings.view.language(),
+        LanguageChoice::Fixed(Lang::De),
+        "bleibt"
+    );
+    // Und zurück: a behält Englisch.
+    let r = a.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(a.settings.view.language(), LanguageChoice::Fixed(Lang::En));
+}
+
+#[test]
 fn gelesen_kommt_auf_dem_anderen_geraet_an() {
     let (_tmp, root) = folder();
     let mut a = Device::new("mac", A_SOURCES);

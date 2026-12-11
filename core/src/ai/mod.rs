@@ -60,12 +60,12 @@ impl Rating {
         Rating::ALL.into_iter().find(|r| r.key() == key)
     }
 
-    /// German name for the interface.
+    /// Name for the interface.
     pub fn label(self) -> &'static str {
         match self {
-            Rating::Critical => "Brisant",
-            Rating::Relevant => "Relevant",
-            Rating::Info => "Info",
+            Rating::Critical => crate::t!("rating.critical"),
+            Rating::Relevant => crate::t!("rating.relevant"),
+            Rating::Info => crate::t!("rating.info"),
         }
     }
 
@@ -121,15 +121,15 @@ impl Mark {
         Mark::ALL.into_iter().find(|m| m.key() == key.trim())
     }
 
-    /// German name for the interface.
+    /// Name for the interface.
     pub fn label(self) -> &'static str {
         match self {
-            Mark::NewModel => "Neues Modell",
-            Mark::Feature => "Neue Funktion",
-            Mark::Research => "Forschung",
-            Mark::Security => "Sicherheit",
-            Mark::Business => "Firmen & Geld",
-            Mark::Law => "Recht",
+            Mark::NewModel => crate::t!("mark.new_model"),
+            Mark::Feature => crate::t!("mark.feature"),
+            Mark::Research => crate::t!("mark.research"),
+            Mark::Security => crate::t!("mark.security"),
+            Mark::Business => crate::t!("mark.business"),
+            Mark::Law => crate::t!("mark.law"),
         }
     }
 
@@ -165,14 +165,14 @@ pub fn same_language(
     title: &str,
     content: &str,
 ) -> bool {
-    if !settings.is_german() {
+    let Some(target) = settings.target_code() else {
         return false;
-    }
+    };
     match language {
-        Some(language) => language == "de",
+        Some(language) => language == target,
         None => {
             let start: String = content.chars().take(1_500).collect();
-            crate::feed::guess_language(&format!("{title}\n{start}")).as_deref() == Some("de")
+            crate::feed::guess_language(&format!("{title}\n{start}")).as_deref() == Some(target)
         }
     }
 }
@@ -284,9 +284,9 @@ pub fn estimate_chf(articles: usize) -> f64 {
 /// Francs for the interface: `0.42 Fr.`, below a rappen `< 0.01 Fr.`.
 pub fn francs(value: f64) -> String {
     if value > 0.0 && value < 0.005 {
-        "< 0.01 Fr.".into()
+        crate::t!("money.below_rappen").into()
     } else {
-        format!("{value:.2} Fr.")
+        crate::t!("money.francs", value = format!("{value:.2}"))
     }
 }
 
@@ -552,17 +552,17 @@ impl AiError {
     /// For the status line and the settings.
     pub fn describe(&self) -> String {
         match self {
-            AiError::Unauthorized => "Schlüssel ungültig".into(),
-            AiError::Forbidden => "Schlüssel ohne Berechtigung".into(),
-            AiError::NoCredit => "kein Guthaben in der Claude Console".into(),
-            AiError::SpendLimit => "Ausgabenlimit der Claude Console erreicht".into(),
-            AiError::RateLimited { .. } => "zu viele Anfragen, wartet".into(),
-            AiError::Busy { status, .. } => format!("Anthropic überlastet (HTTP {status}), wartet"),
+            AiError::Unauthorized => crate::t!("ai_error.unauthorized").into(),
+            AiError::Forbidden => crate::t!("ai_error.forbidden").into(),
+            AiError::NoCredit => crate::t!("ai_error.no_credit").into(),
+            AiError::SpendLimit => crate::t!("ai_error.spend_limit").into(),
+            AiError::RateLimited { .. } => crate::t!("ai_error.rate_limited").into(),
+            AiError::Busy { status, .. } => crate::t!("ai_error.busy", status = status),
             AiError::Rejected { status, message } => {
-                format!("Anfrage abgelehnt (HTTP {status}): {message}")
+                crate::t!("ai_error.rejected", status = status, message = message)
             }
-            AiError::Network(e) => format!("keine Verbindung ({e})"),
-            AiError::BadResponse(e) => format!("unerwartete Antwort ({e})"),
+            AiError::Network(e) => crate::t!("ai_error.network", error = e),
+            AiError::BadResponse(e) => crate::t!("ai_error.bad_response", error = e),
         }
     }
 }

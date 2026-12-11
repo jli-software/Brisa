@@ -119,7 +119,7 @@ impl Updater {
     /// The real updater: Brisa's repository and key, this build's version
     /// and platform.
     pub fn new(prerelease: bool) -> Result<Self, String> {
-        let platform = Platform::current().ok_or("Für diese Plattform gibt es keine Updates")?;
+        let platform = Platform::current().ok_or(crate::t!("update.no_platform"))?;
         Self::with(REPO_API, PUBLIC_KEY, crate::VERSION, prerelease, platform)
     }
 
@@ -131,8 +131,8 @@ impl Updater {
         prerelease: bool,
         platform: Platform,
     ) -> Result<Self, String> {
-        let key = PublicKey::from_base64(public_key)
-            .map_err(|_| "Öffentlicher Schlüssel für Updates fehlt oder ist ungültig")?;
+        let key =
+            PublicKey::from_base64(public_key).map_err(|_| crate::t!("update.bad_public_key"))?;
         let current = Version::parse(current).map_err(|e| format!("Version {current}: {e}"))?;
         let client = reqwest::blocking::Client::builder()
             .user_agent(crate::user_agent())
@@ -183,10 +183,10 @@ impl Updater {
         let name = self.platform.asset();
         let package = release
             .asset(name)
-            .ok_or_else(|| format!("{name} fehlt im Release"))?;
+            .ok_or_else(|| crate::t!("update.missing_in_release", name = name))?;
         let signature = release
             .asset(&format!("{name}.minisig"))
-            .ok_or_else(|| format!("Signatur zu {name} fehlt"))?;
+            .ok_or_else(|| crate::t!("update.signature_missing", name = name))?;
         let signature = self.get(&signature.url, MAX_SMALL)?;
         let bytes = self.get(&package.url, MAX_PACKAGE)?;
         verify(&self.key, &bytes, &signature, &release.version, name)?;
@@ -194,12 +194,13 @@ impl Updater {
     }
 
     fn get_text(&self, url: &str) -> Result<String, String> {
-        String::from_utf8(self.get(url, MAX_SMALL)?).map_err(|_| "Antwort ist kein Text".into())
+        String::from_utf8(self.get(url, MAX_SMALL)?)
+            .map_err(|_| crate::t!("update.not_text").into())
     }
 
     fn get(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
         if crate::links::safe_link(url).is_none() {
-            return Err("Nur http- und https-Adressen".into());
+            return Err(crate::t!("error.only_http").into());
         }
         let response = self
             .client
@@ -211,11 +212,11 @@ impl Updater {
             .send()
             .map_err(|e| {
                 if e.is_timeout() {
-                    "Zeitüberschreitung".to_string()
+                    crate::t!("fetch.timeout").to_string()
                 } else if e.is_connect() {
-                    "Keine Verbindung".to_string()
+                    crate::t!("fetch.no_connection").to_string()
                 } else {
-                    format!("Anfrage: {e}")
+                    crate::t!("update.request", error = e)
                 }
             })?;
         let status = response.status();
@@ -223,15 +224,15 @@ impl Updater {
             return Err(format!("HTTP {}", status.as_u16()));
         }
         if response.content_length().is_some_and(|n| n > max) {
-            return Err("Antwort zu gross".into());
+            return Err(crate::t!("update.too_large").into());
         }
         let mut body = Vec::new();
         response
             .take(max + 1)
             .read_to_end(&mut body)
-            .map_err(|e| format!("Lesen: {e}"))?;
+            .map_err(|e| crate::t!("update.reading", error = e))?;
         if body.len() as u64 > max {
-            return Err("Antwort zu gross".into());
+            return Err(crate::t!("update.too_large").into());
         }
         Ok(body)
     }
@@ -251,13 +252,17 @@ pub fn verify(
     version: &Version,
     asset: &str,
 ) -> Result<(), String> {
-    let text = std::str::from_utf8(signature).map_err(|_| "Signatur unlesbar")?;
-    let signature = Signature::decode(text).map_err(|_| "Signatur unlesbar")?;
+    let text =
+        std::str::from_utf8(signature).map_err(|_| crate::t!("update.signature_unreadable"))?;
+    let signature =
+        Signature::decode(text).map_err(|_| crate::t!("update.signature_unreadable"))?;
     key.verify(bytes, &signature, false)
-        .map_err(|_| format!("Signatur von {asset} ungültig – nichts installiert"))?;
+        .map_err(|_| crate::t!("update.signature_invalid", asset = asset))?;
     if signature.trusted_comment() != trusted_comment(version, asset) {
-        return Err(format!(
-            "Signatur von {asset} gehört nicht zu Version {version} – nichts installiert"
+        return Err(crate::t!(
+            "update.signature_other_version",
+            asset = asset,
+            version = version
         ));
     }
     Ok(())
@@ -317,25 +322,47 @@ pub fn installed_exe() -> Option<PathBuf> {
 /// source (`target/debug`, `target/release` of a Cargo project), a folder
 /// Brisa cannot write to (e.g. `Program Files`), or a Mac binary outside
 /// `Brisa.app`.
-pub fn skip_reason(platform: Platform, exe: &Path) -> Option<&'static str> {
+pub fn skip_reason(platform: Platform, exe: &Path) -> Option<Skip> {
     let built = exe.ancestors().any(|dir| {
         dir.file_name().is_some_and(|n| n == "target")
             && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file())
     });
     if built {
-        return Some("selbst gebaut (cargo)");
+        return Some(Skip::SelfBuilt);
     }
     let dir = match platform {
         Platform::MacosArm64 => match app_bundle(exe) {
             Some(bundle) => bundle.parent()?.to_path_buf(),
-            None => return Some("nicht in Brisa.app"),
+            None => return Some(Skip::NotInApp),
         },
         _ => exe.parent()?.to_path_buf(),
     };
     if !writable(&dir) {
-        return Some("Ordner nicht beschreibbar");
+        return Some(Skip::NotWritable);
     }
     None
+}
+
+/// Why this binary is not replaced (see [`skip_reason`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// Built with cargo, in a project's `target`.
+    SelfBuilt,
+    /// On the Mac outside of `Brisa.app`.
+    NotInApp,
+    /// The folder cannot be written.
+    NotWritable,
+}
+
+impl Skip {
+    /// In the interface language (asked each time: it can switch).
+    pub fn describe(self) -> &'static str {
+        match self {
+            Skip::SelfBuilt => crate::t!("update.self_built"),
+            Skip::NotInApp => crate::t!("update.not_in_app"),
+            Skip::NotWritable => crate::t!("update.folder_not_writable"),
+        }
+    }
 }
 
 fn writable(dir: &Path) -> bool {
@@ -368,7 +395,7 @@ pub fn install(platform: Platform, package: &[u8], exe: &Path) -> Result<(), Str
 /// Linux: the `brisa` inside the tarball, renamed over `exe`.
 fn install_binary(package: &[u8], exe: &Path) -> Result<(), String> {
     let binary = file_in_tar(package, "brisa")?;
-    let dir = exe.parent().ok_or("Ordner fehlt")?;
+    let dir = exe.parent().ok_or(crate::t!("update.folder_missing"))?;
     let new = dir.join(".brisa.update");
     std::fs::write(&new, &binary).map_err(|e| format!("{}: {e}", new.display()))?;
     make_executable(&new)?;
@@ -380,18 +407,18 @@ fn install_binary(package: &[u8], exe: &Path) -> Result<(), String> {
 
 /// macOS: the new `Brisa.app` next to the running one, then swapped.
 fn install_bundle(package: &[u8], exe: &Path) -> Result<(), String> {
-    let bundle = app_bundle(exe).ok_or("nicht in Brisa.app")?;
-    let parent = bundle.parent().ok_or("Ordner fehlt")?;
+    let bundle = app_bundle(exe).ok_or(crate::t!("update.not_in_app"))?;
+    let parent = bundle.parent().ok_or(crate::t!("update.folder_missing"))?;
     let stage = parent.join(".brisa-update");
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
     let result = (|| {
         tar::Archive::new(flate2::read::GzDecoder::new(package))
             .unpack(&stage)
-            .map_err(|e| format!("Paket entpacken: {e}"))?;
+            .map_err(|e| crate::t!("update.unpack", error = e))?;
         let new = stage.join("Brisa.app");
         if !new.join("Contents/MacOS/brisa").is_file() {
-            return Err("Brisa.app fehlt im Paket".to_string());
+            return Err(crate::t!("update.app_missing").to_string());
         }
         let old = old_bundle(&bundle);
         let _ = std::fs::remove_dir_all(&old);
@@ -409,9 +436,9 @@ fn install_bundle(package: &[u8], exe: &Path) -> Result<(), String> {
 /// Windows: `brisa.exe` → `brisa.old.exe`, the new one as `brisa.exe`.
 fn install_exe(package: &[u8], exe: &Path) -> Result<(), String> {
     if !package.starts_with(b"MZ") {
-        return Err("brisa.exe ist kein Programm".into());
+        return Err(crate::t!("update.exe_not_program").into());
     }
-    let dir = exe.parent().ok_or("Ordner fehlt")?;
+    let dir = exe.parent().ok_or(crate::t!("update.folder_missing"))?;
     let new = dir.join("brisa.new.exe");
     let old = old_exe(exe);
     std::fs::write(&new, package).map_err(|e| format!("{}: {e}", new.display()))?;
@@ -463,9 +490,11 @@ pub fn clean_up(platform: Platform, exe: &Path) {
 /// The file named `name` (any folder) inside a `.tar.gz`.
 fn file_in_tar(package: &[u8], name: &str) -> Result<Vec<u8>, String> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(package));
-    let entries = archive.entries().map_err(|e| format!("Paket: {e}"))?;
+    let entries = archive
+        .entries()
+        .map_err(|e| crate::t!("update.package", error = e))?;
     for entry in entries {
-        let mut entry = entry.map_err(|e| format!("Paket: {e}"))?;
+        let mut entry = entry.map_err(|e| crate::t!("update.package", error = e))?;
         let is_it = entry.header().entry_type().is_file()
             && entry
                 .path()
@@ -475,11 +504,11 @@ fn file_in_tar(package: &[u8], name: &str) -> Result<Vec<u8>, String> {
             let mut bytes = Vec::new();
             entry
                 .read_to_end(&mut bytes)
-                .map_err(|e| format!("Paket: {e}"))?;
+                .map_err(|e| crate::t!("update.package", error = e))?;
             return Ok(bytes);
         }
     }
-    Err(format!("{name} fehlt im Paket"))
+    Err(crate::t!("update.missing_in_package", name = name))
 }
 
 #[cfg(unix)]

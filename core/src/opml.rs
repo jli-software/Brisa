@@ -26,7 +26,7 @@ pub struct Feed {
 /// Reads an OPML file. `Err` if it is no OPML or names no feed.
 pub fn parse(text: &str) -> Result<Vec<Folder>, String> {
     if !text.to_ascii_lowercase().contains("<opml") {
-        return Err("Keine OPML-Datei".into());
+        return Err(crate::t!("opml.not_opml").into());
     }
     let mut folders: Vec<Folder> = Vec::new();
     // Open outlines: `Some(name)` a folder, `None` a feed written with a
@@ -75,7 +75,7 @@ pub fn parse(text: &str) -> Result<Vec<Folder>, String> {
         }
     }
     if folders.iter().all(|f| f.feeds.is_empty()) {
-        return Err("Die Datei enthält keine Feeds".into());
+        return Err(crate::t!("opml.no_feeds").into());
     }
     Ok(folders)
 }

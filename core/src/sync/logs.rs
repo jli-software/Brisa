@@ -239,13 +239,13 @@ impl Logs {
 
     fn scan_file(&mut self, path: &Path, ai: bool) -> Result<(), String> {
         let len = std::fs::metadata(path)
-            .map_err(|e| format!("{} nicht lesbar: {e}", files::name(path)))?
+            .map_err(|e| crate::t!("file.unreadable", file = files::name(path), error = e))?
             .len();
         if len > files::MAX_LOG_BYTES {
-            return Err(format!(
-                "{} ist zu gross ({} MB) und wird übersprungen",
-                files::name(path),
-                len >> 20
+            return Err(crate::t!(
+                "sync.log_too_large",
+                file = files::name(path),
+                mb = len >> 20
             ));
         }
         let mark = self.files.entry(path.to_path_buf()).or_default();
@@ -257,13 +257,13 @@ impl Logs {
             return Ok(());
         }
         let mut file = std::fs::File::open(path)
-            .map_err(|e| format!("{} nicht lesbar: {e}", files::name(path)))?;
+            .map_err(|e| crate::t!("file.unreadable", file = files::name(path), error = e))?;
         file.seek(SeekFrom::Start(mark.offset))
             .map_err(|e| format!("{}: {e}", files::name(path)))?;
         let mut bytes = Vec::with_capacity((len - mark.offset) as usize);
         file.take(len - mark.offset)
             .read_to_end(&mut bytes)
-            .map_err(|e| format!("{} nicht lesbar: {e}", files::name(path)))?;
+            .map_err(|e| crate::t!("file.unreadable", file = files::name(path), error = e))?;
         let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
             return Ok(());
         };
@@ -345,7 +345,9 @@ impl Logs {
     ) -> Result<(), String> {
         let mut by_file: HashMap<PathBuf, String> = HashMap::new();
         for e in events {
-            let Some(key) = key_of(db, e.article_id).map_err(|e| format!("Datenbank: {e}"))? else {
+            let Some(key) =
+                key_of(db, e.article_id).map_err(|e| crate::t!("error.database", error = e))?
+            else {
                 continue;
             };
             self.note_read(key.clone(), e.at, e.read);
@@ -399,7 +401,7 @@ impl Logs {
         if self.ai.is_empty() {
             return Ok(0);
         }
-        let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+        let fail = |e: rusqlite::Error| crate::t!("error.database", error = e);
         let since = now - KEEP_DAYS * 86_400;
         let rows: Vec<AiNeed> = {
             let mut stmt = db
@@ -501,7 +503,7 @@ impl Logs {
         since: i64,
         now: i64,
     ) -> Result<(usize, i64), String> {
-        let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+        let fail = |e: rusqlite::Error| crate::t!("error.database", error = e);
         let mut stmt = db
             .conn()
             .prepare(
@@ -640,7 +642,7 @@ type AiNeed = (i64, String, String, String, String, Option<String>, String);
 /// Articles of the last days: published or fetched since `since` (a feed
 /// may carry old dates; what was fetched recently still counts): (id, key, read).
 fn keys(db: &Db, since: i64) -> Result<Vec<(i64, String, bool)>, String> {
-    let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+    let fail = |e: rusqlite::Error| crate::t!("error.database", error = e);
     let mut stmt = db
         .conn()
         .prepare(
@@ -662,7 +664,7 @@ fn keys(db: &Db, since: i64) -> Result<Vec<(i64, String, bool)>, String> {
 
 /// Applies read status from the folder (in one go).
 pub fn apply_reads(db: &mut Db, updates: &[(i64, bool)]) -> Result<(), String> {
-    let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+    let fail = |e: rusqlite::Error| crate::t!("error.database", error = e);
     let tx = db.conn_mut().transaction().map_err(fail)?;
     {
         let mut stmt = tx

@@ -21,10 +21,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Lang;
 use crate::topic::{self, Topic};
 
-/// Default target language of the AI.
-pub const DEFAULT_LANGUAGE: &str = "Deutsch";
+/// Default target language of the AI: empty, the interface's language
+/// (0.8.0; before: always „Deutsch“).
+pub const DEFAULT_LANGUAGE: &str = "";
 /// Default monthly budget for the AI, in Swiss francs.
 pub const DEFAULT_BUDGET_CHF: f64 = 5.0;
 /// Highest budget the settings accept (a typo like 500 should not pass).
@@ -74,11 +76,11 @@ impl Style {
         Style::ALL.into_iter().find(|s| s.key() == key.trim())
     }
 
-    /// German name for the interface and the AI.
+    /// Name for the interface.
     pub fn label(self) -> &'static str {
         match self {
-            Style::Security => "Sicherheit",
-            Style::News => "News",
+            Style::Security => crate::t!("style.security"),
+            Style::News => crate::t!("style.news"),
         }
     }
 
@@ -167,9 +169,61 @@ impl Appearance {
 
     pub fn label(self) -> &'static str {
         match self {
-            Appearance::System => "Wie das System",
-            Appearance::Light => "Hell",
-            Appearance::Dark => "Dunkel",
+            Appearance::System => crate::t!("appearance.system"),
+            Appearance::Light => crate::t!("appearance.light"),
+            Appearance::Dark => crate::t!("appearance.dark"),
+        }
+    }
+}
+
+/// The interface language: as the system, or a fixed one (0.8.0).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LanguageChoice {
+    #[default]
+    System,
+    Fixed(Lang),
+}
+
+impl LanguageChoice {
+    pub const ALL: [LanguageChoice; 3] = [
+        LanguageChoice::System,
+        LanguageChoice::Fixed(Lang::De),
+        LanguageChoice::Fixed(Lang::En),
+    ];
+
+    /// The value in `settings.toml`: empty or a language code.
+    pub fn key(self) -> &'static str {
+        match self {
+            LanguageChoice::System => "",
+            LanguageChoice::Fixed(lang) => lang.code(),
+        }
+    }
+
+    /// Unknown values are the default (as the system).
+    pub fn from_key(key: &str) -> LanguageChoice {
+        match key.trim() {
+            "" => LanguageChoice::System,
+            code => Lang::ALL
+                .into_iter()
+                .find(|l| l.code() == code)
+                .map_or(LanguageChoice::System, LanguageChoice::Fixed),
+        }
+    }
+
+    /// For the interface: „Wie das System“, then the languages by their
+    /// own names.
+    pub fn label(self) -> &'static str {
+        match self {
+            LanguageChoice::System => crate::t!("appearance.system"),
+            LanguageChoice::Fixed(lang) => lang.name(),
+        }
+    }
+
+    /// The language this means on this device.
+    pub fn resolve(self) -> Lang {
+        match self {
+            LanguageChoice::System => crate::i18n::system(),
+            LanguageChoice::Fixed(lang) => lang,
         }
     }
 }
@@ -180,9 +234,20 @@ impl Appearance {
 pub struct ViewSettings {
     /// [`Appearance::key`]: `system`, `light` or `dark`.
     pub theme: String,
+    /// [`LanguageChoice::key`]: empty (as the system), `de` or `en`. Kept
+    /// per device: never in the sync folder (decided 11.12.2026).
+    pub language: String,
 }
 
 impl ViewSettings {
+    pub fn language(&self) -> LanguageChoice {
+        LanguageChoice::from_key(&self.language)
+    }
+
+    pub fn set_language(&mut self, choice: LanguageChoice) {
+        self.language = choice.key().to_string();
+    }
+
     pub fn appearance(&self) -> Appearance {
         Appearance::from_key(&self.theme)
     }
@@ -249,7 +314,13 @@ impl FeedSettings {
 
     /// A number of days from the settings field (0 allowed), in range.
     pub fn parse_days(text: &str) -> Option<u32> {
-        let value: u32 = text.trim().trim_end_matches("Tage").trim().parse().ok()?;
+        let value: u32 = text
+            .trim()
+            .trim_end_matches("Tage")
+            .trim_end_matches("days")
+            .trim()
+            .parse()
+            .ok()?;
         (value <= MAX_DAYS).then_some(value)
     }
 }
@@ -277,7 +348,8 @@ impl Default for UpdateSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
-    /// Language of titles, reasons and summaries („Deutsch“).
+    /// Language of titles, reasons and summaries („Deutsch“, „English“);
+    /// empty: the interface's language ([`Self::target`]).
     pub language: String,
     /// „Was ich einsetze“: one product per entry.
     pub products: Vec<String>,
@@ -307,10 +379,31 @@ impl Default for AiSettings {
 }
 
 impl AiSettings {
+    /// The target language as the AI reads it: the setting, or the
+    /// interface's language by its own name.
+    pub fn target(&self) -> String {
+        match self.language.trim() {
+            "" => crate::i18n::lang().name().to_string(),
+            l => l.to_string(),
+        }
+    }
+
+    /// The target language as a code, if Brisa knows it (`de`, `en`):
+    /// articles in it keep their title and get no reading version.
+    pub fn target_code(&self) -> Option<&'static str> {
+        let l = self.target().to_lowercase();
+        if l.starts_with("deutsch") || l.starts_with("german") || l == "de" {
+            Some("de")
+        } else if l.starts_with("english") || l.starts_with("englisch") || l == "en" {
+            Some("en")
+        } else {
+            None
+        }
+    }
+
     /// The target language is German: German sources keep their title.
     pub fn is_german(&self) -> bool {
-        let l = self.language.trim().to_lowercase();
-        l.is_empty() || l.starts_with("deutsch") || l.starts_with("german") || l == "de"
+        self.target_code() == Some("de")
     }
 
     /// How the AI prepares the articles of `category`.
@@ -446,9 +539,13 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => toml::from_str(&text)
             .map(|s: Settings| s.sanitized())
-            .map_err(|e| format!("{} ist fehlerhaft: {}", path.display(), e.message())),
+            .map_err(|e| crate::t!("file.broken", file = path.display(), error = e.message())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
-        Err(e) => Err(format!("{} nicht lesbar: {e}", path.display())),
+        Err(e) => Err(crate::t!(
+            "file.unreadable",
+            file = path.display(),
+            error = e
+        )),
     }
 }
 
@@ -458,9 +555,11 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     let text = to_toml(settings);
     if text.trim().is_empty() {
         return match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("{} nicht löschbar: {e}", path.display()))
-            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::t!(
+                "file.undeletable",
+                file = path.display(),
+                error = e
+            )),
             _ => Ok(()),
         };
     }
@@ -469,8 +568,10 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     }
     // Write next to it first: a crash never leaves half a file.
     let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{} nicht schreibbar: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{} nicht schreibbar: {e}", path.display()))
+    std::fs::write(&tmp, text)
+        .map_err(|e| crate::t!("file.unwritable", file = tmp.display(), error = e))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| crate::t!("file.unwritable", file = path.display(), error = e))
 }
 
 /// The TOML text with only the differences.
@@ -533,12 +634,20 @@ pub fn to_toml(settings: &Settings) -> String {
     if !update.is_empty() {
         root.insert("update".into(), toml::Value::Table(update));
     }
+    let mut view = toml::Table::new();
     if settings.view.appearance() != Appearance::default() {
-        let mut view = toml::Table::new();
         view.insert(
             "theme".into(),
             settings.view.appearance().key().to_string().into(),
         );
+    }
+    if settings.view.language() != LanguageChoice::default() {
+        view.insert(
+            "language".into(),
+            settings.view.language().key().to_string().into(),
+        );
+    }
+    if !view.is_empty() {
         root.insert("view".into(), toml::Value::Table(view));
     }
     let feed_defaults = FeedSettings::default();
@@ -591,9 +700,7 @@ impl Settings {
     /// Values a hand-edited file may have wrong, brought back in range.
     fn sanitized(mut self) -> Self {
         let ai = &mut self.ai;
-        if ai.language.trim().is_empty() {
-            ai.language = DEFAULT_LANGUAGE.into();
-        }
+        ai.language = ai.language.trim().to_string();
         ai.products = AiSettings::parse_products(&ai.products.join("\n"));
         ai.keywords = AiSettings::parse_products(&ai.keywords.join("\n"));
         if !ai.budget_chf.is_finite() || ai.budget_chf < 0.0 {
@@ -613,6 +720,8 @@ impl Settings {
         }
         let view = Appearance::from_key(&self.view.theme);
         self.view.set_appearance(view);
+        let language = LanguageChoice::from_key(&self.view.language);
+        self.view.set_language(language);
         let f = &mut self.feeds;
         f.interval_min = f.interval_min.clamp(MIN_INTERVAL_MIN, MAX_INTERVAL_MIN);
         f.first_read_days = f.first_read_days.min(MAX_DAYS);
@@ -697,7 +806,7 @@ mod tests {
         )
         .unwrap();
         let s = load(&path).unwrap();
-        assert_eq!(s.ai.language, "Deutsch");
+        assert_eq!(s.ai.language, "", "leer: wie die Oberfläche");
         assert_eq!(s.ai.budget_chf, 5.0);
         assert_eq!(s.ai.products, ["Exchange"]);
     }

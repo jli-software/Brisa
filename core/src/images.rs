@@ -272,19 +272,23 @@ pub fn hash(url: &str) -> String {
 /// Decodes an image Brisa accepts: JPEG, PNG, WebP, GIF (first frame);
 /// with `icon` also ICO. Never SVG. Checks the size before decoding.
 pub fn decode(bytes: &[u8], icon: bool) -> Result<DynamicImage, String> {
-    let format = image::guess_format(bytes).map_err(|_| "Kein bekanntes Bildformat".to_string())?;
+    let format =
+        image::guess_format(bytes).map_err(|_| crate::t!("image.unknown_format").to_string())?;
     let allowed = matches!(
         format,
         ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif
     ) || (icon && format == ImageFormat::Ico);
     if !allowed {
-        return Err(format!("Bildformat {format:?} nicht erlaubt"));
+        return Err(crate::t!(
+            "image.format_not_allowed",
+            format = format!("{format:?}")
+        ));
     }
     let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
         .into_dimensions()
-        .map_err(|e| format!("Bild unlesbar: {e}"))?;
+        .map_err(|e| crate::t!("image.unreadable", error = e))?;
     if width > MAX_SIDE || height > MAX_SIDE || width as u64 * height as u64 > MAX_PIXELS {
-        return Err(format!("Bild zu gross ({width}×{height})"));
+        return Err(crate::t!("image.too_large", width = width, height = height));
     }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
@@ -292,17 +296,19 @@ pub fn decode(bytes: &[u8], icon: bool) -> Result<DynamicImage, String> {
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_PIXELS * 4 + 64 * 1024 * 1024);
     reader.limits(limits);
-    reader.decode().map_err(|e| format!("Bild unlesbar: {e}"))
+    reader
+        .decode()
+        .map_err(|e| crate::t!("image.unreadable", error = e))
 }
 
 /// Shrinks to the two copies and writes them (small first, large last: a
 /// large file means both are there).
 pub fn store_article_image(cache: &Cache, url: &str, image: &DynamicImage) -> Result<(), String> {
     if image.width() < MIN_SIDE || image.height() < MIN_SIDE {
-        return Err(format!(
-            "Bild zu klein ({}×{})",
-            image.width(),
-            image.height()
+        return Err(crate::t!(
+            "image.too_small",
+            width = image.width(),
+            height = image.height()
         ));
     }
     let small = image.resize_to_fill(
@@ -336,7 +342,7 @@ pub fn store_icon(cache: &Cache, url: &str, image: &DynamicImage) -> Result<(), 
 /// JPEG ([`JPEG_QUALITY`]) for opaque images, PNG with transparency. Written to
 /// a temporary file first, so the interface never sees half a file.
 fn write_image(path: &Path, image: &DynamicImage) -> Result<(), String> {
-    let fail = |e: &dyn std::fmt::Display| format!("Bild nicht gespeichert: {e}");
+    let fail = |e: &dyn std::fmt::Display| crate::t!("image.not_saved", error = e);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
     }
@@ -461,7 +467,7 @@ fn load_icon(cache: &Cache, fetch: &FetchFn, site: &str) -> Result<String, Strin
         .ok()
         .map(|u| u.origin().ascii_serialization())
         .filter(|o| o.starts_with("http"))
-        .ok_or("Keine Web-Adresse")?;
+        .ok_or_else(|| crate::t!("image.no_web_address").to_string())?;
     let home = format!("{origin}/");
     let mut candidates: Vec<String> = match fetch(&home, Kind::Page) {
         Ok(page) => html::page_icons(&String::from_utf8_lossy(&page.body))
@@ -473,7 +479,7 @@ fn load_icon(cache: &Cache, fetch: &FetchFn, site: &str) -> Result<String, Strin
     };
     candidates.push(format!("{origin}/favicon.ico"));
     candidates.dedup();
-    let mut last = String::from("Kein Icon");
+    let mut last = String::from(crate::t!("image.no_icon"));
     for url in candidates.into_iter().take(3) {
         if cache.icon(&url).is_file() {
             return Ok(url);
@@ -482,7 +488,7 @@ fn load_icon(cache: &Cache, fetch: &FetchFn, site: &str) -> Result<String, Strin
             .or_else(|e| {
                 // Many servers send favicons as `image/x-icon` – fine – or
                 // with no or a wrong type: accept those only for `.ico`.
-                if url.ends_with(".ico") && e.starts_with("Kein Rasterbild") {
+                if url.ends_with(".ico") && crate::fetch::is_not_raster(&e) {
                     Ok(crate::fetch::Fetched::default())
                 } else {
                     Err(e)

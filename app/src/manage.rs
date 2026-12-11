@@ -10,6 +10,7 @@ use brisa_core::db::{Db, Filter};
 use brisa_core::discover::{self, Found};
 use brisa_core::opml;
 use brisa_core::settings::Settings;
+use brisa_core::{t, tn};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -21,25 +22,32 @@ use gpui_kit::*;
 use crate::view::Brisa;
 
 /// The intervals to choose per source: minutes, `None` the default.
-pub const INTERVALS: [(Option<i64>, &str); 5] = [
-    (None, "Standard"),
-    (Some(5), "5 min"),
-    (Some(30), "30 min"),
-    (Some(60), "1 Std."),
-    (Some(360), "6 Std."),
-];
+pub const INTERVALS: [Option<i64>; 5] = [None, Some(5), Some(30), Some(60), Some(360)];
 
-/// „alle 5 min“ for a source with its own interval.
-fn interval_label(minutes: i64) -> String {
-    match INTERVALS.iter().find(|(m, _)| *m == Some(minutes)) {
-        Some((_, label)) => format!("alle {label}"),
-        None if minutes % 60 == 0 => format!("alle {} Std.", minutes / 60),
-        None => format!("alle {minutes} min"),
+/// „5 min“, „1 Std.“.
+fn duration_label(minutes: i64) -> String {
+    if minutes > 0 && minutes % 60 == 0 {
+        t!("manage.hours", n = minutes / 60)
+    } else {
+        t!("manage.minutes", n = minutes)
     }
 }
 
+/// A button of [`INTERVALS`].
+fn interval_choice(minutes: Option<i64>) -> String {
+    match minutes {
+        None => t!("manage.standard").to_string(),
+        Some(m) => duration_label(m),
+    }
+}
+
+/// „alle 5 min“ for a source with its own interval.
+fn interval_label(minutes: i64) -> String {
+    t!("manage.every", interval = duration_label(minutes))
+}
+
 fn db_error(e: brisa_core::db::DbError) -> String {
-    format!("Datenbank: {e}")
+    t!("error.database", error = e)
 }
 
 // ---- Data -------------------------------------------------------------------
@@ -48,7 +56,7 @@ impl Brisa {
     fn db_mut(&mut self) -> Result<&mut Db, String> {
         self.db
             .as_mut()
-            .ok_or_else(|| "Keine Datenbank".to_string())
+            .ok_or_else(|| t!("manage.no_db").to_string())
     }
 
     /// Changes the settings and saves them.
@@ -147,7 +155,7 @@ impl Brisa {
         let name = self.db_mut()?.delete_category(id).map_err(db_error)?;
         if let Some(name) = name {
             self.change_settings(|s| s.ai.remove_category(&name))?;
-            self.status = format!("Kategorie „{name}“ gelöscht").into();
+            self.status = t!("manage.category_deleted", name = name).into();
         }
         self.sources_changed(cx);
         self.prune_images(cx);
@@ -186,7 +194,7 @@ impl Brisa {
             .map(|s| s.title.clone())
             .unwrap_or_default();
         if self.db_mut()?.delete_source(id).map_err(db_error)? {
-            self.status = format!("„{title}“ gelöscht").into();
+            self.status = t!("manage.source_deleted", title = title).into();
         }
         self.sources_changed(cx);
         self.prune_images(cx);
@@ -212,7 +220,7 @@ impl Brisa {
             .and_then(|s| s.into_iter().find(|s| s.id == id))
             .map(|s| s.title)
             .unwrap_or_default();
-        self.status = format!("„{title}“ hinzugefügt · {added} Artikel").into();
+        self.status = tn!("manage.source_added", added, title = title).into();
         self.filter = Filter::Source(id);
         self.sources_changed(cx);
         self.load_images(cx);
@@ -228,8 +236,8 @@ impl Brisa {
     ) -> Result<(usize, usize), String> {
         let result = folders.and_then(|f| self.db_mut()?.import(&f));
         self.status = match &result {
-            Ok((new, known)) => format!("OPML: {new} neu, {known} schon da"),
-            Err(e) => format!("OPML: {e}"),
+            Ok((new, known)) => t!("manage.imported", new = new, known = known),
+            Err(e) => t!("manage.opml_error", error = e),
         }
         .into();
         self.sources_changed(cx);
@@ -246,7 +254,7 @@ impl Brisa {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Importieren".into()),
+            prompt: Some(t!("manage.import").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -270,7 +278,7 @@ impl Brisa {
 
     /// The sources as OPML text, by category.
     pub(crate) fn opml_text(&self) -> Result<String, String> {
-        let db = self.db.as_ref().ok_or("Keine Datenbank")?;
+        let db = self.db.as_ref().ok_or(t!("manage.no_db"))?;
         Ok(opml::write(&opml::from_db(db).map_err(db_error)?))
     }
 
@@ -288,7 +296,7 @@ impl Brisa {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&home, Some("brisa-quellen.opml"));
+        let chosen = cx.prompt_for_new_path(&home, Some(t!("manage.export_file")));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
@@ -296,13 +304,14 @@ impl Brisa {
             let written = std::fs::write(&path, text);
             let _ = this.update(cx, |this, cx| {
                 this.status = match written {
-                    Ok(()) => format!(
-                        "OPML gespeichert: {}",
-                        path.file_name()
+                    Ok(()) => t!(
+                        "manage.exported",
+                        file = path
+                            .file_name()
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_default()
                     ),
-                    Err(e) => format!("OPML nicht gespeichert: {e}"),
+                    Err(e) => t!("manage.not_exported", error = e),
                 }
                 .into();
                 cx.notify();
@@ -392,17 +401,19 @@ impl Brisa {
                         .items_center()
                         .gap_2()
                         .child(Icon::new(Lucide::Rss).size(px(18.)))
-                        .child("Quelle hinzufügen"),
+                        .child(t!("manage.add_source")),
                 )
                 .child(view.clone())
                 .on_ok(move |_, window, cx| add.update(cx, |v, cx| v.confirm(window, cx)))
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.ghost().label("Abbrechen")))
+                        .child(DialogClose::new().trigger(|b| b.ghost().label(t!("manage.cancel"))))
                         .child(
                             DialogAction::new().child(
                                 div().debug_selector(|| "add-source-ok".into()).child(
-                                    Button::new("add-source-ok").primary().label("Hinzufügen"),
+                                    Button::new("add-source-ok")
+                                        .primary()
+                                        .label(t!("manage.add")),
                                 ),
                             ),
                         ),
@@ -418,11 +429,8 @@ impl AddSourceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let address = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Adresse der Seite oder des Feeds, z. B. heise.de")
-        });
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name in der Liste"));
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(t!("manage.address")));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("manage.list_name")));
         let subscriptions = vec![cx.subscribe_in(
             &address,
             window,
@@ -456,7 +464,7 @@ impl AddSourceView {
     pub(crate) fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.address.read(cx).value().trim().to_string();
         if input.is_empty() {
-            self.probe = Probe::Failed("Bitte eine Adresse eingeben".into());
+            self.probe = Probe::Failed(t!("manage.enter_address").into());
             cx.notify();
             return;
         }
@@ -501,7 +509,7 @@ impl AddSourceView {
             return false;
         };
         let Some(category) = self.category else {
-            self.error = Some("Zuerst eine Kategorie anlegen (Quellen verwalten)".into());
+            self.error = Some(t!("manage.category_first").into());
             cx.notify();
             return false;
         };
@@ -541,97 +549,94 @@ impl Render for AddSourceView {
             .child(
                 div().debug_selector(|| "add-source-check".into()).child(
                     Button::new("add-source-check")
-                        .label("Prüfen")
+                        .label(t!("manage.check"))
                         .loading(checking)
                         .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
                 ),
             );
-        let result = match &self.probe {
-            Probe::Idle => div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(
-                    "Brisa holt die Adresse einmal und sucht den Feed: direkt, oder auf der Seite \
-                     angegeben (RSS oder Atom).",
-                )
-                .into_any_element(),
-            Probe::Checking => div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("Prüfe …")
-                .into_any_element(),
-            Probe::Failed(e) => div()
-                .debug_selector(|| "add-source-failed".into())
-                .flex()
-                .gap_2()
-                .p_2()
-                .rounded_md()
-                .bg(theme.danger.opacity(0.10))
-                .text_color(theme.danger)
-                .text_xs()
-                .child(
-                    div()
-                        .flex_none()
-                        .child(Icon::new(Lucide::CircleAlert).size(px(13.))),
-                )
-                .child(div().flex_1().min_w_0().child(e.clone()))
-                .into_any_element(),
-            Probe::Found(found) => {
-                let newest = found
-                    .feed
-                    .items
-                    .iter()
-                    .filter_map(|i| i.published)
-                    .max()
-                    .map(|t| format!(", neuester {}", brisa_core::time::date_time(t)))
-                    .unwrap_or_default();
-                let n = found.feed.items.len();
-                div()
-                    .debug_selector(|| "add-source-found".into())
+        let result =
+            match &self.probe {
+                Probe::Idle => div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("manage.check_hint"))
+                    .into_any_element(),
+                Probe::Checking => div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("manage.checking"))
+                    .into_any_element(),
+                Probe::Failed(e) => div()
+                    .debug_selector(|| "add-source-failed".into())
                     .flex()
                     .gap_2()
                     .p_2()
                     .rounded_md()
-                    .bg(theme.success.opacity(0.10))
+                    .bg(theme.danger.opacity(0.10))
+                    .text_color(theme.danger)
                     .text_xs()
                     .child(
                         div()
                             .flex_none()
-                            .text_color(theme.success)
-                            .child(Icon::new(Lucide::ShieldCheck).size(px(13.))),
+                            .child(Icon::new(Lucide::CircleAlert).size(px(13.))),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_color(theme.foreground)
-                                    .child(if found.from_page {
-                                        "Feed auf der Seite gefunden"
+                    .child(div().flex_1().min_w_0().child(e.clone()))
+                    .into_any_element(),
+                Probe::Found(found) => {
+                    let newest = found
+                        .feed
+                        .items
+                        .iter()
+                        .filter_map(|i| i.published)
+                        .max()
+                        .map(|t| t!("manage.newest", date = brisa_core::time::date_time(t)))
+                        .unwrap_or_default();
+                    let n = found.feed.items.len();
+                    div()
+                        .debug_selector(|| "add-source-found".into())
+                        .flex()
+                        .gap_2()
+                        .p_2()
+                        .rounded_md()
+                        .bg(theme.success.opacity(0.10))
+                        .text_xs()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme.success)
+                                .child(Icon::new(Lucide::ShieldCheck).size(px(13.))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(div().text_color(theme.foreground).child(
+                                    if found.from_page {
+                                        t!("manage.found_on_page")
                                     } else {
-                                        "Feed gefunden"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(found.url.clone()),
-                            )
-                            .child(div().text_color(theme.muted_foreground).child(format!(
-                                "{n} {}{newest}",
-                                if n == 1 { "Eintrag" } else { "Einträge" }
-                            ))),
-                    )
-                    .into_any_element()
-            }
-        };
+                                        t!("manage.found")
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .text_color(theme.muted_foreground)
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(found.url.clone()),
+                                )
+                                .child(div().text_color(theme.muted_foreground).child(tn!(
+                                    "manage.entries",
+                                    n,
+                                    newest = newest
+                                ))),
+                        )
+                        .into_any_element()
+                }
+            };
         let found = matches!(self.probe, Probe::Found(_));
         let category_buttons = categories.iter().map(|(id, name)| {
             let id = *id;
@@ -663,7 +668,11 @@ impl Render for AddSourceView {
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Name"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("manage.name")),
+                        )
                         .child(Input::new(&self.name)),
                 )
                 .child(
@@ -671,7 +680,11 @@ impl Render for AddSourceView {
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Kategorie"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("manage.category")),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -766,12 +779,13 @@ impl Brisa {
                         .items_center()
                         .gap_2()
                         .child(Icon::new(Lucide::Rss).size(px(18.)))
-                        .child("Quellen verwalten"),
+                        .child(t!("manage.title")),
                 )
                 .child(view.clone())
                 .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.primary().label("Fertig"))),
+                    DialogFooter::new().child(
+                        DialogClose::new().trigger(|b| b.primary().label(t!("manage.done"))),
+                    ),
                 )
         });
     }
@@ -824,7 +838,7 @@ impl ManageView {
     }
 
     pub(crate) fn start_new_category(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.field("", "Name der neuen Kategorie", window, cx);
+        let name = self.field("", t!("manage.new_category"), window, cx);
         self.set_edit(Edit::NewCategory(name), cx);
     }
 
@@ -845,7 +859,7 @@ impl ManageView {
             .ok()
             .flatten()
             .unwrap_or_default();
-        let name = self.field(&current, "Name", window, cx);
+        let name = self.field(&current, t!("manage.name"), window, cx);
         self.set_edit(Edit::Category { id, name }, cx);
     }
 
@@ -887,7 +901,7 @@ impl ManageView {
         else {
             return;
         };
-        let name = self.field(&source.title, "Name", window, cx);
+        let name = self.field(&source.title, t!("manage.name"), window, cx);
         self.set_edit(
             Edit::Source {
                 id,
@@ -1006,7 +1020,7 @@ impl ManageView {
                     Button::new(SharedString::from(format!("manage-{key}-cancel")))
                         .ghost()
                         .small()
-                        .label("Abbrechen")
+                        .label(t!("manage.cancel"))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                 ),
             )
@@ -1077,7 +1091,12 @@ impl Render for ManageView {
                     .gap_2()
                     .child(div().flex_none().size(px(9.)).rounded_full().bg(color))
                     .child(div().flex_1().child(Input::new(name).small()))
-                    .child(self.edit_buttons(&format!("category-{id}"), "Umbenennen", false, cx)),
+                    .child(self.edit_buttons(
+                        &format!("category-{id}"),
+                        t!("manage.rename"),
+                        false,
+                        cx,
+                    )),
                 _ => div()
                     .flex()
                     .items_center()
@@ -1093,29 +1112,26 @@ impl Render for ManageView {
                             .flex_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(match own.len() {
-                                1 => "1 Quelle".to_string(),
-                                n => format!("{n} Quellen"),
-                            }),
+                            .child(tn!("count.sources", own.len())),
                     )
                     .child(icon_button(
                         format!("manage-up-{id}"),
                         Lucide::ArrowUp,
-                        "Nach oben",
+                        t!("manage.up"),
                         position > 0,
                         cx.listener(move |this, _, _, cx| this.move_category(id, true, cx)),
                     ))
                     .child(icon_button(
                         format!("manage-down-{id}"),
                         Lucide::ArrowDown,
-                        "Nach unten",
+                        t!("manage.down"),
                         position < last,
                         cx.listener(move |this, _, _, cx| this.move_category(id, false, cx)),
                     ))
                     .child(icon_button(
                         format!("manage-rename-{id}"),
                         Lucide::Pencil,
-                        "Umbenennen",
+                        t!("manage.rename"),
                         true,
                         cx.listener(move |this, _, window, cx| {
                             this.start_rename_category(id, window, cx)
@@ -1124,7 +1140,7 @@ impl Render for ManageView {
                     .child(icon_button(
                         format!("manage-delete-{id}"),
                         Lucide::Trash,
-                        "Löschen …",
+                        t!("manage.delete_ask"),
                         true,
                         cx.listener(move |this, _, _, cx| this.ask_delete_category(id, cx)),
                     )),
@@ -1145,19 +1161,20 @@ impl Render for ManageView {
                 && *asked == id
             {
                 let text = if *sources == 0 {
-                    format!("Kategorie „{name}“ löschen? Sie ist leer.")
+                    t!("manage.delete_empty_category", name = name)
                 } else {
-                    format!(
-                        "Kategorie „{name}“ mit {sources} {} und {articles} Artikeln löschen? \
-                         Die Artikel gehen samt KI-Ergebnis und Bildern mit.",
-                        if *sources == 1 { "Quelle" } else { "Quellen" }
+                    tn!(
+                        "manage.delete_category",
+                        *sources,
+                        name = name,
+                        articles = articles
                     )
                 };
                 rows.push(
                     confirm_box(text, &theme)
                         .child(self.edit_buttons(
                             &format!("delete-category-{id}"),
-                            "Löschen",
+                            t!("manage.delete"),
                             true,
                             cx,
                         ))
@@ -1201,7 +1218,7 @@ impl Render for ManageView {
                             )
                     });
                     let interval_buttons =
-                        INTERVALS.iter().enumerate().map(|(i, (minutes, label))| {
+                        INTERVALS.iter().enumerate().map(|(i, minutes)| {
                             let minutes = *minutes;
                             div()
                                 .debug_selector(move || format!("manage-interval-{sid}-{i}"))
@@ -1210,7 +1227,7 @@ impl Render for ManageView {
                                         "manage-interval-{sid}-{i}"
                                     )))
                                     .xsmall()
-                                    .label(*label)
+                                    .label(interval_choice(minutes))
                                     .map(|b| {
                                         if interval == minutes {
                                             b.primary()
@@ -1248,14 +1265,14 @@ impl Render for ManageView {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("„{}“ bearbeiten", source.title)),
+                                    .child(t!("manage.edit_title", name = source.title)),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(label("Name"))
+                                    .child(label(t!("manage.name")))
                                     .child(div().flex_1().child(Input::new(&name).small())),
                             )
                             .child(
@@ -1263,7 +1280,7 @@ impl Render for ManageView {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(label("Kategorie"))
+                                    .child(label(t!("manage.category")))
                                     .child(
                                         div().flex().flex_wrap().gap_1().children(category_buttons),
                                     ),
@@ -1273,14 +1290,14 @@ impl Render for ManageView {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(label("Abrufen"))
+                                    .child(label(t!("manage.fetching")))
                                     .child(
                                         div().flex().flex_wrap().gap_1().children(interval_buttons),
                                     ),
                             )
                             .child(div().flex().justify_end().child(self.edit_buttons(
                                 &format!("source-{sid}"),
-                                "Übernehmen",
+                                t!("manage.apply"),
                                 false,
                                 cx,
                             )))
@@ -1338,7 +1355,7 @@ impl Render for ManageView {
                         .child(icon_button(
                             format!("manage-edit-{sid}"),
                             Lucide::Pencil,
-                            "Bearbeiten",
+                            t!("manage.edit"),
                             true,
                             cx.listener(move |this, _, window, cx| {
                                 this.start_edit_source(sid, window, cx)
@@ -1347,7 +1364,7 @@ impl Render for ManageView {
                         .child(icon_button(
                             format!("manage-remove-{sid}"),
                             Lucide::Trash,
-                            "Löschen …",
+                            t!("manage.delete_ask"),
                             true,
                             cx.listener(move |this, _, _, cx| this.ask_delete_source(sid, cx)),
                         ))
@@ -1358,15 +1375,12 @@ impl Render for ManageView {
                 {
                     rows.push(
                         confirm_box(
-                            format!(
-                                "„{name}“ löschen? {articles} Artikel gehen samt KI-Ergebnis und \
-                                 Bildern mit."
-                            ),
+                            t!("manage.delete_source", name = name, articles = articles),
                             &theme,
                         )
                         .child(self.edit_buttons(
                             &format!("delete-source-{sid}"),
-                            "Löschen",
+                            t!("manage.delete"),
                             true,
                             cx,
                         ))
@@ -1388,7 +1402,7 @@ impl Render for ManageView {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(name).small()))
-                    .child(self.edit_buttons("new-category", "Anlegen", false, cx))
+                    .child(self.edit_buttons("new-category", t!("manage.create"), false, cx))
                     .into_any_element(),
             );
         }
@@ -1401,7 +1415,7 @@ impl Render for ManageView {
                     Button::new("manage-add-source")
                         .small()
                         .icon(Icon::new(Lucide::Plus))
-                        .label("Quelle hinzufügen")
+                        .label(t!("manage.add_source"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             window.close_dialog(cx);
                             let _ = this.brisa.update(cx, |b, cx| b.open_add_source(window, cx));
@@ -1413,7 +1427,7 @@ impl Render for ManageView {
                     Button::new("manage-add-category")
                         .small()
                         .icon(Icon::new(Lucide::FolderPlus))
-                        .label("Kategorie hinzufügen")
+                        .label(t!("manage.add_category"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.start_new_category(window, cx)),
                         ),
@@ -1425,7 +1439,7 @@ impl Render for ManageView {
                     .ghost()
                     .small()
                     .icon(Icon::new(Lucide::FileUp))
-                    .label("OPML importieren")
+                    .label(t!("manage.import_opml"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let _ = this.brisa.update(cx, |b, cx| b.import_opml(window, cx));
                     })),
@@ -1435,7 +1449,7 @@ impl Render for ManageView {
                     .ghost()
                     .small()
                     .icon(Icon::new(Lucide::FileDown))
-                    .label("OPML exportieren")
+                    .label(t!("manage.export_opml"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let _ = this.brisa.update(cx, |b, cx| b.export_opml(cx));
                     })),

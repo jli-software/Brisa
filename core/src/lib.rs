@@ -11,6 +11,7 @@ pub mod discover;
 pub mod feed;
 pub mod fetch;
 pub mod html;
+pub mod i18n;
 pub mod images;
 pub mod links;
 pub mod opml;

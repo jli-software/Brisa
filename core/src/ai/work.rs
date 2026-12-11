@@ -51,8 +51,8 @@ pub enum Stop {
 impl Stop {
     pub fn describe(&self) -> String {
         match self {
-            Stop::Budget => "Monatsbudget aufgebraucht".into(),
-            Stop::NoKey => "kein API-Schlüssel".into(),
+            Stop::Budget => crate::t!("ai.budget_used").into(),
+            Stop::NoKey => crate::t!("ai.no_key").into(),
             Stop::Error(e) => e.describe(),
         }
     }
@@ -215,7 +215,7 @@ pub fn ping(db: &Db, provider: &dyn Provider, now: i64) -> Result<(), AiError> {
     let _ = db.add_usage(&month_key(now), reply.usage, super::cost_chf(reply.usage));
     match reply.answer {
         Answer::Text(_) | Answer::Truncated(_) => Ok(()),
-        Answer::Refused(_) => Err(AiError::BadResponse("Testanfrage abgelehnt".into())),
+        Answer::Refused(_) => Err(AiError::BadResponse(crate::t!("ai.ping_refused").into())),
     }
 }
 
@@ -274,7 +274,7 @@ fn reading_task(system: &str, input: &Input, full: bool) -> Task {
             TaskKind::Reading
         },
         system: system.to_string(),
-        user: prompt::reading(input, full),
+        user: prompt::reading(input, full, prompt::is_german(system)),
         ids: vec![input.id],
         translate: !input.same_language,
         style: input.style,
@@ -332,7 +332,7 @@ fn run_packet(provider: &dyn Provider, system: &str, inputs: &[Input], out: &mut
     let task = Task {
         kind: TaskKind::Overview,
         system: system.to_string(),
-        user: prompt::overview(inputs),
+        user: prompt::overview(inputs, prompt::is_german(system)),
         ids: ids.clone(),
         translate: false,
         style,

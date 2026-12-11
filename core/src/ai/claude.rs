@@ -71,8 +71,8 @@ pub fn parse_response(
     if !(200..300).contains(&status) {
         return Err(error_for(status, retry_after, body));
     }
-    let value: Value =
-        serde_json::from_slice(body).map_err(|_| AiError::BadResponse("kein JSON".into()))?;
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| AiError::BadResponse(crate::t!("ai.no_json").into()))?;
     let usage = usage_of(&value["usage"]);
     let stop = value["stop_reason"].as_str().unwrap_or_default();
     let text = value["content"]
@@ -90,7 +90,7 @@ pub fn parse_response(
         "max_tokens" => Answer::Truncated(text.map(str::to_string)),
         _ => match text {
             Some(text) => Answer::Text(text.to_string()),
-            None => return Err(AiError::BadResponse(format!("kein Text ({stop})"))),
+            None => return Err(AiError::BadResponse(crate::t!("ai.no_text", reason = stop))),
         },
     };
     Ok(Reply { usage, answer })
@@ -130,7 +130,7 @@ fn error_for(status: u16, retry_after: Option<&str>, body: &[u8]) -> AiError {
             // The API's own message helps with a 400; it never holds the key.
             let message: String = error["message"]
                 .as_str()
-                .unwrap_or("ohne Meldung")
+                .unwrap_or(crate::t!("ai.no_message"))
                 .chars()
                 .take(200)
                 .collect();
@@ -196,9 +196,9 @@ impl Provider for Claude {
 
 fn network(e: reqwest::Error) -> AiError {
     AiError::Network(if e.is_timeout() {
-        "Zeitüberschreitung".into()
+        crate::t!("fetch.timeout").into()
     } else if e.is_connect() {
-        "keine Verbindung".into()
+        crate::t!("fetch.no_connection").into()
     } else {
         // Without the URL and without headers.
         e.without_url().to_string()

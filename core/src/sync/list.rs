@@ -78,7 +78,7 @@ impl SourceList {
         let mut sources = 0;
         for category in self.categories {
             let Ok(name) = db::clean_name(&category.name) else {
-                problems.push("Kategorie ohne Namen übersprungen".into());
+                problems.push(crate::t!("sync.category_without_name").into());
                 continue;
             };
             let ix = match out
@@ -87,9 +87,7 @@ impl SourceList {
             {
                 Some(ix) => ix,
                 None if out.len() >= MAX_CATEGORIES => {
-                    problems.push(format!(
-                        "Mehr als {MAX_CATEGORIES} Kategorien: Rest übersprungen"
-                    ));
+                    problems.push(crate::t!("sync.too_many_categories", max = MAX_CATEGORIES));
                     break;
                 }
                 None => {
@@ -103,9 +101,9 @@ impl SourceList {
             };
             for source in category.sources {
                 let Some(url) = crate::links::safe_link(source.url.trim()) else {
-                    problems.push(format!(
-                        "Quelle „{}“ übersprungen: nur http- und https-Adressen",
-                        source.title.trim()
+                    problems.push(crate::t!(
+                        "sync.source_not_http",
+                        source = source.title.trim()
                     ));
                     continue;
                 };
@@ -113,7 +111,7 @@ impl SourceList {
                     continue;
                 }
                 if sources >= MAX_SOURCES {
-                    problems.push(format!("Mehr als {MAX_SOURCES} Quellen: Rest übersprungen"));
+                    problems.push(crate::t!("sync.too_many_sources", max = MAX_SOURCES));
                     break;
                 }
                 let title = db::clean_name(&source.title).unwrap_or_else(|_| {
@@ -142,7 +140,8 @@ impl SourceList {
         let body = toml::to_string(self).unwrap_or_default();
         format!(
             "# Brisa: Kategorien und Quellen, auf allen Geräten gleich.\n\
-             # Von Hand änderbar; Brisa übernimmt es beim nächsten Abgleich.\n\
+             # Brisa: categories and sources, the same on every device.\n\
+             # Von Hand änderbar / may be edited by hand.\n\
              format = {}\n\n{body}",
             super::FORMAT
         )
@@ -221,7 +220,7 @@ pub struct Applied {
 /// A category that is gone while a new one has some of its sources was
 /// renamed: it keeps its articles.
 pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
-    let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+    let fail = |e: rusqlite::Error| crate::t!("error.database", error = e);
     let before = SourceList::from_db(db, &SourceList::default()).map_err(fail)?;
     let mut applied = Applied::default();
     let current = db.categories().map_err(fail)?;

@@ -3,6 +3,7 @@
 //! template; add, change, delete).
 
 use brisa_core::ask::{self, AskSettings, CustomTarget};
+use brisa_core::t;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -13,9 +14,22 @@ use gpui_kit::*;
 
 use super::{SettingsView, field, note, section};
 
-const QUESTIONS_HINT: &str = "Eine pro Zeile, die erste gilt für Klick und Taste a. \
-     {titel} und {link} setzen Titel und Link ein, sonst stehen sie darunter. Leer = Vorgaben.";
-const TEMPLATE_EXAMPLE: &str = "https://…/new?q={frage}";
+/// An own target's address, as an example.
+fn template_example() -> String {
+    format!("https://…/new?q={}", ask::question_placeholder())
+}
+
+/// `{frage}`, `{titel}`, `{link}` in the interface language, for the hints.
+fn hint(template: &str) -> String {
+    let (question, title, link) = match brisa_core::i18n::lang() {
+        brisa_core::i18n::Lang::De => (ask::QUESTION, ask::TITLE, ask::LINK),
+        brisa_core::i18n::Lang::En => (ask::QUESTION_EN, ask::TITLE_EN, ask::LINK),
+    };
+    brisa_core::i18n::fill(
+        template,
+        &[("question", &question), ("title", &title), ("link", &link)],
+    )
+}
 
 /// One own target as typed.
 pub(super) struct TargetRow {
@@ -36,7 +50,7 @@ impl AskPage {
         let questions = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 6)
-                .placeholder(ask::DEFAULT_QUESTIONS.join("\n"))
+                .placeholder(ask::default_questions().join("\n"))
                 .default_value(settings.questions().join("\n"))
         });
         let rows = settings
@@ -49,6 +63,21 @@ impl AskPage {
             send_text: settings.send_text,
             questions,
             rows,
+        }
+    }
+
+    /// After a language switch: the placeholders.
+    pub(super) fn relabel(&self, window: &mut Window, cx: &mut App) {
+        self.questions.update(cx, |s, cx| {
+            s.set_placeholder(ask::default_questions().join("\n"), window, cx)
+        });
+        for row in &self.rows {
+            row.name.update(cx, |s, cx| {
+                s.set_placeholder(t!("ask_page.name"), window, cx)
+            });
+            row.url.update(cx, |s, cx| {
+                s.set_placeholder(template_example(), window, cx)
+            });
         }
     }
 
@@ -74,26 +103,23 @@ impl AskPage {
             }
             let target = ask::check_target(&name, &url).map_err(|e| {
                 let label = if name.trim().is_empty() {
-                    format!("Ziel {}", ix + 1)
+                    t!("ask_page.target_n", n = ix + 1)
                 } else {
-                    format!("„{}“", name.trim())
+                    t!("prefs.quoted", name = name.trim())
                 };
-                format!("Weiterfragen, {label}: {e}")
+                t!("ask_page.bad_target", label = label, error = e)
             })?;
             if out
                 .targets
                 .iter()
                 .any(|t: &CustomTarget| t.name.eq_ignore_ascii_case(&target.name))
             {
-                return Err(format!("Weiterfragen: „{}“ gibt es zweimal", target.name));
+                return Err(t!("ask_page.twice", name = target.name));
             }
             out.targets.push(target);
         }
         if out.targets.len() > ask::MAX_TARGETS {
-            return Err(format!(
-                "Weiterfragen: höchstens {} eigene Ziele",
-                ask::MAX_TARGETS
-            ));
+            return Err(t!("ask_page.too_many", max = ask::MAX_TARGETS));
         }
         // The default target only if it still exists (else Claude).
         if let Some(t) = out.target(&self.target) {
@@ -112,12 +138,12 @@ fn row(name: &str, url: &str, window: &mut Window, cx: &mut App) -> TargetRow {
         name: cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(name.to_string())
-                .placeholder("Name")
+                .placeholder(t!("ask_page.name"))
         }),
         url: cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(url.to_string())
-                .placeholder(TEMPLATE_EXAMPLE)
+                .placeholder(template_example())
         }),
     }
 }
@@ -184,7 +210,7 @@ impl SettingsView {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(Lucide::Trash))
-                                .tooltip("Ziel löschen")
+                                .tooltip(t!("ask_page.remove"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if ix < this.ask.rows.len() {
                                         this.ask.rows.remove(ix);
@@ -199,14 +225,15 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Aus einem Artikel heraus eine KI-App mit Frage, Titel und Link öffnen. Die App \
-                 füllt nur ihr Eingabefeld, du sendest selbst. Claude und ChatGPT: zuerst die \
-                 Desktop-App, ohne sie die Web-Seite.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("ask_page.intro")),
+            )
             .child(field(
-                "Standardziel",
-                Some("Für den Knopf „Weiterfragen“ und die Taste a.".into()),
+                t!("ask_page.default_target"),
+                Some(t!("ask_page.default_target_hint").into()),
                 targets.into_any_element(),
                 cx,
             ))
@@ -217,28 +244,33 @@ impl SettingsView {
                     .flex_col()
                     .gap_1()
                     .child(
-                        div().debug_selector(|| "settings-ask-send-text".into()).flex().child(
-                        Switch::new("ask-send-text")
-                            .checked(self.ask.send_text)
-                            .label("Text mitgeben")
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.ask.send_text = *checked;
-                                cx.notify();
-                            })),
-                        ),
+                        div()
+                            .debug_selector(|| "settings-ask-send-text".into())
+                            .flex()
+                            .child(
+                                Switch::new("ask-send-text")
+                                    .checked(self.ask.send_text)
+                                    .label(t!("ask_page.send_text"))
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.ask.send_text = *checked;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                        "Für Paywall oder gesperrte Seiten: die Lesefassung geht mit, gekürzt auf \
-                         höchstens {} Zeichen. Sonst holt die KI den Artikel über den Link.",
-                        ask::MAX_TEXT_CHARS
-                    ))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("ask_page.send_text_hint", max = ask::MAX_TEXT_CHARS)),
+                    ),
             )
-            .child(section("Eigene Ziele", cx))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Name und Adresse mit {frage} (auch {titel}, {link}). Nur https://, claude:// \
-                 und codex://. Ohne {frage} öffnet Brisa die Adresse und legt die Frage in die \
-                 Zwischenablage.",
-            ))
+            .child(section(t!("ask_page.own_targets"), cx))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(hint(t!("ask_page.own_targets_hint"))),
+            )
             .children(rows)
             .child(
                 div().flex().child(
@@ -247,7 +279,7 @@ impl SettingsView {
                             .small()
                             .outline()
                             .icon(Icon::new(Lucide::Plus))
-                            .label("Ziel hinzufügen")
+                            .label(t!("ask_page.add"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let new = row("", "", window, cx);
                                 this.ask.rows.push(new);
@@ -256,13 +288,13 @@ impl SettingsView {
                     ),
                 ),
             )
-            .child(section("Fragen", cx))
+            .child(section(t!("ask_page.questions"), cx))
             .child(
                 div()
                     .debug_selector(|| "settings-ask-questions".into())
                     .child(field(
-                        "Vorlagen",
-                        Some(QUESTIONS_HINT.into()),
+                        t!("ask_page.templates"),
+                        Some(hint(t!("ask_page.questions_hint")).into()),
                         Textarea::new(&self.ask.questions).into_any_element(),
                         cx,
                     )),
@@ -271,8 +303,7 @@ impl SettingsView {
                 "settings-ask-privacy",
                 Lucide::ShieldAlert,
                 theme.warning,
-                "Was mitgeht: deine Frage, Titel und Link (mit „Text mitgeben“ die Lesefassung). \
-                 Nie dabei: „Was ich einsetze“, „Was für mich brisant ist“, eigene Stichwörter.",
+                t!("ask_page.privacy"),
             ))
     }
 }

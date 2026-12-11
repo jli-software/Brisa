@@ -53,11 +53,23 @@ pub type FetchFn<'a> = dyn Fn(&str, Kind) -> Result<Fetched, String> + Sync + 'a
 /// Errors that mean „no network right now“: try again later instead of
 /// giving up on an image.
 pub fn is_offline(error: &str) -> bool {
-    error == OFFLINE_TIMEOUT || error == OFFLINE_CONNECT
+    use crate::i18n::{Lang, text_in};
+    // In either language: the language may have changed meanwhile.
+    Lang::ALL
+        .into_iter()
+        .any(|l| error == text_in(l, "fetch.timeout") || error == text_in(l, "fetch.no_connection"))
 }
 
-const OFFLINE_TIMEOUT: &str = "Zeitüberschreitung";
-const OFFLINE_CONNECT: &str = "Keine Verbindung";
+/// The error of [`check_type`] for an image that is none (favicons are
+/// often sent like that).
+pub fn is_not_raster(error: &str) -> bool {
+    use crate::i18n::{Lang, text_in};
+    Lang::ALL.into_iter().any(|l| {
+        let template = text_in(l, "fetch.not_raster");
+        let prefix = template.split('{').next().unwrap_or(template);
+        !prefix.is_empty() && error.starts_with(prefix)
+    })
+}
 
 /// ETag and Last-Modified of a feed's last answer.
 type Validators = (Option<String>, Option<String>);
@@ -93,7 +105,7 @@ impl Fetcher {
     /// Fetches `url` as `kind`.
     pub fn fetch(&self, url: &str, kind: Kind) -> Result<Fetched, String> {
         if crate::links::safe_link(url).is_none() {
-            return Err("Nur http- und https-Adressen".into());
+            return Err(crate::t!("error.only_http").into());
         }
         let (accept, timeout) = match kind {
             Kind::Feed => (
@@ -192,11 +204,15 @@ pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> 
     match kind {
         Kind::Feed | Kind::Check => Ok(()),
         Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
-        Kind::Page => Err(format!("Keine HTML-Seite ({ct})")),
+        Kind::Page => Err(crate::t!("fetch.not_html", kind = ct)),
         Kind::Image if ct.starts_with("image/") && !ct.contains("svg") => Ok(()),
-        Kind::Image => Err(format!(
-            "Kein Rasterbild ({})",
-            if ct.is_empty() { "ohne Typ" } else { &ct }
+        Kind::Image => Err(crate::t!(
+            "fetch.not_raster",
+            kind = if ct.is_empty() {
+                crate::t!("fetch.no_type")
+            } else {
+                &ct
+            }
         )),
     }
 }
@@ -210,7 +226,7 @@ pub fn read_head(mut reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, 
         let want = chunk.len().min((limit - body.len() as u64) as usize);
         let n = reader
             .read(&mut chunk[..want])
-            .map_err(|e| format!("Lesen abgebrochen: {e}"))?;
+            .map_err(|e| crate::t!("fetch.read_aborted", error = e))?;
         if n == 0 {
             break;
         }
@@ -231,7 +247,7 @@ pub fn read_limited(reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, S
     reader
         .take(limit + 1)
         .read_to_end(&mut body)
-        .map_err(|e| format!("Lesen abgebrochen: {e}"))?;
+        .map_err(|e| crate::t!("fetch.read_aborted", error = e))?;
     if body.len() as u64 > limit {
         return Err(too_big());
     }
@@ -239,16 +255,16 @@ pub fn read_limited(reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, S
 }
 
 fn too_big() -> String {
-    format!("Antwort grösser als {} MB", MAX_BYTES / 1024 / 1024)
+    crate::t!("fetch.too_big", mb = MAX_BYTES / 1024 / 1024)
 }
 
 fn describe(e: reqwest::Error) -> String {
     if e.is_timeout() {
-        OFFLINE_TIMEOUT.into()
+        crate::t!("fetch.timeout").into()
     } else if e.is_connect() {
-        OFFLINE_CONNECT.into()
+        crate::t!("fetch.no_connection").into()
     } else if e.is_redirect() {
-        "Zu viele Weiterleitungen".into()
+        crate::t!("fetch.redirects").into()
     } else {
         // Without the URL: it is already in the source.
         e.without_url().to_string()

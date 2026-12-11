@@ -201,20 +201,20 @@ impl Topic {
             .unwrap_or(Topic::News)
     }
 
-    /// German name, for tooltips.
+    /// Name for tooltips.
     pub fn label(self) -> &'static str {
         match self {
-            Topic::Ransomware => "Ransomware",
-            Topic::Phishing => "Phishing",
-            Topic::Malware => "Schadsoftware",
-            Topic::Leak => "Datenleck",
-            Topic::Outage => "Ausfall",
-            Topic::Vulnerability => "Sicherheitslücke",
-            Topic::Ai => "KI",
-            Topic::Hardware => "Hardware",
-            Topic::Security => "Security",
-            Topic::Microsoft => "Microsoft",
-            Topic::News => "News",
+            Topic::Ransomware => crate::t!("topic.ransomware"),
+            Topic::Phishing => crate::t!("topic.phishing"),
+            Topic::Malware => crate::t!("topic.malware"),
+            Topic::Leak => crate::t!("topic.leak"),
+            Topic::Outage => crate::t!("topic.outage"),
+            Topic::Vulnerability => crate::t!("topic.vulnerability"),
+            Topic::Ai => crate::t!("topic.ai"),
+            Topic::Hardware => crate::t!("topic.hardware"),
+            Topic::Security => crate::t!("topic.security"),
+            Topic::Microsoft => crate::t!("topic.microsoft"),
+            Topic::News => crate::t!("topic.news"),
         }
     }
 }

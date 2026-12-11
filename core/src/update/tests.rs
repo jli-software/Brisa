@@ -384,7 +384,7 @@ fn selbst_gebaut_oder_fremder_ordner_wird_nicht_ersetzt() {
     let built = installed(&release, b"x");
     assert_eq!(
         skip_reason(Platform::LinuxX86_64, &built),
-        Some("selbst gebaut (cargo)")
+        Some(Skip::SelfBuilt)
     );
     // Installiert: darf.
     let bin = tempfile::tempdir().unwrap();
@@ -393,7 +393,7 @@ fn selbst_gebaut_oder_fremder_ordner_wird_nicht_ersetzt() {
     // Mac nur in Brisa.app.
     assert_eq!(
         skip_reason(Platform::MacosArm64, &exe),
-        Some("nicht in Brisa.app")
+        Some(Skip::NotInApp)
     );
     #[cfg(unix)]
     {
@@ -403,7 +403,11 @@ fn selbst_gebaut_oder_fremder_ordner_wird_nicht_ersetzt() {
         std::fs::set_permissions(bin.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         // Als root ist jeder Ordner beschreibbar.
         if !writable_as_root() {
-            assert_eq!(reason, Some("Ordner nicht beschreibbar"));
+            assert_eq!(reason, Some(Skip::NotWritable));
+            assert_eq!(
+                Skip::NotWritable.describe(),
+                crate::i18n::text_in(crate::i18n::lang(), "update.folder_not_writable")
+            );
         }
     }
 }

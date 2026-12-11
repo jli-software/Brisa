@@ -30,20 +30,21 @@ pub fn read_limited(path: &Path, max: u64) -> Result<Option<String>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{} nicht lesbar: {e}", name(path))),
+        Err(e) => return Err(crate::t!("file.unreadable", file = name(path), error = e)),
     };
     if meta.len() > max {
-        return Err(format!(
-            "{} ist zu gross ({}, höchstens {})",
-            name(path),
-            megabytes(meta.len()),
-            megabytes(max)
+        return Err(crate::t!(
+            "file.too_large",
+            file = name(path),
+            size = megabytes(meta.len()),
+            max = megabytes(max)
         ));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("{} nicht lesbar: {e}", name(path)))?;
+    let bytes = std::fs::read(path)
+        .map_err(|e| crate::t!("file.unreadable", file = name(path), error = e))?;
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|_| format!("{} ist keine Textdatei (UTF-8)", name(path)))
+        .map_err(|_| crate::t!("file.not_text", file = name(path)))
 }
 
 /// The temporary file next to `path` that no cloud client uploads.
@@ -66,7 +67,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     })();
     if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{} nicht schreibbar: {e}", name(path)));
+        return Err(crate::t!("file.unwritable", file = name(path), error = e));
     }
     Ok(())
 }
@@ -80,10 +81,10 @@ pub fn append(path: &Path, text: &str) -> Result<(), String> {
         .create(true)
         .append(true)
         .open(path)
-        .map_err(|e| format!("{} nicht schreibbar: {e}", name(path)))?;
+        .map_err(|e| crate::t!("file.unwritable", file = name(path), error = e))?;
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_data())
-        .map_err(|e| format!("{} nicht schreibbar: {e}", name(path)))
+        .map_err(|e| crate::t!("file.unwritable", file = name(path), error = e))
 }
 
 /// Last change of a file as Unix seconds.
@@ -143,7 +144,7 @@ pub fn move_to_conflicts(root: &Path, path: &Path, now: i64) -> Result<PathBuf, 
         n += 1;
     }
     std::fs::rename(path, &target)
-        .map_err(|e| format!("{} nicht verschiebbar: {e}", name(path)))?;
+        .map_err(|e| crate::t!("file.unmovable", file = name(path), error = e))?;
     Ok(target)
 }
 

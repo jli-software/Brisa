@@ -16,9 +16,10 @@ use brisa_core::ai::{self, work};
 use brisa_core::db::Db;
 use brisa_core::secret;
 use brisa_core::settings::{
-    AiSettings, Appearance, DEFAULT_LANGUAGE, FeedSettings, MAX_DAYS, MAX_INTERVAL_MIN,
+    AiSettings, Appearance, FeedSettings, LanguageChoice, MAX_DAYS, MAX_INTERVAL_MIN,
     MIN_INTERVAL_MIN, Settings, Style, UpdateSettings,
 };
+use brisa_core::{t, tn};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -36,12 +37,6 @@ mod ask_page;
 
 /// Where the user creates the key, loads credit and sets a spending limit.
 pub const CONSOLE_URL: &str = "https://platform.claude.com/";
-
-const PRODUCTS_EXAMPLE: &str =
-    "z. B.\nExchange Hybrid\nIntune\nEntra ID\nWindows 11\nFortinet\nVeeam\nProxmox";
-const PRIORITIES_EXAMPLE: &str = "z. B. Zero-Days und aktiv ausgenutzte Lücken in meinen \
-     Produkten, Microsoft-Ausfälle; nichts zu Krypto-Betrug";
-const KEYWORDS_EXAMPLE: &str = "z. B.\nLog4j\nCitrix\nCVE-2026-1234";
 
 /// The pages of the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,11 +59,11 @@ impl Page {
 
     pub fn label(self) -> &'static str {
         match self {
-            Page::General => "Allgemein",
-            Page::Profile => "Mein Umfeld",
-            Page::Ai => "KI",
-            Page::Categories => "Kategorien",
-            Page::Ask => "Weiterfragen",
+            Page::General => t!("prefs.page_general"),
+            Page::Profile => t!("prefs.page_profile"),
+            Page::Ai => t!("prefs.page_ai"),
+            Page::Categories => t!("prefs.page_categories"),
+            Page::Ask => t!("prefs.page_ask"),
         }
     }
 
@@ -212,24 +207,27 @@ impl Brisa {
                         .items_center()
                         .gap_2()
                         .child(Icon::new(Lucide::Settings).size(px(18.)))
-                        .child("Einstellungen"),
+                        .child(t!("prefs.title")),
                 )
                 .child(view.clone())
                 .on_ok(move |_, window, cx| save.update(cx, |v, cx| v.save(window, cx)))
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.ghost().label("Abbrechen")))
+                        .child(DialogClose::new().trigger(|b| b.ghost().label(t!("prefs.cancel"))))
                         .child(
-                            DialogAction::new()
-                                .child(Button::new("settings-save").primary().label("Speichern")),
+                            DialogAction::new().child(
+                                Button::new("settings-save")
+                                    .primary()
+                                    .label(t!("prefs.save")),
+                            ),
                         ),
                 )
         });
     }
 
-    /// „Bisher 0.42 Fr. diesen Monat“.
+    /// „Bisher 0.42 Fr. diesen Monat“ (in the interface language).
     pub(crate) fn month_line(&self) -> SharedString {
-        format!("Bisher {} diesen Monat", ai::francs(self.ai.month_cost)).into()
+        t!("prefs.month", cost = ai::francs(self.ai.month_cost)).into()
     }
 }
 
@@ -255,33 +253,29 @@ impl SettingsView {
         let keywords = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(6, 6)
-                .placeholder(KEYWORDS_EXAMPLE)
+                .placeholder(t!("prefs.keywords_example"))
                 .default_value(ai.keywords.join("\n"))
         });
         let key = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(if has_key {
-                    "Gespeichert – leer lassen, um ihn zu behalten"
-                } else {
-                    "sk-ant-…"
-                })
+                .placeholder(key_placeholder(has_key))
         });
         let language = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(ai.language.clone())
-                .placeholder(DEFAULT_LANGUAGE)
+                .placeholder(target_language_placeholder())
         });
         let products = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(6, 6)
-                .placeholder(PRODUCTS_EXAMPLE)
+                .placeholder(t!("prefs.products_example"))
                 .default_value(ai.products.join("\n"))
         });
         let priorities = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(5, 5)
-                .placeholder(PRIORITIES_EXAMPLE)
+                .placeholder(t!("prefs.priorities_example"))
                 .default_value(ai.priorities.clone())
         });
         let budget =
@@ -295,7 +289,7 @@ impl SettingsView {
                 focus: cx.new(|cx| {
                     InputState::new(window, cx)
                         .default_value(ai.focus(name))
-                        .placeholder("Worauf achten (frei, optional)")
+                        .placeholder(t!("prefs.focus"))
                 }),
             })
             .collect();
@@ -377,25 +371,25 @@ impl SettingsView {
         let text = |s: &Entity<InputState>| s.read(cx).value().to_string();
         let interval = FeedSettings::parse_interval(&text(&self.interval)).ok_or((
             Page::General,
-            format!("Abrufen: alle {MIN_INTERVAL_MIN} bis {MAX_INTERVAL_MIN} Minuten"),
+            t!(
+                "prefs.bad_interval",
+                min = MIN_INTERVAL_MIN,
+                max = MAX_INTERVAL_MIN
+            ),
         ))?;
         let days = |s: &Entity<InputState>, what: &str| {
-            FeedSettings::parse_days(&text(s))
-                .ok_or((Page::General, format!("{what}: 0 bis {MAX_DAYS} Tage")))
+            FeedSettings::parse_days(&text(s)).ok_or((
+                Page::General,
+                t!("prefs.bad_days", what = what, max = MAX_DAYS),
+            ))
         };
-        let first_read_days = days(&self.first_read, "Neue Quelle")?;
-        let keep_days = days(&self.keep, "Aufbewahren")?;
+        let first_read_days = days(&self.first_read, t!("prefs.new_source"))?;
+        let keep_days = days(&self.keep, t!("prefs.keep"))?;
         let language = text(&self.language).trim().to_string();
-        let budget_chf = AiSettings::parse_budget(&text(&self.budget)).ok_or((
-            Page::Ai,
-            "Monatsbudget: eine Zahl zwischen 0 und 100 Franken".to_string(),
-        ))?;
+        let budget_chf = AiSettings::parse_budget(&text(&self.budget))
+            .ok_or((Page::Ai, t!("prefs.bad_budget").to_string()))?;
         let mut ai = AiSettings {
-            language: if language.is_empty() {
-                DEFAULT_LANGUAGE.into()
-            } else {
-                language
-            },
+            language,
             products: AiSettings::parse_products(&self.products.read(cx).value()),
             keywords: AiSettings::parse_products(&self.keywords.read(cx).value()),
             priorities: self.priorities.read(cx).value().trim().to_string(),
@@ -430,7 +424,7 @@ impl SettingsView {
         }
         secret::check_key(&typed)
             .map(Some)
-            .map_err(|e| format!("API-Schlüssel: {e}"))
+            .map_err(|e| t!("prefs.bad_key", error = e))
     }
 
     /// „Speichern“: `true` closes the dialog.
@@ -491,7 +485,7 @@ impl SettingsView {
                 Some(k) => k,
                 None => match keys.get() {
                     Ok(Some(k)) => k,
-                    Ok(None) => return Err("Kein Schlüssel gespeichert".to_string()),
+                    Ok(None) => return Err(t!("prefs.no_key_saved").to_string()),
                     Err(e) => return Err(e),
                 },
             };
@@ -522,10 +516,70 @@ impl SettingsView {
                 self.test = Test::None;
                 self.key.update(cx, |k, cx| {
                     k.set_value("", window, cx);
-                    k.set_placeholder("sk-ant-…", window, cx);
+                    k.set_placeholder(key_placeholder(false), window, cx);
                 });
             }
             Err(e) => self.error = Some(e.into()),
+        }
+        cx.notify();
+    }
+
+    /// „Sprache“ as chosen on this device.
+    fn language_choice(&self, cx: &App) -> LanguageChoice {
+        self.brisa
+            .upgrade()
+            .map(|b| b.read(cx).settings.view.language())
+            .unwrap_or_else(|| self.base.view.language())
+    }
+
+    /// „Sprache“: applies at once (the whole window, this dialog too) and
+    /// is saved at once, per device; „Abbrechen“ does not undo it.
+    fn set_language(
+        &mut self,
+        choice: LanguageChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.base.view.set_language(choice);
+        match self.brisa.upgrade() {
+            Some(brisa) => brisa.update(cx, |b, cx| b.set_language(choice, window, cx)),
+            None => brisa_core::i18n::set_lang(choice.resolve()),
+        }
+        self.relabel(window, cx);
+    }
+
+    /// After a language switch: the texts kept in fields and lines.
+    pub(crate) fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_key = self.has_key;
+        self.key.update(cx, |s, cx| {
+            s.set_placeholder(key_placeholder(has_key), window, cx)
+        });
+        self.language.update(cx, |s, cx| {
+            s.set_placeholder(target_language_placeholder(), window, cx)
+        });
+        self.products.update(cx, |s, cx| {
+            s.set_placeholder(t!("prefs.products_example"), window, cx)
+        });
+        self.keywords.update(cx, |s, cx| {
+            s.set_placeholder(t!("prefs.keywords_example"), window, cx)
+        });
+        self.priorities.update(cx, |s, cx| {
+            s.set_placeholder(t!("prefs.priorities_example"), window, cx)
+        });
+        for row in &self.categories {
+            row.focus
+                .update(cx, |s, cx| s.set_placeholder(t!("prefs.focus"), window, cx));
+        }
+        self.ask.relabel(window, cx);
+        if let Some(brisa) = self.brisa.upgrade() {
+            let b = brisa.read(cx);
+            self.month = b.month_line();
+            self.update_line = b.update_line();
+        }
+        // Messages in the old language would only confuse.
+        self.error = None;
+        if matches!(self.test, Test::Failed(_)) {
+            self.test = Test::None;
         }
         cx.notify();
     }
@@ -550,6 +604,23 @@ impl SettingsView {
         }
         cx.notify();
     }
+}
+
+/// The key field: says whether a key is saved.
+fn key_placeholder(has_key: bool) -> &'static str {
+    if has_key {
+        t!("prefs.key_saved")
+    } else {
+        "sk-ant-…"
+    }
+}
+
+/// „Zielsprache“ left empty: the interface language.
+fn target_language_placeholder() -> String {
+    t!(
+        "prefs.target_language_default",
+        language = brisa_core::i18n::lang().name()
+    )
 }
 
 fn format_budget(chf: f64) -> String {
@@ -621,10 +692,8 @@ fn category_row(ix: usize, row: &CategoryRow, cx: &mut Context<SettingsView>) ->
                     Switch::new(SharedString::from(format!("settings-fold-{ix}")))
                         .checked(row.fold)
                         .small()
-                        .label("Nur Betroffenes")
-                        .tooltip(
-                            "⚪ und nicht Wichtiges eingeklappt, als eine Zeile über der Liste",
-                        )
+                        .label(t!("prefs.fold"))
+                        .tooltip(t!("prefs.fold_tip"))
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             this.set_fold(ix, *checked, cx)
                         })),
@@ -753,39 +822,79 @@ impl SettingsView {
                         })),
                 )
         }));
+        let current = self.language_choice(cx);
+        let language = div()
+            .flex()
+            .gap_1()
+            .children(LanguageChoice::ALL.map(|choice| {
+                let active = current == choice;
+                let key = match choice.key() {
+                    "" => "system",
+                    code => code,
+                };
+                div()
+                    .debug_selector(move || format!("settings-language-{key}"))
+                    .child(
+                        Button::new(SharedString::from(format!("settings-language-{key}")))
+                            .small()
+                            .label(choice.label())
+                            .map(|b| if active { b.primary() } else { b.outline() })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.set_language(choice, window, cx)
+                            })),
+                    )
+            }));
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(field(
-                "Darstellung",
-                None,
-                appearance.into_any_element(),
-                cx,
-            ))
-            .child(section("Abrufen", cx))
+            .child(
+                div()
+                    .flex()
+                    .gap_6()
+                    .child(field(
+                        t!("prefs.language"),
+                        None,
+                        language.into_any_element(),
+                        cx,
+                    ))
+                    .child(field(
+                        t!("prefs.appearance"),
+                        None,
+                        appearance.into_any_element(),
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .mt(px(-10.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("prefs.language_hint")),
+            )
+            .child(section(t!("prefs.fetching"), cx))
             .child(number_line(
-                "Neue Artikel holen alle",
+                t!("prefs.interval"),
                 &self.interval,
-                "Minuten",
-                "Standard 15. Pro Quelle anders: Quellen verwalten.",
+                t!("prefs.minutes"),
+                t!("prefs.interval_hint"),
                 cx,
             ))
             .child(number_line(
-                "Neue Quelle: als gelesen, was älter ist als",
+                t!("prefs.first_read"),
                 &self.first_read,
-                "Tage",
-                "Beim ersten Abruf einer Quelle; 0 = alles ungelesen.",
+                t!("prefs.days"),
+                t!("prefs.first_read_hint"),
                 cx,
             ))
             .child(number_line(
-                "Artikel löschen nach",
+                t!("prefs.keep_days"),
                 &self.keep,
-                "Tagen",
-                "Nach Veröffentlichung, samt KI-Ergebnis und Bild; 0 = nie.",
+                t!("prefs.days_after"),
+                t!("prefs.keep_hint"),
                 cx,
             ))
-            .child(section("Updates", cx))
+            .child(section(t!("prefs.updates"), cx))
             .child(
                 div()
                     .debug_selector(|| "settings-update".into())
@@ -795,7 +904,7 @@ impl SettingsView {
                     .child(
                         Switch::new("auto-update")
                             .checked(self.update.auto)
-                            .label("Automatisch aktualisieren")
+                            .label(t!("prefs.auto_update"))
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.update.auto = *checked;
                                 cx.notify();
@@ -812,7 +921,7 @@ impl SettingsView {
                                     .child(
                                         Button::new("update-check")
                                             .small()
-                                            .label("Nach Updates suchen")
+                                            .label(t!("prefs.check_updates"))
                                             .disabled(!can_check)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(brisa) = this.brisa.upgrade() {
@@ -832,7 +941,7 @@ impl SettingsView {
                             ),
                     ),
             )
-            .child(section("Sync-Ordner", cx))
+            .child(section(t!("prefs.sync"), cx))
             .child(self.render_sync(cx))
     }
 
@@ -867,7 +976,7 @@ impl SettingsView {
                     .when(root.is_none(), |d| d.text_color(theme.muted_foreground))
                     .child(match &root {
                         Some(root) => root.display().to_string(),
-                        None => "Kein Ordner gewählt".to_string(),
+                        None => t!("prefs.sync_none").to_string(),
                     }),
             )
             .child(
@@ -887,9 +996,9 @@ impl SettingsView {
                         Button::new("settings-sync-choose")
                             .small()
                             .label(if root.is_some() {
-                                "Anderer Ordner …"
+                                t!("prefs.sync_other")
                             } else {
-                                "Ordner wählen …"
+                                t!("prefs.sync_choose")
                             })
                             .on_click(on_brisa(cx, Brisa::choose_sync_folder)),
                     ),
@@ -900,7 +1009,7 @@ impl SettingsView {
                         Button::new("settings-sync-now")
                             .small()
                             .outline()
-                            .label("Jetzt abgleichen")
+                            .label(t!("prefs.sync_now"))
                             .on_click(on_brisa(cx, Brisa::sync_now)),
                     ),
                 )
@@ -909,7 +1018,7 @@ impl SettingsView {
                         Button::new("settings-sync-off")
                             .small()
                             .ghost()
-                            .label("Ausschalten")
+                            .label(t!("prefs.sync_off"))
                             .on_click(on_brisa(cx, Brisa::disable_sync)),
                     ),
                 )
@@ -923,14 +1032,13 @@ impl SettingsView {
                 .p_3()
                 .rounded_md()
                 .bg(theme.secondary)
-                .child(format!(
-                    "In {} liegen schon Quellen und Einstellungen eines anderen Geräts.",
-                    root.display()
-                ))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "Übernehmen: dieses Gerät bekommt den Stand aus dem Ordner. \
-                     Zusammenführen: beides zusammen, bei gleichen Einträgen gilt der Ordner.",
-                ))
+                .child(t!("prefs.sync_ask", folder = root.display()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("prefs.sync_ask_hint")),
+                )
                 .child(
                     div()
                         .flex()
@@ -942,7 +1050,7 @@ impl SettingsView {
                                     Button::new("settings-sync-cancel")
                                         .ghost()
                                         .small()
-                                        .label("Nicht jetzt")
+                                        .label(t!("prefs.sync_later"))
                                         .on_click(on_brisa(cx, |b, cx| b.answer_sync(None, cx))),
                                 ),
                         )
@@ -951,7 +1059,7 @@ impl SettingsView {
                                 Button::new("settings-sync-merge")
                                     .outline()
                                     .small()
-                                    .label("Zusammenführen")
+                                    .label(t!("prefs.sync_merge"))
                                     .on_click(on_brisa(cx, |b, cx| {
                                         b.answer_sync(Some(Mode::Merge), cx)
                                     })),
@@ -962,7 +1070,7 @@ impl SettingsView {
                                 Button::new("settings-sync-adopt")
                                     .primary()
                                     .small()
-                                    .label("Übernehmen")
+                                    .label(t!("prefs.sync_adopt"))
                                     .on_click(on_brisa(cx, |b, cx| {
                                         b.answer_sync(Some(Mode::Adopt), cx)
                                     })),
@@ -974,11 +1082,12 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Quellen, Kategorien, Einstellungen, Gelesen und KI-Ergebnisse als Dateien \
-                 in einem Ordner, den die Cloud (kDrive, OneDrive …) auf alle Geräte bringt. \
-                 Schlüssel und Anmeldungen bleiben auf jedem Gerät.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("prefs.sync_intro")),
+            )
             .child(folder)
             .child(buttons)
             .children(ask)
@@ -995,7 +1104,7 @@ impl SettingsView {
                     "settings-sync-notes",
                     Lucide::GitMerge,
                     theme.warning,
-                    format!("Gleichzeitig geändert:\n{}", notes.join("\n")),
+                    t!("prefs.sync_notes", notes = notes.join("\n")),
                 ))
             })
     }
@@ -1006,17 +1115,19 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Für Kategorien der Art Sicherheit: Was hier steht, hebt einen Artikel mit dem \
-                 Wort im Titel mindestens auf 🟡 – auch ohne KI.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("prefs.profile_intro")),
+            )
             .child(
                 div()
                     .flex()
                     .gap_4()
                     .child(div().flex_1().child(field(
-                        "Was ich einsetze",
-                        Some("Eines pro Zeile. Geht an die KI.".into()),
+                        t!("prefs.products"),
+                        Some(t!("prefs.products_hint").into()),
                         Textarea::new(&self.products).into_any_element(),
                         cx,
                     )))
@@ -1025,18 +1136,16 @@ impl SettingsView {
                             .flex_1()
                             .debug_selector(|| "settings-keywords".into())
                             .child(field(
-                                "Eigene Stichwörter",
-                                Some(
-                                    "Eines pro Zeile. Bleibt bei dir, geht nicht an die KI.".into(),
-                                ),
+                                t!("prefs.keywords"),
+                                Some(t!("prefs.keywords_hint").into()),
                                 Textarea::new(&self.keywords).into_any_element(),
                                 cx,
                             )),
                     ),
             )
             .child(field(
-                "Was für mich brisant ist",
-                Some("Was dringend ist, was dich nicht interessiert. Geht an die KI.".into()),
+                t!("prefs.priorities"),
+                Some(t!("prefs.priorities_hint").into()),
                 Textarea::new(&self.priorities).into_any_element(),
                 cx,
             ))
@@ -1044,10 +1153,7 @@ impl SettingsView {
                 "settings-privacy",
                 Lucide::ShieldAlert,
                 theme.warning,
-                "Datenschutz: „Was ich einsetze“, „Was für mich brisant ist“ sowie Titel und \
-                 Text der Artikel gehen mit jeder Anfrage an Anthropic. Keine internen \
-                 Servernamen, IP-Adressen oder Personendaten eintragen – solche Wörter gehören \
-                 in „Eigene Stichwörter“.",
+                t!("prefs.privacy"),
             ))
     }
 
@@ -1064,23 +1170,23 @@ impl SettingsView {
             ),
             (Test::Running, _) => (
                 Lucide::KeyRound,
-                "Teste …".to_string(),
+                t!("prefs.testing").to_string(),
                 theme.muted_foreground,
             ),
             (Test::Ok, _) => (
                 Lucide::ShieldCheck,
-                "Verbindung OK".to_string(),
+                t!("prefs.test_ok").to_string(),
                 theme.success,
             ),
             (Test::Failed(e), _) => (Lucide::CircleAlert, e.clone(), theme.danger),
             (Test::None, true) => (
                 Lucide::KeyRound,
-                "Schlüssel im Schlüsselbund gespeichert".to_string(),
+                t!("prefs.key_in_keyring").to_string(),
                 theme.success,
             ),
             (Test::None, false) => (
                 Lucide::KeyRound,
-                "Kein Schlüssel – ohne ihn läuft Brisa ohne KI".to_string(),
+                t!("prefs.no_key").to_string(),
                 theme.warning,
             ),
         };
@@ -1096,7 +1202,7 @@ impl SettingsView {
             )
             .child(
                 Button::new("settings-test")
-                    .label("Verbindung testen")
+                    .label(t!("prefs.test"))
                     .loading(self.test == Test::Running)
                     .disabled(self.no_keyring.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
@@ -1105,7 +1211,7 @@ impl SettingsView {
                 d.child(
                     Button::new("settings-remove-key")
                         .ghost()
-                        .label("Entfernen")
+                        .label(t!("prefs.remove_key"))
                         .on_click(cx.listener(|this, _, window, cx| this.remove_key(window, cx))),
                 )
             });
@@ -1134,7 +1240,7 @@ impl SettingsView {
                         .xsmall()
                         .icon(gpui_kit::component::IconName::ExternalLink)
                         .label("Claude Console")
-                        .tooltip("Schlüssel erstellen, Guthaben laden, Ausgabenlimit setzen")
+                        .tooltip(t!("prefs.console_tip"))
                         .on_click(|_, _, cx| cx.open_url(CONSOLE_URL)),
                 ),
             );
@@ -1149,7 +1255,7 @@ impl SettingsView {
                         .debug_selector(|| "settings-rerate".into())
                         .child(
                             Button::new("settings-rerate")
-                                .label("Neu einstufen …")
+                                .label(t!("prefs.rerate_button"))
                                 .on_click(cx.listener(|this, _, _, cx| this.ask_rerate(cx))),
                         ),
                 )
@@ -1157,7 +1263,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Nach einer Profiländerung: die letzten 7 Tage nochmals."),
+                        .child(t!("prefs.rerate_hint")),
                 ),
             Rerate::Asking { articles, cost } => div()
                 .debug_selector(|| "settings-rerate-ask".into())
@@ -1167,11 +1273,11 @@ impl SettingsView {
                 .p_3()
                 .rounded_md()
                 .bg(theme.secondary)
-                .child(format!(
-                    "{articles} Artikel der letzten {} Tage neu einstufen? Geschätzt {} \
-                     (Titel, Einstufung und Lesehilfen mit deutscher Fassung für 🔴, 🟡 und ⭐).",
-                    work::DAYS,
-                    ai::francs(*cost)
+                .child(tn!(
+                    "prefs.rerate_ask",
+                    *articles,
+                    days = work::DAYS,
+                    cost = ai::francs(*cost)
                 ))
                 .child(
                     div()
@@ -1181,7 +1287,7 @@ impl SettingsView {
                             Button::new("settings-rerate-no")
                                 .ghost()
                                 .small()
-                                .label("Abbrechen")
+                                .label(t!("prefs.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.rerate = Rerate::None;
                                     cx.notify();
@@ -1191,29 +1297,23 @@ impl SettingsView {
                             Button::new("settings-rerate-yes")
                                 .primary()
                                 .small()
-                                .label("Neu einstufen")
+                                .label(t!("prefs.rerate"))
                                 .disabled(*articles == 0)
                                 .on_click(cx.listener(|this, _, _, cx| this.rerate(cx))),
                         ),
                 ),
-            Rerate::Done(n) => div().text_sm().text_color(theme.success).child(format!(
-                "{n} Artikel werden neu eingestuft (läuft im Hintergrund)."
-            )),
+            Rerate::Done(n) => div()
+                .text_sm()
+                .text_color(theme.success)
+                .child(tn!("prefs.rerate_done", *n)),
         };
         div()
             .flex()
             .flex_col()
             .gap_4()
             .child(field(
-                "API-Schlüssel für Claude Haiku 5.5 (Anthropic)",
-                Some(
-                    format!(
-                        "Liegt nur {}. In der Claude Console erstellen, dort auch \
-                         Guthaben laden und ein Ausgabenlimit setzen.",
-                        secret::KEYRING_NAME
-                    )
-                    .into(),
-                ),
+                t!("prefs.key_label"),
+                Some(t!("prefs.key_hint", keyring = secret::keyring_name()).into()),
                 div()
                     .flex()
                     .flex_col()
@@ -1228,19 +1328,19 @@ impl SettingsView {
                     .flex()
                     .gap_4()
                     .child(div().flex_1().child(field(
-                        "Zielsprache",
-                        Some("Für Titel, Begründung und Lesehilfe".into()),
+                        t!("prefs.target_language"),
+                        Some(t!("prefs.target_language_hint").into()),
                         Input::new(&self.language).into_any_element(),
                         cx,
                     )))
                     .child(div().w(px(200.)).child(field(
-                        "Monatsbudget (Fr.)",
+                        t!("prefs.budget"),
                         Some(self.month.clone()),
                         Input::new(&self.budget).into_any_element(),
                         cx,
                     ))),
             )
-            .child(section("Neu einstufen", cx))
+            .child(section(t!("prefs.rerate"), cx))
             .child(rerate)
     }
 
@@ -1249,19 +1349,19 @@ impl SettingsView {
         let changed = self
             .changed_styles()
             .iter()
-            .map(|r| format!("„{}“", r.name))
+            .map(|r| t!("prefs.quoted", name = r.name))
             .collect::<Vec<_>>()
             .join(", ");
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Sicherheit: nach deinem Umfeld (🔴 🟡 ⚪), zuoberst in der Liste. News: in der \
-                 Sache (⭐ Wichtig, Markierungen wie „Neues Modell“). Nur Betroffenes: ⚪ und \
-                 nicht Wichtiges als eine Zeile eingeklappt. Worauf achten: dein Hinweis an die \
-                 KI.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("prefs.categories_intro")),
+            )
             .children(
                 self.categories
                     .iter()
@@ -1273,13 +1373,7 @@ impl SettingsView {
                     "settings-style-hint",
                     Lucide::Sparkles,
                     theme.primary,
-                    format!(
-                        "Neue Art für {}. Nach dem Speichern fragt Brisa über der Liste, ob \
-                         die Artikel der letzten {} Tage neu aufbereitet werden sollen – \
-                         mit Kostenschätzung. Ohne Ja bleibt alles, wie es ist.",
-                        changed,
-                        work::DAYS
-                    ),
+                    t!("prefs.style_hint", names = changed, days = work::DAYS),
                 ))
             })
     }
