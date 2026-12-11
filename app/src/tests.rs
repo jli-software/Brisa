@@ -1406,6 +1406,8 @@ fn kategorien_anlegen_umbenennen_ordnen_loeschen(cx: &mut TestAppContext) {
         ["Security", "Microsoft", "Hersteller", "KI"]
     );
     // Umbenennen: Art und Hinweis gehen mit, sie bleibt Security.
+    // Rechts steht die gewählte Kategorie.
+    click(cx, "manage-category-1");
     click(cx, "manage-rename-1");
     cx.simulate_keystrokes(&primary("a"));
     cx.simulate_input("Lücken");
@@ -1420,6 +1422,7 @@ fn kategorien_anlegen_umbenennen_ordnen_loeschen(cx: &mut TestAppContext) {
     assert!(text.contains("[ai.categories.\"Lücken\"]"), "{text}");
     assert!(!text.contains("[ai.categories.Security]"), "{text}");
     // Leere Kategorie löschen.
+    click(cx, selector(format!("manage-category-{hersteller}")));
     click(cx, selector(format!("manage-delete-{hersteller}")));
     click(
         cx,
@@ -1677,4 +1680,77 @@ fn adresse_aus_der_zwischenablage() {
     assert_eq!(pasted_address("Ein ganzer Satz."), None);
     assert_eq!(pasted_address("wort"), None);
     assert_eq!(pasted_address(""), None);
+}
+
+#[gpui_kit::test]
+fn verwalten_zeigt_kacheln_und_nimmt_adressen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window_with(dir.path(), two_feeds_fetch(), cx);
+    // Abruf: heise Security geht, die anderen Startquellen nicht (404).
+    refresh(&brisa, cx);
+    let (security, heise, broken) = cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        let heise = b
+            .sources
+            .iter()
+            .find(|s| s.last_error.is_none() && s.last_success.is_some())
+            .unwrap();
+        let broken = b
+            .sources
+            .iter()
+            .find(|s| s.last_error.is_some() && s.category_id == heise.category_id)
+            .map(|s| s.id);
+        (heise.category_id, heise.id, broken)
+    });
+    click(cx, "open-manage");
+    click(cx, selector(format!("manage-category-{security}")));
+    assert!(
+        cx.debug_bounds(selector(format!("manage-source-{heise}")))
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds(selector(format!("manage-state-{heise}")))
+            .is_some()
+    );
+    if let Some(id) = broken {
+        assert!(
+            cx.debug_bounds(selector(format!("manage-state-{id}")))
+                .is_some()
+        );
+    }
+    // Adresse einfügen: „Quelle hinzufügen“ übernimmt und sucht.
+    click(cx, "manage-address");
+    cx.simulate_input("zwei.example");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, "add-source-feed-1");
+    assert!(cx.debug_bounds("manage").is_none(), "Verwalten zu");
+}
+
+#[test]
+fn zustand_einer_quelle() {
+    use brisa_core::db::{ImageState, Source};
+    use brisa_core::sources::Priority;
+    let now = 1_800_000_000;
+    let source = |success: Option<i64>, error: Option<&str>| Source {
+        id: 1,
+        category_id: 1,
+        title: "Q".into(),
+        url: "https://q.example/feed".into(),
+        unread: 0,
+        last_fetch: Some(now),
+        last_success: success,
+        last_error: error.map(Into::into),
+        icon_url: None,
+        icon_state: ImageState::None,
+        interval_min: None,
+        priority: Priority::Normal,
+    };
+    let state = |s: Source| crate::manage::health_text(&s, now);
+    assert!(state(source(Some(now - 60), None)).starts_with("Läuft"));
+    assert!(state(source(Some(now - 4 * 86_400), None)).starts_with("Seit"));
+    assert_eq!(state(source(None, None)), "Noch nie abgerufen");
+    assert_eq!(
+        state(source(Some(now), Some("HTTP 404"))),
+        "Fehler: HTTP 404"
+    );
 }

@@ -1575,6 +1575,23 @@ impl Db {
             .map(|n| n.max(0) as usize)
     }
 
+    /// Articles per source of the seven days before `now` („Quellen
+    /// verwalten“: how much a source brings). Sources without any are absent.
+    pub fn articles_per_week(
+        &self,
+        now: i64,
+    ) -> rusqlite::Result<std::collections::HashMap<i64, usize>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source_id, COUNT(*) FROM articles
+              WHERE published >= ?1 AND published <= ?2
+              GROUP BY source_id",
+        )?;
+        let rows = stmt.query_map([now - 7 * 86_400, now], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?.max(0) as usize))
+        })?;
+        rows.collect()
+    }
+
     /// Deletes a source with its articles. Their images and the icon leave
     /// the cache with the next tidy-up (`images::Cache::prune`).
     pub fn delete_source(&self, id: i64) -> rusqlite::Result<bool> {
@@ -2681,8 +2698,16 @@ mod tests {
         assert_eq!(rows[0].category, "Security");
         assert_eq!(rows[0].topic, Topic::Security);
         assert_eq!(rows[1].topic, Topic::Ai, "mit KI-Ergebnis: bleibt");
+        // Pro Woche: nur die letzten sieben Tage.
+        db.insert_articles(id, &[item("alt", Some(now - 8 * 86_400))], now)
+            .unwrap();
+        assert_eq!(db.articles_per_week(now).unwrap().get(&id), Some(&2));
+        assert_eq!(
+            db.articles_per_week(now - 30 * 86_400).unwrap().get(&id),
+            None
+        );
         // Löschen: Artikel gehen mit.
-        assert_eq!(db.source_article_count(id).unwrap(), 2);
+        assert_eq!(db.source_article_count(id).unwrap(), 3);
         assert!(db.delete_source(id).unwrap());
         assert!(!db.delete_source(id).unwrap());
         assert_eq!(db.sources().unwrap().len(), 3);

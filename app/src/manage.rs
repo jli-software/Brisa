@@ -10,12 +10,13 @@ use brisa_core::db::{Db, Filter};
 use brisa_core::discover::{self, Found};
 use brisa_core::opml;
 use brisa_core::settings::Settings;
+use brisa_core::sources::Priority;
 use brisa_core::{t, tn};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1028,7 +1029,12 @@ pub struct ManageView {
     focus_next: Option<Entity<InputState>>,
     error: Option<SharedString>,
     scroll: ScrollHandle,
+    /// The category on the right; `None`: the first.
+    selected: Option<i64>,
+    /// „Adresse einfügen“: Enter opens „Quelle hinzufügen“ with it.
+    address: Entity<InputState>,
     _edit_subscription: Option<Subscription>,
+    _address_subscription: Subscription,
     _observe: Subscription,
 }
 
@@ -1045,8 +1051,9 @@ impl Brisa {
             return;
         }
         let brisa = cx.entity();
+        let selected = self.default_category();
         let view = cx.new(|cx| {
-            let mut view = ManageView::new(&brisa, cx);
+            let mut view = ManageView::new(&brisa, selected, window, cx);
             if new_category {
                 view.start_new_category(window, cx);
             }
@@ -1056,7 +1063,7 @@ impl Brisa {
             dialog
                 // Enter applies the open field; only „Fertig“ closes.
                 .on_ok(|_, _, _| false)
-                .w(px(720.))
+                .w(px(900.))
                 .title(
                     div()
                         .flex()
@@ -1076,14 +1083,33 @@ impl Brisa {
 }
 
 impl ManageView {
-    fn new(brisa: &Entity<Brisa>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        brisa: &Entity<Brisa>,
+        selected: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("manage.paste_address")));
+        let address_subscription = cx.subscribe_in(
+            &address,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.add_address(window, cx);
+                }
+            },
+        );
         Self {
             brisa: brisa.downgrade(),
             edit: Edit::None,
             focus_next: None,
             error: None,
             scroll: ScrollHandle::new(),
+            selected,
+            address,
             _edit_subscription: None,
+            _address_subscription: address_subscription,
             // A refresh or another change: draw again.
             _observe: cx.observe(brisa, |_, _, cx| cx.notify()),
         }
@@ -1113,6 +1139,26 @@ impl ManageView {
             );
         self.focus_next = Some(state.clone());
         state
+    }
+
+    fn select(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            self._edit_subscription = None;
+            self.set_edit(Edit::None, cx);
+        }
+    }
+
+    /// Enter in „Adresse einfügen“: „Quelle hinzufügen“ takes over.
+    fn add_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.address.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        window.close_dialog(cx);
+        let _ = self
+            .brisa
+            .update(cx, |b, cx| b.open_add_source_with(Some(&text), window, cx));
     }
 
     fn set_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
@@ -1224,9 +1270,14 @@ impl ManageView {
             Edit::None => Ok(()),
             Edit::NewCategory(name) => {
                 let name = name.read(cx).value().to_string();
-                self.brisa
-                    .update(cx, |b, cx| b.add_category(&name, cx).map(|_| ()))
-                    .unwrap_or(Ok(()))
+                match self.brisa.update(cx, |b, cx| b.add_category(&name, cx)) {
+                    Ok(Ok(id)) => {
+                        self.selected = Some(id);
+                        Ok(())
+                    }
+                    Ok(Err(e)) => Err(e),
+                    Err(_) => Ok(()),
+                }
             }
             Edit::Category { id, name } => {
                 let (id, name) = (*id, name.read(cx).value().to_string());
@@ -1248,6 +1299,8 @@ impl ManageView {
             } => {
                 let (id, category, interval) = (*id, *category, *interval);
                 let name = name.read(cx).value().to_string();
+                // Moved: its new category shows, with it.
+                self.selected = Some(category);
                 self.brisa
                     .update(cx, |b, cx| {
                         b.update_source(id, &name, category, interval, cx)
@@ -1352,424 +1405,675 @@ impl Render for ManageView {
                 state.update(cx, |s, cx| s.focus(window, cx))
             });
         }
-        let Ok((categories, sources)) = self
-            .brisa
-            .read_with(cx, |b, _| (b.categories.clone(), b.sources.clone()))
-        else {
+        let now = brisa_core::now();
+        let Ok((categories, sources, per_week)) = self.brisa.read_with(cx, |b, _| {
+            let per_week =
+                b.db.as_ref()
+                    .and_then(|db| db.articles_per_week(now).ok())
+                    .unwrap_or_default();
+            (b.categories.clone(), b.sources.clone(), per_week)
+        }) else {
             return div();
         };
         let theme = cx.theme().clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        // The open edit of a source or the new category: below the list,
-        // always in view.
-        let mut panel: Option<AnyElement> = None;
-        let last = categories.len().saturating_sub(1);
-        for (position, category) in categories.iter().enumerate() {
-            let id = category.id;
-            let color = crate::theme::category_color(position, cx);
-            let own: Vec<_> = sources.iter().filter(|s| s.category_id == id).collect();
-            let category_row = match &self.edit {
-                Edit::Category { id: editing, name } if *editing == id => div()
+        let selected = self
+            .selected
+            .filter(|id| categories.iter().any(|c| c.id == *id))
+            .or_else(|| categories.first().map(|c| c.id));
+        let left = self.render_categories(&categories, &sources, selected, cx);
+        let right = self.render_sources(&categories, &sources, &per_week, selected, now, cx);
+        div()
+            .debug_selector(|| "manage".into())
+            .h(px(540.))
+            .flex()
+            .text_sm()
+            .child(left)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl_4()
+                    .border_l_1()
+                    .border_color(theme.border)
+                    .child(right),
+            )
+    }
+}
+
+impl ManageView {
+    /// Left: the categories, „+ Kategorie“, OPML at the bottom.
+    fn render_categories(
+        &self,
+        categories: &[brisa_core::db::Category],
+        sources: &[brisa_core::db::Source],
+        selected: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows: Vec<AnyElement> = categories
+            .iter()
+            .enumerate()
+            .map(|(position, category)| {
+                let id = category.id;
+                let color = crate::theme::category_color(position, cx);
+                let count = sources.iter().filter(|s| s.category_id == id).count();
+                let active = selected == Some(id);
+                div()
+                    .id(SharedString::from(format!("manage-category-{id}")))
+                    .debug_selector(move || format!("manage-category-{id}"))
+                    .h(px(34.))
+                    .px_3()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_none().size(px(9.)).rounded_full().bg(color))
-                    .child(div().flex_1().child(Input::new(name).small()))
-                    .child(self.edit_buttons(
-                        &format!("category-{id}"),
-                        t!("manage.rename"),
-                        false,
-                        cx,
-                    )),
-                _ => div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(theme.list_active))
+                    .when(!active, |d| d.hover(|s| s.bg(theme.secondary)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
                     .child(div().flex_none().size(px(9.)).rounded_full().bg(color))
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                             .child(category.name.clone()),
                     )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(count.to_string()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let new_category = match &self.edit {
+            Edit::NewCategory(name) => div()
+                .debug_selector(|| "manage-new-category".into())
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(Input::new(name).small())
+                .child(self.edit_buttons("new-category", t!("manage.create"), false, cx))
+                .into_any_element(),
+            _ => div()
+                .id("manage-add-category")
+                .debug_selector(|| "manage-add-category".into())
+                .h(px(34.))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|s| s.bg(theme.secondary))
+                .on_click(cx.listener(|this, _, window, cx| this.start_new_category(window, cx)))
+                .child(Icon::new(Lucide::Plus).size(px(14.)))
+                .child(t!("manage.add_category"))
+                .into_any_element(),
+        };
+        div()
+            .w(px(200.))
+            .flex_none()
+            .pr_3()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .id("manage-categories")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(rows)
+                    .child(div().mt_1().child(new_category)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pt_2()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .child(
                         div()
                             .flex_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tn!("count.sources", own.len())),
+                            .child("OPML"),
                     )
                     .child(icon_button(
-                        format!("manage-up-{id}"),
-                        Lucide::ArrowUp,
-                        t!("manage.up"),
-                        position > 0,
-                        cx.listener(move |this, _, _, cx| this.move_category(id, true, cx)),
-                    ))
-                    .child(icon_button(
-                        format!("manage-down-{id}"),
-                        Lucide::ArrowDown,
-                        t!("manage.down"),
-                        position < last,
-                        cx.listener(move |this, _, _, cx| this.move_category(id, false, cx)),
-                    ))
-                    .child(icon_button(
-                        format!("manage-rename-{id}"),
-                        Lucide::Pencil,
-                        t!("manage.rename"),
+                        "manage-import".into(),
+                        Lucide::FileUp,
+                        t!("manage.import_opml"),
                         true,
-                        cx.listener(move |this, _, window, cx| {
-                            this.start_rename_category(id, window, cx)
+                        cx.listener(|this, _, window, cx| {
+                            let _ = this.brisa.update(cx, |b, cx| b.import_opml(window, cx));
                         }),
                     ))
                     .child(icon_button(
-                        format!("manage-delete-{id}"),
-                        Lucide::Trash,
-                        t!("manage.delete_ask"),
+                        "manage-export".into(),
+                        Lucide::FileDown,
+                        t!("manage.export_opml"),
                         true,
-                        cx.listener(move |this, _, _, cx| this.ask_delete_category(id, cx)),
+                        cx.listener(|this, _, _, cx| {
+                            let _ = this.brisa.update(cx, |b, cx| b.export_opml(cx));
+                        }),
                     )),
-            };
-            rows.push(
-                category_row
-                    .debug_selector(move || format!("manage-category-{id}"))
-                    .h(px(34.))
-                    .mt_2()
-                    .into_any_element(),
+            )
+            .into_any_element()
+    }
+
+    /// Right: „Adresse einfügen“, the chosen category and its sources as
+    /// tiles, below the open edit.
+    fn render_sources(
+        &self,
+        categories: &[brisa_core::db::Category],
+        sources: &[brisa_core::db::Source],
+        per_week: &std::collections::HashMap<i64, usize>,
+        selected: Option<i64>,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let address = div()
+            .debug_selector(|| "manage-address".into())
+            .flex_none()
+            .child(
+                Input::new(&self.address)
+                    .prefix(Icon::new(Lucide::Plus).size(px(14.)))
+                    .cleanable(false),
             );
-            if let Edit::DeleteCategory {
-                id: asked,
-                name,
-                sources,
-                articles,
-            } = &self.edit
-                && *asked == id
-            {
-                let text = if *sources == 0 {
-                    t!("manage.delete_empty_category", name = name)
-                } else {
-                    tn!(
-                        "manage.delete_category",
-                        *sources,
-                        name = name,
-                        articles = articles
-                    )
-                };
-                rows.push(
-                    confirm_box(text, &theme)
-                        .child(self.edit_buttons(
-                            &format!("delete-category-{id}"),
-                            t!("manage.delete"),
-                            true,
-                            cx,
-                        ))
-                        .into_any_element(),
-                );
-            }
-            for source in own {
-                let sid = source.id;
-                let editing = match &self.edit {
-                    Edit::Source {
-                        id,
-                        name,
-                        category,
-                        interval,
-                    } if *id == sid => Some((name.clone(), *category, *interval)),
-                    _ => None,
-                };
-                let is_editing = editing.is_some();
-                if let Some((name, chosen, interval)) = editing {
-                    let category_buttons = categories.iter().map(|c| {
-                        let cid = c.id;
-                        div()
-                            .debug_selector(move || format!("manage-move-{sid}-{cid}"))
-                            .child(
-                                Button::new(SharedString::from(format!("manage-move-{sid}-{cid}")))
-                                    .xsmall()
-                                    .label(c.name.clone())
-                                    .map(|b| {
-                                        if chosen == cid {
-                                            b.primary()
-                                        } else {
-                                            b.outline()
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Edit::Source { category, .. } = &mut this.edit {
-                                            *category = cid;
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                    });
-                    let interval_buttons =
-                        INTERVALS.iter().enumerate().map(|(i, minutes)| {
-                            let minutes = *minutes;
-                            div()
-                                .debug_selector(move || format!("manage-interval-{sid}-{i}"))
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "manage-interval-{sid}-{i}"
-                                    )))
-                                    .xsmall()
-                                    .label(interval_choice(minutes))
-                                    .map(|b| {
-                                        if interval == minutes {
-                                            b.primary()
-                                        } else {
-                                            b.outline()
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Edit::Source { interval, .. } = &mut this.edit {
-                                            *interval = minutes;
-                                        }
-                                        cx.notify();
-                                    })),
-                                )
-                        });
-                    let label = |text: &'static str| {
-                        div()
-                            .w(px(80.))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(text)
-                    };
-                    panel = Some(
-                        div()
-                            .debug_selector(move || format!("manage-source-edit-{sid}"))
-                            .p_3()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.secondary)
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(t!("manage.edit_title", name = source.title)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(label(t!("manage.name")))
-                                    .child(div().flex_1().child(Input::new(&name).small())),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(label(t!("manage.category")))
-                                    .child(
-                                        div().flex().flex_wrap().gap_1().children(category_buttons),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(label(t!("manage.fetching")))
-                                    .child(
-                                        div().flex().flex_wrap().gap_1().children(interval_buttons),
-                                    ),
-                            )
-                            .child(div().flex().justify_end().child(self.edit_buttons(
-                                &format!("source-{sid}"),
-                                t!("manage.apply"),
-                                false,
-                                cx,
-                            )))
-                            .into_any_element(),
-                    );
-                }
-                rows.push(
+        let Some((position, category)) = categories
+            .iter()
+            .enumerate()
+            .find(|(_, c)| Some(c.id) == selected)
+        else {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(address)
+                .when_some(self.error.clone(), |d, e| d.child(error_box(e, &theme)))
+                .into_any_element();
+        };
+        let id = category.id;
+        let last = categories.len().saturating_sub(1);
+        let own: Vec<&brisa_core::db::Source> =
+            sources.iter().filter(|s| s.category_id == id).collect();
+        let week: usize = own.iter().filter_map(|s| per_week.get(&s.id)).sum();
+        let header = match &self.edit {
+            Edit::Category { id: editing, name } if *editing == id => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(Input::new(name).small()))
+                .child(self.edit_buttons(&format!("category-{id}"), t!("manage.rename"), false, cx))
+                .into_any_element(),
+            _ => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
                     div()
-                        .debug_selector(move || format!("manage-source-{sid}"))
-                        .h(px(30.))
-                        .pl_5()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .rounded_md()
-                        .when(is_editing, |d| d.bg(theme.list_active))
-                        .when(!is_editing, |d| d.hover(|s| s.bg(theme.secondary)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w(px(220.))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(source.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(source.url.clone()),
-                        )
-                        .when_some(source.interval_min, |d, m| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(interval_label(m)),
-                            )
-                        })
-                        .when(source.last_error.is_some(), |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .text_color(theme.warning)
-                                    .child(Icon::new(Lucide::TriangleAlert).size(px(13.))),
-                            )
-                        })
-                        .child(icon_button(
-                            format!("manage-edit-{sid}"),
-                            Lucide::Pencil,
-                            t!("manage.edit"),
-                            true,
-                            cx.listener(move |this, _, window, cx| {
-                                this.start_edit_source(sid, window, cx)
-                            }),
-                        ))
-                        .child(icon_button(
-                            format!("manage-remove-{sid}"),
-                            Lucide::Trash,
-                            t!("manage.delete_ask"),
-                            true,
-                            cx.listener(move |this, _, _, cx| this.ask_delete_source(sid, cx)),
-                        ))
-                        .into_any_element(),
-                );
-                if let Edit::DeleteSource { id, name, articles } = &self.edit
-                    && *id == sid
-                {
-                    rows.push(
-                        confirm_box(
-                            t!("manage.delete_source", name = name, articles = articles),
-                            &theme,
-                        )
-                        .child(self.edit_buttons(
-                            &format!("delete-source-{sid}"),
-                            t!("manage.delete"),
-                            true,
-                            cx,
-                        ))
-                        .into_any_element(),
-                    );
-                }
-            }
-        }
-        if let Edit::NewCategory(name) = &self.edit {
+                        .flex_none()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(category.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("manage.category_per_week", n = week)),
+                )
+                .child(icon_button(
+                    format!("manage-up-{id}"),
+                    Lucide::ArrowUp,
+                    t!("manage.up"),
+                    position > 0,
+                    cx.listener(move |this, _, _, cx| this.move_category(id, true, cx)),
+                ))
+                .child(icon_button(
+                    format!("manage-down-{id}"),
+                    Lucide::ArrowDown,
+                    t!("manage.down"),
+                    position < last,
+                    cx.listener(move |this, _, _, cx| this.move_category(id, false, cx)),
+                ))
+                .child(icon_button(
+                    format!("manage-rename-{id}"),
+                    Lucide::Pencil,
+                    t!("manage.rename"),
+                    true,
+                    cx.listener(move |this, _, window, cx| {
+                        this.start_rename_category(id, window, cx)
+                    }),
+                ))
+                .child(icon_button(
+                    format!("manage-delete-{id}"),
+                    Lucide::Trash,
+                    t!("manage.delete_ask"),
+                    true,
+                    cx.listener(move |this, _, _, cx| this.ask_delete_category(id, cx)),
+                ))
+                .into_any_element(),
+        };
+        let color = crate::theme::category_color(position, cx);
+        let tiles: Vec<AnyElement> = own
+            .iter()
+            .map(|source| self.tile(source, per_week.get(&source.id).copied(), color, now, cx))
+            .collect();
+        let empty = tiles.is_empty();
+        let mut panel: Option<AnyElement> = self.edit_panel(categories, sources, cx);
+        if let Edit::DeleteCategory {
+            id: asked,
+            name,
+            sources: count,
+            articles,
+        } = &self.edit
+            && *asked == id
+        {
+            let text = if *count == 0 {
+                t!("manage.delete_empty_category", name = name)
+            } else {
+                tn!(
+                    "manage.delete_category",
+                    *count,
+                    name = name,
+                    articles = articles
+                )
+            };
             panel = Some(
-                div()
-                    .debug_selector(|| "manage-new-category".into())
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.secondary)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(name).small()))
-                    .child(self.edit_buttons("new-category", t!("manage.create"), false, cx))
+                confirm_box(text, &theme)
+                    .child(self.edit_buttons(
+                        &format!("delete-category-{id}"),
+                        t!("manage.delete"),
+                        true,
+                        cx,
+                    ))
                     .into_any_element(),
             );
         }
-        let toolbar = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                div().debug_selector(|| "manage-add-source".into()).child(
-                    Button::new("manage-add-source")
-                        .small()
-                        .icon(Icon::new(Lucide::Plus))
-                        .label(t!("manage.add_source"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            window.close_dialog(cx);
-                            let _ = this.brisa.update(cx, |b, cx| b.open_add_source(window, cx));
-                        })),
-                ),
-            )
-            .child(
-                div().debug_selector(|| "manage-add-category".into()).child(
-                    Button::new("manage-add-category")
-                        .small()
-                        .icon(Icon::new(Lucide::FolderPlus))
-                        .label(t!("manage.add_category"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.start_new_category(window, cx)),
-                        ),
-                ),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("manage-import")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(Lucide::FileUp))
-                    .label(t!("manage.import_opml"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let _ = this.brisa.update(cx, |b, cx| b.import_opml(window, cx));
-                    })),
-            )
-            .child(
-                Button::new("manage-export")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(Lucide::FileDown))
-                    .label(t!("manage.export_opml"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.brisa.update(cx, |b, cx| b.export_opml(cx));
-                    })),
-            );
         div()
-            .debug_selector(|| "manage".into())
+            .size_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .text_sm()
-            .child(toolbar)
+            .gap_3()
+            .child(address)
+            .child(div().flex_none().child(header))
             .child(
                 div()
                     .id("manage-scroll")
-                    .max_h(px(480.))
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .pr_2()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(rows),
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .pt_6()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("manage.empty_category")),
+                        )
+                    })
+                    .when(!empty, |d| {
+                        d.child(div().grid().grid_cols(3).gap_2().children(tiles))
+                    }),
             )
             .children(panel)
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .debug_selector(|| "manage-error".into())
-                        .p_2()
-                        .rounded_md()
-                        .bg(theme.danger.opacity(0.12))
-                        .text_color(theme.danger)
-                        .child(e),
-                )
-            })
+            .when_some(self.error.clone(), |d, e| d.child(error_box(e, &theme)))
+            .into_any_element()
     }
+
+    /// A source: icon, state, name, articles per week; on hover edit,
+    /// priority, delete.
+    fn tile(
+        &self,
+        source: &brisa_core::db::Source,
+        week: Option<usize>,
+        color: Hsla,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let sid = source.id;
+        let badge = self
+            .brisa
+            .read_with(cx, |b, _| b.source_badge(source, color, 28.))
+            .unwrap_or_else(|_| div().into_any_element());
+        let editing = matches!(&self.edit, Edit::Source { id, .. } if *id == sid)
+            || matches!(&self.edit, Edit::DeleteSource { id, .. } if *id == sid);
+        let (dot, state) = health(source, now, &theme);
+        let mut line = t!("manage.per_week_short", n = week.unwrap_or(0)).to_string();
+        if let Some(m) = source.interval_min {
+            line = format!("{line} · {}", interval_label(m));
+        }
+        let priority = match source.priority {
+            Priority::High => Some((Lucide::ArrowUp, theme.warning)),
+            Priority::Low => Some((Lucide::ArrowDown, theme.muted_foreground)),
+            Priority::Normal => None,
+        };
+        let group = SharedString::from(format!("manage-tile-{sid}"));
+        let brisa = self.brisa.clone();
+        let menu_brisa = self.brisa.clone();
+        div()
+            .id(SharedString::from(format!("manage-source-{sid}")))
+            .debug_selector(move || format!("manage-source-{sid}"))
+            .group(group.clone())
+            .relative()
+            .h(px(104.))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(if editing { theme.primary } else { theme.border })
+            .bg(theme.secondary.opacity(0.5))
+            .context_menu(move |menu, _, cx| match brisa.upgrade() {
+                Some(b) => b.read(cx).priority_menu(sid, menu),
+                None => menu,
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(badge)
+                    .child(div().flex_1())
+                    .when_some(priority, |d, (icon, c)| {
+                        d.child(Icon::new(icon).size(px(13.)).text_color(c))
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("manage-state-{sid}")))
+                            .debug_selector(move || format!("manage-state-{sid}"))
+                            .size(px(8.))
+                            .mt_1()
+                            .rounded_full()
+                            .bg(dot)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(state.clone())
+                                    .build(window, cx)
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(source.title.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(line),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(6.))
+                    .bottom(px(6.))
+                    .flex()
+                    .gap_0p5()
+                    .rounded_md()
+                    .bg(theme.background)
+                    .opacity(if editing { 1. } else { 0. })
+                    .group_hover(group, |s| s.opacity(1.))
+                    .child(icon_button(
+                        format!("manage-edit-{sid}"),
+                        Lucide::Pencil,
+                        t!("manage.edit"),
+                        true,
+                        cx.listener(move |this, _, window, cx| {
+                            this.start_edit_source(sid, window, cx)
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("manage-prio-{sid}"))
+                            .child(
+                                Button::new(SharedString::from(format!("manage-prio-{sid}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(Lucide::ArrowUpDown).size(px(14.)))
+                                    .tooltip(t!("priority.menu"))
+                                    .dropdown_menu(move |menu, _, cx| match menu_brisa.upgrade() {
+                                        Some(b) => b.read(cx).priority_menu(sid, menu),
+                                        None => menu,
+                                    }),
+                            ),
+                    )
+                    .child(icon_button(
+                        format!("manage-remove-{sid}"),
+                        Lucide::Trash,
+                        t!("manage.delete_ask"),
+                        true,
+                        cx.listener(move |this, _, _, cx| this.ask_delete_source(sid, cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// The open edit of a source or the question before deleting it.
+    fn edit_panel(
+        &self,
+        categories: &[brisa_core::db::Category],
+        sources: &[brisa_core::db::Source],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        match &self.edit {
+            Edit::DeleteSource { id, name, articles } => {
+                let sid = *id;
+                Some(
+                    confirm_box(
+                        t!("manage.delete_source", name = name, articles = articles),
+                        &theme,
+                    )
+                    .child(self.edit_buttons(
+                        &format!("delete-source-{sid}"),
+                        t!("manage.delete"),
+                        true,
+                        cx,
+                    ))
+                    .into_any_element(),
+                )
+            }
+            Edit::Source {
+                id,
+                name,
+                category: chosen,
+                interval,
+            } => {
+                let (sid, chosen, interval) = (*id, *chosen, *interval);
+                let title = sources
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .map(|s| s.title.clone())
+                    .unwrap_or_default();
+                let category_buttons = categories.iter().map(|c| {
+                    let cid = c.id;
+                    div()
+                        .debug_selector(move || format!("manage-move-{sid}-{cid}"))
+                        .child(
+                            Button::new(SharedString::from(format!("manage-move-{sid}-{cid}")))
+                                .xsmall()
+                                .label(c.name.clone())
+                                .map(|b| {
+                                    if chosen == cid {
+                                        b.primary()
+                                    } else {
+                                        b.outline()
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Edit::Source { category, .. } = &mut this.edit {
+                                        *category = cid;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                });
+                let interval_buttons = INTERVALS.iter().enumerate().map(|(i, minutes)| {
+                    let minutes = *minutes;
+                    div()
+                        .debug_selector(move || format!("manage-interval-{sid}-{i}"))
+                        .child(
+                            Button::new(SharedString::from(format!("manage-interval-{sid}-{i}")))
+                                .xsmall()
+                                .label(interval_choice(minutes))
+                                .map(|b| {
+                                    if interval == minutes {
+                                        b.primary()
+                                    } else {
+                                        b.outline()
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Edit::Source { interval, .. } = &mut this.edit {
+                                        *interval = minutes;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                });
+                let label = |text: &'static str| {
+                    div()
+                        .w(px(80.))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(text)
+                };
+                Some(
+                    div()
+                        .debug_selector(move || format!("manage-source-edit-{sid}"))
+                        .flex_none()
+                        .p_3()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.secondary)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("manage.edit_title", name = title)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(label(t!("manage.name")))
+                                .child(div().flex_1().child(Input::new(name).small())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(label(t!("manage.category")))
+                                .child(div().flex().flex_wrap().gap_1().children(category_buttons)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(label(t!("manage.fetching")))
+                                .child(div().flex().flex_wrap().gap_1().children(interval_buttons)),
+                        )
+                        .child(div().flex().justify_end().child(self.edit_buttons(
+                            &format!("source-{sid}"),
+                            t!("manage.apply"),
+                            false,
+                            cx,
+                        )))
+                        .into_any_element(),
+                )
+            }
+            Edit::NewCategory(_)
+            | Edit::None
+            | Edit::Category { .. }
+            | Edit::DeleteCategory { .. } => None,
+        }
+    }
+}
+
+/// Green: works; yellow: nothing new for three days or never fetched; red:
+/// the last fetch failed. With the text for the tooltip.
+fn health(
+    source: &brisa_core::db::Source,
+    now: i64,
+    theme: &gpui_kit::component::Theme,
+) -> (Hsla, SharedString) {
+    let color = match health_level(source, now) {
+        Health::Error => theme.danger,
+        Health::Waiting => theme.warning,
+        Health::Ok => theme.success,
+    };
+    (color, health_text(source, now).into())
+}
+
+enum Health {
+    Ok,
+    Waiting,
+    Error,
+}
+
+/// Nothing new for this long: yellow.
+const STALE: i64 = 3 * 86_400;
+
+fn health_level(source: &brisa_core::db::Source, now: i64) -> Health {
+    match (&source.last_error, source.last_success) {
+        (Some(_), _) => Health::Error,
+        (None, Some(t)) if t >= now - STALE => Health::Ok,
+        _ => Health::Waiting,
+    }
+}
+
+/// The tooltip of the state dot.
+pub(crate) fn health_text(source: &brisa_core::db::Source, now: i64) -> String {
+    if let Some(error) = &source.last_error {
+        return t!("manage.state_error", error = error).to_string();
+    }
+    match source.last_success {
+        None => t!("manage.state_never").to_string(),
+        Some(t) if t < now - STALE => {
+            t!("manage.state_stale", date = brisa_core::time::date_time(t)).to_string()
+        }
+        Some(t) => t!("manage.state_ok", date = brisa_core::time::date_time(t)).to_string(),
+    }
+}
+
+fn error_box(e: SharedString, theme: &gpui_kit::component::Theme) -> Div {
+    div()
+        .debug_selector(|| "manage-error".into())
+        .flex_none()
+        .p_2()
+        .rounded_md()
+        .bg(theme.danger.opacity(0.12))
+        .text_color(theme.danger)
+        .child(e)
 }
 
 /// The question before deleting.
