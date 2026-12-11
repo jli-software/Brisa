@@ -392,6 +392,7 @@ fn eintraege_pro_tag() {
         content: String::new(),
         published: d,
         image: None,
+        revised: false,
     };
     // 14 in den letzten 7 Tagen → 2 pro Tag.
     let week: Vec<_> = (0..14).map(|i| item(Some(NOW - i * DAY / 2))).collect();
@@ -432,6 +433,7 @@ fn kategorie_vorschlagen() {
                     content: String::new(),
                     published: None,
                     image: None,
+                    revised: false,
                 })
                 .collect(),
         },
