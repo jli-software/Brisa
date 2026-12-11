@@ -505,6 +505,87 @@ pub fn page_icons(page: &str) -> Vec<String> {
     found.into_iter().map(|(_, h)| h).collect()
 }
 
+/// A tag found by [`elements`]: its name, whether it closes or closes
+/// itself, and its attributes (HTML entities decoded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    /// Lower-case name.
+    pub name: String,
+    pub closing: bool,
+    pub self_closing: bool,
+    raw: String,
+}
+
+impl Element {
+    /// The value of attribute `name` (any case), decoded and trimmed.
+    pub fn attr(&self, name: &str) -> Option<String> {
+        attribute_of(&self.raw, name)
+            .map(|v| decode(v.trim()).trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+}
+
+/// The tags named `names` in `text`, in order (simple XML like OPML, or the
+/// head of an HTML page).
+pub fn elements(text: &str, names: &[&str]) -> Vec<Element> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(p) = text[i..].find('<') {
+        let start = i + p;
+        let rest = &text[start..];
+        let Some(tag) = parse_tag(rest) else {
+            i = start + 1;
+            continue;
+        };
+        i = start + tag.len;
+        if names.contains(&tag.name.as_str()) {
+            out.push(Element {
+                name: tag.name,
+                closing: tag.closing,
+                self_closing: tag.self_closing,
+                raw: rest[..tag.len].to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// Feeds a web page names in its head
+/// (`<link rel="alternate" type="application/rss+xml" href="…" title="…">`,
+/// also Atom and JSON Feed): absolute URL and title, in page order, each
+/// URL once.
+pub fn feed_links(page: &str, base: &str) -> Vec<(String, Option<String>)> {
+    let head_end = page
+        .to_ascii_lowercase()
+        .find("</head")
+        .unwrap_or(page.len());
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+    for link in elements(&page[..head_end], &["link"]) {
+        if link.closing {
+            continue;
+        }
+        let rel = link.attr("rel").unwrap_or_default().to_ascii_lowercase();
+        let kind = link.attr("type").unwrap_or_default().to_ascii_lowercase();
+        let is_feed = kind.contains("rss+xml")
+            || kind.contains("atom+xml")
+            || kind.contains("feed+json")
+            || kind == "application/json+feed";
+        if !rel.split_whitespace().any(|r| r == "alternate") || !is_feed {
+            continue;
+        }
+        let Some(url) = link
+            .attr("href")
+            .and_then(|h| crate::links::absolute(&h, base))
+        else {
+            continue;
+        };
+        if !found.iter().any(|(u, _)| *u == url) {
+            found.push((url, link.attr("title").map(|t| to_line(&t))));
+        }
+    }
+    found
+}
+
 /// Plain text: unify line ends, keep paragraphs.
 fn normalize_plain(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
@@ -655,6 +736,31 @@ fn attribute<'a>(attrs: &'a str, wanted: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feeds_im_kopf_einer_seite() {
+        let page = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../testdaten/seite-mit-feeds.html"),
+        )
+        .unwrap();
+        let feeds = feed_links(&page, "https://news.example/blog/");
+        assert_eq!(
+            feeds,
+            [
+                (
+                    "https://news.example/feed/".to_string(),
+                    Some("News Example – Alle Artikel".to_string())
+                ),
+                ("https://news.example/blog/atom.xml".to_string(), None),
+                (
+                    "https://news.example/feed.json".to_string(),
+                    Some("JSON".to_string())
+                ),
+            ]
+        );
+        assert!(feed_links("<html><body>nichts</body></html>", "https://x.example/").is_empty());
+    }
 
     #[test]
     fn absaetze_und_zeilen() {

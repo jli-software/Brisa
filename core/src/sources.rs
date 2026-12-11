@@ -28,6 +28,8 @@ pub const START: &[SeedCategory] = &[
                 "CISA Advisories",
                 "https://www.cisa.gov/cybersecurity-advisories/all.xml",
             ),
+            ("SecurityWeek", "https://www.securityweek.com/feed/"),
+            ("SANS ISC", "https://isc.sans.edu/rssfeed_full.xml"),
         ],
     },
     SeedCategory {

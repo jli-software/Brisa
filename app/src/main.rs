@@ -5,6 +5,8 @@
 
 mod assets;
 mod fonts;
+mod manage;
+mod palette;
 mod prefs;
 #[cfg(feature = "screenshot")]
 mod screenshot;
@@ -31,7 +33,16 @@ actions!(
         OpenSettings,
         Quit,
         CopyText,
-        ClearSelection
+        ClearSelection,
+        OpenPalette,
+        FocusSearch,
+        AddSource,
+        ManageSources,
+        AddCategory,
+        ToggleTheme,
+        ImportOpml,
+        ExportOpml,
+        Rerate
     ]
 );
 
@@ -39,29 +50,48 @@ actions!(
 pub(crate) static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 /// Key bindings in the window (context `Brisa`). Cmd on the Mac, else Ctrl.
+/// The single keys rest in the search field (`!Input`): there they are
+/// letters.
 pub(crate) fn bind_keys(cx: &mut App) {
     let ctx = Some("Brisa");
-    let (refresh, quit, settings, copy) = if cfg!(target_os = "macos") {
-        ("cmd-r", "cmd-q", "cmd-,", "cmd-c")
-    } else {
-        ("ctrl-r", "ctrl-q", "ctrl-,", "ctrl-c")
-    };
+    let keys = Some("Brisa && !Input");
+    macro_rules! primary {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("cmd-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
     cx.bind_keys([
-        KeyBinding::new(refresh, Refresh, ctx),
+        KeyBinding::new(primary!("r"), Refresh, ctx),
         KeyBinding::new("f5", Refresh, ctx),
-        KeyBinding::new("j", NextArticle, ctx),
-        KeyBinding::new("down", NextArticle, ctx),
-        KeyBinding::new("k", PrevArticle, ctx),
-        KeyBinding::new("up", PrevArticle, ctx),
-        KeyBinding::new("m", ToggleRead, ctx),
-        KeyBinding::new("o", OpenInBrowser, ctx),
-        KeyBinding::new("enter", OpenInBrowser, ctx),
-        KeyBinding::new("t", ToggleOriginal, ctx),
-        KeyBinding::new(quit, Quit, ctx),
-        KeyBinding::new(settings, OpenSettings, ctx),
-        KeyBinding::new(copy, CopyText, ctx),
-        KeyBinding::new("escape", ClearSelection, ctx),
+        KeyBinding::new("j", NextArticle, keys),
+        KeyBinding::new("down", NextArticle, keys),
+        KeyBinding::new("k", PrevArticle, keys),
+        KeyBinding::new("up", PrevArticle, keys),
+        KeyBinding::new("m", ToggleRead, keys),
+        KeyBinding::new("o", OpenInBrowser, keys),
+        KeyBinding::new("enter", OpenInBrowser, keys),
+        KeyBinding::new("t", ToggleOriginal, keys),
+        KeyBinding::new(primary!("q"), Quit, ctx),
+        KeyBinding::new(primary!(","), OpenSettings, ctx),
+        KeyBinding::new(primary!("c"), CopyText, keys),
+        KeyBinding::new("escape", ClearSelection, keys),
+        KeyBinding::new(primary!("k"), OpenPalette, ctx),
+        KeyBinding::new(primary!("f"), FocusSearch, ctx),
+        KeyBinding::new(primary!("n"), AddSource, ctx),
     ]);
+}
+
+/// A shortcut as the menus show it: „Ctrl+K“, on the Mac „⌘K“.
+pub(crate) fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{}", key.to_uppercase())
+    } else {
+        format!("Ctrl+{}", key.to_uppercase())
+    }
 }
 
 /// The real fetcher; a broken HTTP client turns into an error per request.

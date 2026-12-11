@@ -6,11 +6,13 @@
 
 pub mod ai;
 pub mod db;
+pub mod discover;
 pub mod feed;
 pub mod fetch;
 pub mod html;
 pub mod images;
 pub mod links;
+pub mod opml;
 pub mod paths;
 pub mod refresh;
 pub mod secret;

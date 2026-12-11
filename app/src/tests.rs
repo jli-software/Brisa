@@ -31,6 +31,7 @@ fn ok(body: Vec<u8>, content_type: &str) -> Result<Fetched, String> {
     Ok(Fetched {
         content_type: Some(content_type.into()),
         body,
+        not_modified: false,
     })
 }
 
@@ -128,11 +129,15 @@ impl Ai {
     }
 }
 
+/// The test feeds are from December 2025: the interface tests keep them
+/// (no deleting after 60 days, nothing read on the first fetch).
+const KEEP_TEST_DATA: &str = "[feeds]\nkeep_days = 0\nfirst_read_days = 0\n";
+
 /// `settings.toml` with a profile (Exchange) and `extra` lines in `[ai]`.
 fn write_settings(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("settings.toml"),
-        format!("[ai]\nproducts = [\"Exchange\"]\n{extra}"),
+        format!("[ai]\nproducts = [\"Exchange\"]\n{extra}\n{KEEP_TEST_DATA}"),
     )
     .unwrap();
 }
@@ -166,6 +171,9 @@ fn window_ai<'a>(
     });
     let db_path = dir.join("brisa.db");
     let settings_path = brisa_core::settings::settings_file(dir);
+    if !settings_path.exists() {
+        std::fs::write(&settings_path, KEEP_TEST_DATA).unwrap();
+    }
     let keys = ai.keys.clone() as Arc<dyn KeyStore>;
     let provider = ai.provider();
     let dir = dir.to_path_buf();
@@ -725,17 +733,13 @@ fn ohne_schluesselbund_klare_meldung_statt_absturz(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes(&primary(","));
     cx.run_until_parked();
+    click(cx, "settings-tab-ki");
     assert!(cx.debug_bounds("settings-key-status").is_some());
     // Speichern geht ohne Schlüsselbund (nur das Profil).
     cx.update(|_, cx| {
         brisa.update(cx, |b, cx| {
-            b.apply_settings(
-                brisa_core::settings::AiSettings::default(),
-                Default::default(),
-                None,
-                cx,
-            )
-            .unwrap();
+            b.apply_settings(brisa_core::settings::Settings::default(), None, cx)
+                .unwrap();
         })
     });
 }
@@ -769,19 +773,14 @@ fn einstellungen_oeffnen_und_speichern(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(&primary(","));
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings").is_some(), "Dialog fehlt");
+    // Seiten: Allgemein zuerst, dann Umfeld, KI, Kategorien.
+    assert!(cx.debug_bounds("settings-theme-system").is_some());
+    assert!(cx.debug_bounds("settings-key-status").is_none());
+    click(cx, "settings-tab-umfeld");
     assert!(cx.debug_bounds("settings-privacy").is_some());
+    assert!(cx.debug_bounds("settings-keywords").is_some());
+    click(cx, "settings-tab-ki");
     assert!(cx.debug_bounds("settings-key-status").is_some());
-    // Nach unten blättern bis „Neu einstufen“.
-    let area = cx.debug_bounds("settings").unwrap();
-    cx.simulate_event(gpui_kit::ScrollEvent {
-        position: area.center(),
-        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-            gpui_kit::px(0.),
-            gpui_kit::px(-800.),
-        )),
-        ..Default::default()
-    });
-    cx.run_until_parked();
     click(cx, "settings-rerate");
     assert!(cx.debug_bounds("settings-rerate-ask").is_some());
 
@@ -793,13 +792,12 @@ fn einstellungen_oeffnen_und_speichern(cx: &mut TestAppContext) {
                 budget_chf: 2.0,
                 ..Default::default()
             };
-            b.apply_settings(
+            let settings = brisa_core::settings::Settings {
                 ai,
-                Default::default(),
-                Some("sk-ant-test-0000000000000000".into()),
-                cx,
-            )
-            .unwrap();
+                ..Default::default()
+            };
+            b.apply_settings(settings, Some("sk-ant-test-0000000000000000".into()), cx)
+                .unwrap();
         })
     });
     wait_ai(&brisa, cx);
@@ -915,7 +913,11 @@ fn wechsel_der_art_fragt_vorher(cx: &mut TestAppContext) {
             brisa.update(cx, |b, cx| {
                 let mut s = b.settings.ai.clone();
                 s.set_category("KI", style, &s.focus("KI"));
-                b.apply_settings(s, Default::default(), None, cx).unwrap();
+                let settings = brisa_core::settings::Settings {
+                    ai: s,
+                    ..Default::default()
+                };
+                b.apply_settings(settings, None, cx).unwrap();
             })
         });
         wait_ai(brisa, cx);
@@ -984,16 +986,7 @@ fn einstellungen_kategorien(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(names, ["Security", "Microsoft", "KI"]);
-    let area = cx.debug_bounds("settings").unwrap();
-    cx.simulate_event(gpui_kit::ScrollEvent {
-        position: area.center(),
-        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-            gpui_kit::px(0.),
-            gpui_kit::px(-800.),
-        )),
-        ..Default::default()
-    });
-    cx.run_until_parked();
+    click(cx, "settings-tab-kategorien");
     for ix in 0..3 {
         assert!(
             cx.debug_bounds(selector(format!("settings-category-{ix}")))
@@ -1168,4 +1161,318 @@ fn update_meldet_sich_und_laesst_sich_ausschalten(cx: &mut TestAppContext) {
     cx.update(|_, cx| brisa.update(cx, |b, cx| b.check_updates(cx)));
     cx.run_until_parked();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+/// `fake_fetch` plus a site with feeds in its head (`news.example`).
+fn site_fetch() -> FetchFn {
+    let base = fake_fetch();
+    Arc::new(move |url: &str, kind: Kind| match url {
+        "https://news.example/" => ok(testdaten("seite-mit-feeds.html"), "text/html"),
+        "https://news.example/feed/" => ok(testdaten("rss2.xml"), "application/rss+xml"),
+        _ => base(url, kind),
+    })
+}
+
+/// Waits until `selector` is drawn (background work, e.g. a check).
+fn wait_for(cx: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if cx.debug_bounds(selector).is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("{selector} erscheint nicht");
+}
+
+#[gpui_kit::test]
+fn quelle_hinzufuegen_bearbeiten_loeschen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window_with(dir.path(), site_fetch(), cx);
+    let ki = cx.update(|_, cx| {
+        brisa
+            .read(cx)
+            .categories
+            .iter()
+            .find(|c| c.name == "KI")
+            .unwrap()
+            .id
+    });
+    // Ctrl+N: Adresse der Seite, Brisa findet den Feed im Kopf.
+    cx.simulate_keystrokes(&primary("n"));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("add-source").is_some());
+    cx.simulate_input("nichts.example");
+    click(cx, "add-source-check");
+    wait_for(cx, "add-source-failed");
+    cx.simulate_keystrokes(&primary("a"));
+    cx.simulate_input("news.example");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, "add-source-found");
+    click(cx, selector(format!("add-source-category-{ki}")));
+    click(cx, "add-source-ok");
+    let id = cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        let source = b
+            .sources
+            .iter()
+            .find(|s| s.url == "https://news.example/feed/")
+            .unwrap();
+        assert_eq!(source.title, "Beispiel Security News", "Titel des Feeds");
+        assert_eq!(source.category_id, ki);
+        assert_eq!(b.filter, Filter::Source(source.id), "zeigt die neue Quelle");
+        assert_eq!(b.articles.len(), 3);
+        assert!(b.status.contains("hinzugefügt"), "{}", b.status);
+        source.id
+    });
+    assert!(
+        !cx.update(|window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.has_active_dialog(cx)
+        }),
+        "Dialog zu"
+    );
+
+    // Verwalten: umbenennen, nach Security, alle 5 min.
+    click(cx, "open-manage");
+    assert!(cx.debug_bounds("manage").is_some());
+    click(cx, selector(format!("manage-edit-{id}")));
+    assert!(
+        cx.debug_bounds(selector(format!("manage-source-edit-{id}")))
+            .is_some()
+    );
+    cx.simulate_keystrokes(&primary("a"));
+    cx.simulate_input("Beispiel");
+    click(cx, selector(format!("manage-move-{id}-1")));
+    click(cx, selector(format!("manage-interval-{id}-1")));
+    click(cx, selector(format!("manage-source-{id}-ok")));
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        let source = b.sources.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(source.title, "Beispiel");
+        assert_eq!(source.category_id, 1);
+        assert_eq!(source.interval_min, Some(5));
+        // Ohne KI-Ergebnis folgt das Thema der neuen Kategorie.
+        assert!(b.articles.iter().all(|a| a.category == "Security"));
+    });
+    // Löschen fragt zuerst; danach ist alles weg, die Liste zeigt „Alle“.
+    click(cx, selector(format!("manage-remove-{id}")));
+    assert!(
+        cx.debug_bounds(selector(format!("manage-delete-source-{id}-ok")))
+            .is_some()
+    );
+    click(cx, selector(format!("manage-delete-source-{id}-cancel")));
+    assert!(cx.update(|_, cx| brisa.read(cx).sources.iter().any(|s| s.id == id)));
+    click(cx, selector(format!("manage-remove-{id}")));
+    click(cx, selector(format!("manage-delete-source-{id}-ok")));
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        assert!(!b.sources.iter().any(|s| s.id == id));
+        assert_eq!(b.filter, Filter::All);
+        let db = Db::open(&dir.path().join("brisa.db")).unwrap();
+        assert!(db.articles(Filter::Source(id), 10).unwrap().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn kategorien_anlegen_umbenennen_ordnen_loeschen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write_settings(
+        dir.path(),
+        "[ai.categories.Security]\nfocus = \"Nur Zero-Days\"\n",
+    );
+    let (brisa, cx) = window(dir.path(), cx);
+    let names = |brisa: &Entity<Brisa>, cx: &mut VisualTestContext| -> Vec<String> {
+        cx.update(|_, cx| {
+            brisa
+                .read(cx)
+                .categories
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        })
+    };
+    cx.dispatch_action(crate::AddCategory);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("manage-new-category").is_some());
+    cx.simulate_input("Security");
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("manage-error").is_some(), "doppelt");
+    cx.simulate_keystrokes(&primary("a"));
+    cx.simulate_input("Hersteller");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        names(&brisa, cx),
+        ["Security", "Microsoft", "KI", "Hersteller"]
+    );
+    let hersteller = cx.update(|_, cx| brisa.read(cx).categories[3].id);
+    click(cx, selector(format!("manage-up-{hersteller}")));
+    assert_eq!(
+        names(&brisa, cx),
+        ["Security", "Microsoft", "Hersteller", "KI"]
+    );
+    // Umbenennen: Art und Hinweis gehen mit, sie bleibt Security.
+    click(cx, "manage-rename-1");
+    cx.simulate_keystrokes(&primary("a"));
+    cx.simulate_input("Lücken");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(names(&brisa, cx)[0], "Lücken");
+    cx.update(|_, cx| {
+        let ai = &brisa.read(cx).settings.ai;
+        assert_eq!(ai.style("Lücken"), Style::Security);
+        assert_eq!(ai.focus("Lücken"), "Nur Zero-Days");
+    });
+    let text = std::fs::read_to_string(dir.path().join("settings.toml")).unwrap();
+    assert!(text.contains("[ai.categories.\"Lücken\"]"), "{text}");
+    assert!(!text.contains("[ai.categories.Security]"), "{text}");
+    // Leere Kategorie löschen.
+    click(cx, selector(format!("manage-delete-{hersteller}")));
+    click(
+        cx,
+        selector(format!("manage-delete-category-{hersteller}-ok")),
+    );
+    assert_eq!(names(&brisa, cx), ["Lücken", "Microsoft", "KI"]);
+}
+
+#[gpui_kit::test]
+fn suchen_filtert_die_liste(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window(dir.path(), cx);
+    refresh(&brisa, cx);
+    assert_eq!(cx.update(|_, cx| brisa.read(cx).articles.len()), 5);
+    cx.simulate_keystrokes(&primary("f"));
+    // Einzeltasten sind im Suchfeld Buchstaben (kein Blättern mit j).
+    cx.simulate_input("j");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        assert_eq!(b.query, "j");
+        assert_eq!(b.selected, None);
+    });
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("lucke");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        let titles: Vec<&str> = b.articles.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Exchange: Lücke wird aktiv ausgenutzt"],
+            "ohne Umlaut"
+        );
+    });
+    cx.simulate_input("xyz");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| brisa.read(cx).articles.is_empty()));
+    // Esc leert die Suche, alles ist wieder da.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        assert_eq!(b.query, "");
+        assert_eq!(b.articles.len(), 5);
+    });
+}
+
+#[gpui_kit::test]
+fn theme_hell_dunkel_ueber_die_palette(cx: &mut TestAppContext) {
+    use brisa_core::settings::Appearance;
+    use gpui_kit::component::{ActiveTheme as _, ThemeMode};
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window(dir.path(), cx);
+    cx.update(|window, cx| {
+        brisa.update(cx, |b, cx| b.set_appearance(Appearance::Light, window, cx))
+    });
+    assert_eq!(cx.update(|_, cx| cx.theme().mode), ThemeMode::Light);
+    let text = std::fs::read_to_string(dir.path().join("settings.toml")).unwrap();
+    assert!(text.contains("theme = \"light\""), "{text}");
+    cx.simulate_keystrokes(&primary("k"));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("palette").is_some());
+    cx.simulate_input("dunkel");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| cx.theme().mode), ThemeMode::Dark);
+    assert_eq!(
+        cx.update(|_, cx| brisa.read(cx).settings.view.appearance()),
+        Appearance::Dark
+    );
+    // Über die Palette in die Einstellungen.
+    cx.simulate_keystrokes(&primary("k"));
+    cx.simulate_input("einstellungen");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings").is_some());
+    assert!(cx.debug_bounds("settings-theme-dark").is_some());
+}
+
+#[gpui_kit::test]
+fn opml_importieren_und_exportieren(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window_with(dir.path(), Arc::new(|_: &str, _| Err("offline".into())), cx);
+    let text = String::from_utf8(testdaten("quellen.opml")).unwrap();
+    let total: usize = brisa_core::opml::parse(&text)
+        .unwrap()
+        .iter()
+        .map(|f| f.feeds.len())
+        .sum();
+    let (new, known) = cx.update(|_, cx| {
+        brisa.update(cx, |b, cx| {
+            b.finish_import(brisa_core::opml::parse(&text), cx).unwrap()
+        })
+    });
+    assert_eq!(new + known, total);
+    assert!(new > 0);
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        assert!(b.status.starts_with("OPML: "), "{}", b.status);
+        assert!(b.categories.iter().any(|c| c.name == "Hersteller"));
+    });
+    let again = cx.update(|_, cx| {
+        brisa.update(cx, |b, cx| {
+            b.finish_import(brisa_core::opml::parse(&text), cx).unwrap()
+        })
+    });
+    assert_eq!(again, (0, total), "nichts doppelt");
+    let exported = cx.update(|_, cx| brisa.read(cx).opml_text().unwrap());
+    assert!(
+        exported.contains("<outline text=\"Hersteller\""),
+        "{exported}"
+    );
+    let back = brisa_core::opml::parse(&exported).unwrap();
+    assert!(back.iter().map(|f| f.feeds.len()).sum::<usize>() >= total);
+}
+
+#[gpui_kit::test]
+fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write_settings(dir.path(), "[ai.categories.Security]\nfold = true\n");
+    let ai = Ai::with_key(Fake::inventing());
+    let (brisa, cx) = window_ai(dir.path(), ai_fetch(), &ai, cx);
+    refresh(&brisa, cx);
+    wait_ai(&brisa, cx);
+    let (shown, folded) = cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        let security = b.folded.iter().find(|f| f.category == "Security").unwrap();
+        assert!(!security.open);
+        assert!(b.articles.iter().all(
+            |a| a.category != "Security" || brisa_core::ai::worth_a_look(a.rating, a.important)
+        ));
+        // Links zählt Security nur das Betroffene.
+        let category = b.categories.iter().find(|c| c.name == "Security").unwrap();
+        assert_eq!(
+            category.unread - b.counts.folded_in_category(category.id),
+            1,
+            "nur 🔴"
+        );
+        (b.articles.len(), security.rows)
+    });
+    assert!(folded > 0);
+    assert!(cx.debug_bounds("folds").is_some());
+    click(cx, "fold-toggle-1");
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        assert_eq!(b.articles.len(), shown + folded, "aufgeklappt");
+        assert!(b.folded[0].open);
+    });
 }

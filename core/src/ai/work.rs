@@ -29,7 +29,6 @@ use super::prompt::{self, Input};
 use super::{AiError, Answer, JobState, Provider, Rating, Style, Task, TaskKind, Usage, net};
 use crate::db::{AiRow, Db};
 use crate::settings::AiSettings;
-use crate::topic::{self, Topic};
 
 /// Articles per overview request.
 pub const PACKET: usize = 25;
@@ -153,14 +152,10 @@ pub fn step(
         .iter()
         .filter(|r| r.overview == JobState::Pending)
         .collect();
-    // Style „Sicherheit“ first, Security first, then the newest (`ai_rows`
-    // is newest first). A packet holds one style (one schema).
-    pending.sort_by_key(|r| {
-        (
-            settings.style(&r.category) != Style::Security,
-            topic::from_category(&r.category) != Topic::Security,
-        )
-    });
+    // Style „Sicherheit“ first (whatever the category is called), then the
+    // newest (`ai_rows` is newest first). A packet holds one style (one
+    // schema).
+    pending.sort_by_key(|r| settings.style(&r.category) != Style::Security);
     if !pending.is_empty() {
         let mut packets: Vec<Vec<Input>> = Vec::new();
         for row in pending {
@@ -304,7 +299,7 @@ fn summary_jobs<'a>(rows: &'a [AiRow], settings: &AiSettings) -> Vec<&'a AiRow> 
                         r.rating,
                         &r.title,
                         r.title_de.as_deref(),
-                        &settings.products,
+                        &settings.watch_list(),
                     );
                     match rating? {
                         Rating::Critical => 0,

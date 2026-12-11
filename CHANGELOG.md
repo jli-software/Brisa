@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.0 – 2026-12-11
+
+Managing sources, search, themes.
+
+- **Add a source** (Ctrl+N, „+“ in the sidebar): an address is enough –
+  Brisa checks it, finds the feed named in the head of a web page, suggests
+  its title and stores the first entries at once. Choose the category.
+- **„Quellen verwalten“**: rename, move to another category, fetch interval
+  per source (standard, 5, 30, 60, 360 min), delete (asks first; removes
+  the articles, AI results and pictures). Categories: add, rename (style and
+  hint go along), order, delete (empty, or with confirmation). Articles
+  without an AI result take the topic of their new category.
+- **OPML** import (folders become categories, known feeds are skipped:
+  „OPML: N neu, M schon da“) and export.
+- **Search** (Ctrl+F, field above the list): full text over title, German
+  title, text and reading version (SQLite FTS5, schema 6), umlauts and
+  accents ignored, every word must occur.
+- **Eigene Stichwörter**: part of the safety net, a whole-word hit in a
+  title gives at least 🟡; never sent to the AI.
+- **„Nur Betroffenes zeigen“** per category (off by default): rated ⚪
+  articles fold into one line above the list.
+- **Themes**: light, dark or like the system (follows a change of the
+  system at once). New light palette; all colors through theme roles,
+  contrast checked by a test.
+- **Settings** in pages: Allgemein (theme, fetch interval, first fetch,
+  keeping), Mein Umfeld, KI, Kategorien. `settings.toml` still stores only
+  what differs.
+- **Fetching**: every 15 min only the sources that are due, with
+  ETag/Last-Modified (304 = nothing to do). A new source marks entries
+  older than 3 days as read. Articles older than 60 days are deleted.
+- **Command palette** (Ctrl+K) for every command.
+- New start sources: SecurityWeek, SANS ISC.
+- `probe --find <address>` shows which feed Brisa finds on a page.
+
 ## 0.4.1 – 2026-12-11
 
 - **Windows icon**: `brisa.exe` now carries the Brisa icon (Explorer,

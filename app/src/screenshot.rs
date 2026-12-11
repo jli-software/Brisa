@@ -9,10 +9,14 @@
 //! `mark-new_model`: a mark), `BRISA_SHOT_ORIGINAL=1`
 //! the original instead of the reading version, `BRISA_SHOT_SCROLL=<px>`
 //! scrolls the reader down, `BRISA_SHOT_SETTINGS=1`
-//! opens the settings (`unten`: scrolled down; `BRISA_SHOT_STYLE=<category>`
-//! switches its style there, unsaved), `BRISA_SHOT_SELECT=x1,y1,x2,y2`
-//! drags a text selection between two window points. Before the picture
-//! Brisa waits for the AI (with
+//! opens the settings (`allgemein`, `umfeld`, `ki`, `kategorien`: that page;
+//! `BRISA_SHOT_STYLE=<category>` switches its style there, unsaved),
+//! `BRISA_SHOT_SEARCH=<words>` searches, `BRISA_SHOT_DIALOG=palette`
+//! opens the command palette (`verwalten`: „Quellen verwalten“, `quelle`:
+//! „Quelle hinzufügen“, with `BRISA_SHOT_ADD=<address>` checked – this
+//! fetches the address), `BRISA_SHOT_SELECT=x1,y1,x2,y2` drags a text
+//! selection between two window points. `BRISA_APPEARANCE=hell|dunkel`
+//! chooses the theme. Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
 use std::path::PathBuf;
@@ -81,10 +85,40 @@ pub fn after_open(
                     brisa.update(cx, |this, cx| this.scroll_reader(y, cx))
                 })?;
             }
+            if let Ok(words) = std::env::var("BRISA_SHOT_SEARCH") {
+                cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| {
+                        this.search
+                            .update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+                        this.set_query(words, cx);
+                    })
+                })?;
+            }
             if std::env::var_os("BRISA_SHOT_SETTINGS").is_some() {
                 cx.update_window(window, |_, window, cx| {
                     brisa.update(cx, |this, cx| this.open_settings(window, cx))
                 })?;
+            }
+            match std::env::var("BRISA_SHOT_DIALOG").as_deref() {
+                Ok("palette") => cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| this.open_palette(window, cx))
+                })?,
+                Ok("verwalten") => cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| this.open_manage(false, window, cx))
+                })?,
+                Ok("quelle") => {
+                    let address = std::env::var("BRISA_SHOT_ADD").ok();
+                    cx.update_window(window, |_, window, cx| {
+                        brisa.update(cx, |this, cx| {
+                            this.open_add_source_with(address.as_deref(), window, cx)
+                        })
+                    })?;
+                    // The check fetches in the background.
+                    if std::env::var_os("BRISA_SHOT_ADD").is_some() {
+                        cx.background_executor().timer(Duration::from_secs(4)).await;
+                    }
+                }
+                _ => {}
             }
             if let Some([x1, y1, x2, y2]) = std::env::var("BRISA_SHOT_SELECT")
                 .ok()

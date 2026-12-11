@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="1.0">
+  <head><title>Test-Abos</title></head>
+  <body>
+    <outline text="Hersteller" title="Hersteller">
+      <outline type="rss" text="Cisco Security Advisories" xmlUrl="https://cisco.example/advisories.xml" htmlUrl="https://cisco.example/"/>
+      <outline type="rss" text="Mit Parametern" xmlUrl="https://example.org/feed?a=1&amp;b=2"/>
+    </outline>
+    <outline text="Server">
+      <outline text="Linux">
+        <outline type="rss" title="Debian DSA" text="debian" xmlUrl="https://debian.example/dsa"/>
+      </outline>
+    </outline>
+    <outline text="Security">
+      <outline type="rss" text="„Zitat“ &amp; mehr" xmlUrl="https://zitat.example/rss"></outline>
+      <outline type="rss" text="Danach" xmlUrl="https://danach.example/rss"/>
+    </outline>
+    <outline type="rss" xmlUrl="https://lose.example/feed"/>
+    <outline text="Leer"/>
+  </body>
+</opml>

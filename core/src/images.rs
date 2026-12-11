@@ -630,6 +630,7 @@ mod tests {
             Ok(Fetched {
                 content_type: Some(ct.into()),
                 body: testdaten(name),
+                not_modified: false,
             })
         };
         match (kind, url) {

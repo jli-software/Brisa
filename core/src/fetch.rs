@@ -1,9 +1,17 @@
 //! Fetching over HTTP: timeout, size limit, neutral user agent.
 //!
-//! Three kinds of requests ([`Kind`]): feeds, the head of an article page
-//! (for its preview image) and images.
+//! Four kinds of requests ([`Kind`]): feeds, an address the user typed
+//! (a feed or a page that names one), the head of an article page (for its
+//! preview image) and images.
+//!
+//! Feeds are fetched conditionally: the fetcher remembers `ETag` and
+//! `Last-Modified` of each feed (in memory, for this run) and sends them
+//! along; an unchanged feed answers 304 without a body
+//! ([`Fetched::not_modified`]).
 
+use std::collections::HashMap;
 use std::io::Read as _;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Largest answer Brisa accepts (feeds, images).
@@ -19,8 +27,11 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// What a request is for: decides the accepted types and the limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// RSS/Atom/JSON Feed, at most [`MAX_BYTES`].
+    /// RSS/Atom/JSON Feed, at most [`MAX_BYTES`]; conditional.
     Feed,
+    /// An address the user typed: a feed or a web page, at most
+    /// [`MAX_BYTES`], never conditional.
+    Check,
     /// An HTML page, read only up to `</head>` (at most [`PAGE_MAX_BYTES`]).
     Page,
     /// An image: `Content-Type: image/*` without SVG, at most [`MAX_BYTES`].
@@ -32,6 +43,8 @@ pub enum Kind {
 pub struct Fetched {
     pub content_type: Option<String>,
     pub body: Vec<u8>,
+    /// HTTP 304: the feed is as it was at the last fetch; no body.
+    pub not_modified: bool,
 }
 
 /// Fetches a URL; in the app [`Fetcher::fetch`], in tests a fake.
@@ -46,9 +59,14 @@ pub fn is_offline(error: &str) -> bool {
 const OFFLINE_TIMEOUT: &str = "Zeitüberschreitung";
 const OFFLINE_CONNECT: &str = "Keine Verbindung";
 
+/// ETag and Last-Modified of a feed's last answer.
+type Validators = (Option<String>, Option<String>);
+
 /// An HTTP client for feeds. Blocking: call it from a background thread.
 pub struct Fetcher {
     client: reqwest::blocking::Client,
+    /// `ETag` and `Last-Modified` of each feed fetched in this run.
+    validators: Mutex<HashMap<String, Validators>>,
 }
 
 impl Fetcher {
@@ -61,7 +79,10 @@ impl Fetcher {
             .https_only(false)
             .build()
             .map_err(|e| format!("HTTP-Client: {e}"))?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            validators: Mutex::new(HashMap::new()),
+        })
     }
 
     /// The body of a feed at `url`, at most [`MAX_BYTES`].
@@ -80,20 +101,44 @@ impl Fetcher {
                  application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5",
                 TIMEOUT,
             ),
+            Kind::Check => (
+                "application/rss+xml, application/atom+xml, application/feed+json, \
+                 application/xml;q=0.9, text/xml;q=0.9, text/html;q=0.8, */*;q=0.5",
+                TIMEOUT,
+            ),
             Kind::Page => ("text/html, application/xhtml+xml;q=0.9", IMAGE_TIMEOUT),
             Kind::Image => (
                 "image/webp, image/jpeg, image/png, image/gif;q=0.9",
                 IMAGE_TIMEOUT,
             ),
         };
-        let response = self
+        let mut request = self
             .client
             .get(url)
             .header(reqwest::header::ACCEPT, accept)
-            .timeout(timeout)
-            .send()
-            .map_err(describe)?;
+            .timeout(timeout);
+        if kind == Kind::Feed
+            && let Some((etag, modified)) = self
+                .validators
+                .lock()
+                .ok()
+                .and_then(|v| v.get(url).cloned())
+        {
+            if let Some(etag) = etag {
+                request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
+            if let Some(modified) = modified {
+                request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
+            }
+        }
+        let response = request.send().map_err(describe)?;
         let status = response.status();
+        if kind == Kind::Feed && status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(Fetched {
+                not_modified: true,
+                ..Fetched::default()
+            });
+        }
         if !status.is_success() {
             return Err(format!("HTTP {}", status.as_u16()));
         }
@@ -103,16 +148,40 @@ impl Fetcher {
             .and_then(|v| v.to_str().ok())
             .map(|v| v.trim().to_ascii_lowercase());
         check_type(kind, content_type.as_deref())?;
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v: &reqwest::header::HeaderValue| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let validators = (
+            header(reqwest::header::ETAG),
+            header(reqwest::header::LAST_MODIFIED),
+        );
         let body = match kind {
             Kind::Page => read_head(response, PAGE_MAX_BYTES)?,
-            Kind::Feed | Kind::Image => {
+            Kind::Feed | Kind::Check | Kind::Image => {
                 if response.content_length().is_some_and(|n| n > MAX_BYTES) {
                     return Err(too_big());
                 }
                 read_limited(response, MAX_BYTES)?
             }
         };
-        Ok(Fetched { content_type, body })
+        if kind == Kind::Feed
+            && let Ok(mut known) = self.validators.lock()
+        {
+            if validators == (None, None) {
+                known.remove(url);
+            } else {
+                known.insert(url.to_string(), validators);
+            }
+        }
+        Ok(Fetched {
+            content_type,
+            body,
+            not_modified: false,
+        })
     }
 }
 
@@ -121,7 +190,7 @@ impl Fetcher {
 pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     match kind {
-        Kind::Feed => Ok(()),
+        Kind::Feed | Kind::Check => Ok(()),
         Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
         Kind::Page => Err(format!("Keine HTML-Seite ({ct})")),
         Kind::Image if ct.starts_with("image/") && !ct.contains("svg") => Ok(()),

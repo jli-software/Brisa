@@ -12,6 +12,9 @@
 //! Schema 5 (0.3.5) adds the style the AI prepared an article in
 //! (`ai_style`), for news its importance (⭐) and marks, and „Technisch
 //! erklärt“.
+//! Schema 6 (0.5.0) adds the full-text search (`articles_fts`, FTS5 over
+//! title, German title, text and German reading version, kept in step by
+//! triggers) and a refresh interval per source.
 //! A migration that shipped is never changed: new columns get a new one.
 //!
 //! The interface reads on its own connection; a refresh writes on another
@@ -130,6 +133,32 @@ const MIGRATIONS: &[&str] = &[
     -- News: „Technisch erklärt“.
     ALTER TABLE articles ADD COLUMN technical_de TEXT;
     UPDATE articles SET ai_style = 'security' WHERE overview_state = 'done';",
+    // 6 (0.5.0): search and a refresh interval per source.
+    "-- Minutes between two fetches; NULL = the default from the settings.
+    ALTER TABLE sources ADD COLUMN interval_min INTEGER;
+    -- Full text of the articles. External content: the text lives only in
+    -- `articles`, the triggers keep the index in step.
+    CREATE VIRTUAL TABLE articles_fts USING fts5(
+        title, title_de, content, reading_de,
+        content = 'articles', content_rowid = 'id',
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    INSERT INTO articles_fts (articles_fts) VALUES ('rebuild');
+    CREATE TRIGGER articles_fts_insert AFTER INSERT ON articles BEGIN
+        INSERT INTO articles_fts (rowid, title, title_de, content, reading_de)
+        VALUES (new.id, new.title, new.title_de, new.content, new.reading_de);
+    END;
+    CREATE TRIGGER articles_fts_delete AFTER DELETE ON articles BEGIN
+        INSERT INTO articles_fts (articles_fts, rowid, title, title_de, content, reading_de)
+        VALUES ('delete', old.id, old.title, old.title_de, old.content, old.reading_de);
+    END;
+    CREATE TRIGGER articles_fts_update
+    AFTER UPDATE OF title, title_de, content, reading_de ON articles BEGIN
+        INSERT INTO articles_fts (articles_fts, rowid, title, title_de, content, reading_de)
+        VALUES ('delete', old.id, old.title, old.title_de, old.content, old.reading_de);
+        INSERT INTO articles_fts (rowid, title, title_de, content, reading_de)
+        VALUES (new.id, new.title, new.title_de, new.content, new.reading_de);
+    END;",
 ];
 
 /// Overview answers an article may be missing from before it fails.
@@ -196,6 +225,44 @@ pub struct Source {
     /// The site's icon; in the image cache when `icon_state` is `Ok`.
     pub icon_url: Option<String>,
     pub icon_state: ImageState,
+    /// Own refresh interval in minutes; `None`: the default.
+    pub interval_min: Option<i64>,
+}
+
+/// What happens to the entries of a feed when they are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertRules {
+    /// First fetch of a source (it never worked before): entries published
+    /// before this are stored as read.
+    pub read_before_on_first: i64,
+    /// Entries published before this are not stored (they would be deleted
+    /// again: older than the time articles are kept).
+    pub skip_before: Option<i64>,
+}
+
+impl InsertRules {
+    /// Everything stored, everything unread.
+    pub const ALL: InsertRules = InsertRules {
+        read_before_on_first: i64::MIN,
+        skip_before: None,
+    };
+}
+
+/// A category or source name as typed: trimmed, single spaces, at most
+/// 80 characters; `Err` if it is empty.
+pub fn clean_name(name: &str) -> Result<String, String> {
+    let name: String = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+    if name.is_empty() {
+        Err("Der Name ist leer".into())
+    } else {
+        Ok(name)
+    }
 }
 
 /// One line in the article list.
@@ -225,6 +292,9 @@ pub struct ArticleRow {
     pub important: bool,
     /// News: its marks.
     pub marks: Vec<Mark>,
+    /// The AI has rated it (overview done): only then can it be folded
+    /// away („Nur Betroffenes zeigen“).
+    pub rated: bool,
 }
 
 /// A whole article for the reader.
@@ -295,12 +365,15 @@ pub struct AiRow {
 /// An unread article for the counters on the left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadMark {
+    pub category_id: i64,
+    pub source_id: i64,
     pub category: String,
     pub title: String,
     pub title_de: Option<String>,
     pub rating: Option<Rating>,
     pub important: bool,
     pub marks: Vec<Mark>,
+    pub rated: bool,
 }
 
 /// Articles of a category whose AI results have another style than the
@@ -512,7 +585,8 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.category_id, s.title, s.url,
                     (SELECT COUNT(*) FROM articles a WHERE a.source_id = s.id AND a.read = 0),
-                    s.last_fetch, s.last_success, s.last_error, s.icon_url, s.icon_state
+                    s.last_fetch, s.last_success, s.last_error, s.icon_url, s.icon_state,
+                    s.interval_min
              FROM sources s JOIN categories c ON c.id = s.category_id
              ORDER BY c.position, s.position, s.title",
         )?;
@@ -528,6 +602,7 @@ impl Db {
                 last_error: r.get(7)?,
                 icon_url: r.get(8)?,
                 icon_state: ImageState::from_key(&r.get::<_, String>(9)?),
+                interval_min: r.get(10)?,
             })
         })?
         .collect()
@@ -543,23 +618,43 @@ impl Db {
 
     /// Articles for the list, newest first.
     pub fn articles(&self, filter: Filter, limit: usize) -> rusqlite::Result<Vec<ArticleRow>> {
+        self.search(filter, "", limit)
+    }
+
+    /// Articles for the list whose title, German title, text or German
+    /// reading version contain every word of `query` (as a word or the start
+    /// of one, without accents and case), newest first. An empty query
+    /// finds all.
+    pub fn search(
+        &self,
+        filter: Filter,
+        query: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<ArticleRow>> {
         let (condition, value) = match filter {
             // „Betrifft mich“ needs the safety net: `ai::arrange` filters.
             Filter::All | Filter::Mine | Filter::Important | Filter::Mark(_) => ("1 = ?1", 1),
             Filter::Category(id) => ("s.category_id = ?1", id),
             Filter::Source(id) => ("a.source_id = ?1", id),
         };
+        let fts = fts_query(query);
+        let matching = if fts.is_some() {
+            "AND a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?3)"
+        } else {
+            "AND ?3 IS NULL"
+        };
         let sql = format!(
             "SELECT a.id, a.source_id, s.category_id, s.title, COALESCE(a.title_de, a.title),
                     a.published, a.read, a.image_url, a.image_state, a.topic,
-                    a.title, a.title_de, a.rating, c.name, a.importance, a.marks
+                    a.title, a.title_de, a.rating, c.name, a.importance, a.marks,
+                    a.overview_state = 'done'
              FROM articles a JOIN sources s ON s.id = a.source_id
              JOIN categories c ON c.id = s.category_id
-             WHERE {condition}
+             WHERE {condition} {matching}
              ORDER BY a.published DESC, a.id DESC LIMIT ?2"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        stmt.query_map(params![value, limit as i64], |r| {
+        stmt.query_map(params![value, limit as i64, fts], |r| {
             Ok(ArticleRow {
                 id: r.get(0)?,
                 source_id: r.get(1)?,
@@ -578,6 +673,7 @@ impl Db {
                 category: r.get(13)?,
                 important: important_of(r.get(14)?),
                 marks: marks_of(r.get(15)?),
+                rated: r.get(16)?,
             })
         })?
         .collect()
@@ -650,13 +746,26 @@ impl Db {
         items: &[NewArticle],
         now: i64,
     ) -> rusqlite::Result<usize> {
-        let category: String = self
+        self.insert_articles_with(source_id, items, now, InsertRules::ALL)
+    }
+
+    /// Like [`Db::insert_articles`], with the rules for a first fetch and
+    /// for entries older than the time articles are kept.
+    pub fn insert_articles_with(
+        &mut self,
+        source_id: i64,
+        items: &[NewArticle],
+        now: i64,
+        rules: InsertRules,
+    ) -> rusqlite::Result<usize> {
+        let (category, first): (String, bool) = self
             .conn
             .query_row(
-                "SELECT c.name FROM sources s JOIN categories c ON c.id = s.category_id
+                "SELECT c.name, s.last_success IS NULL
+                 FROM sources s JOIN categories c ON c.id = s.category_id
                  WHERE s.id = ?1",
                 [source_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
             .unwrap_or_default();
@@ -665,8 +774,9 @@ impl Db {
         {
             let mut insert = tx.prepare(
                 "INSERT OR IGNORE INTO articles
-                     (source_id, guid, link, title, content, published, fetched, image_url, topic)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     (source_id, guid, link, title, content, published, fetched, image_url, topic,
+                      read)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             // A known article without image yet (e.g. from before 0.2.0)
             // takes the feed's image.
@@ -678,6 +788,10 @@ impl Db {
             for item in items {
                 // No date, or a date in the future: the time Brisa saw it.
                 let published = item.published.filter(|p| *p <= now).unwrap_or(now);
+                if rules.skip_before.is_some_and(|before| published < before) {
+                    continue;
+                }
+                let read = first && published < rules.read_before_on_first;
                 let new = insert.execute(params![
                     source_id,
                     item.guid,
@@ -688,6 +802,7 @@ impl Db {
                     now,
                     item.image,
                     topic::topic(&item.title, &category).key(),
+                    read,
                 ])?;
                 added += new;
                 if new == 0
@@ -721,6 +836,23 @@ impl Db {
             )?,
         };
         Ok(())
+    }
+
+    /// A fetch that found the feed unchanged (HTTP 304): only its time.
+    pub fn touch_fetch(&self, source_id: i64, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sources SET last_fetch = ?2 WHERE id = ?1",
+            params![source_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes the articles published before `before` (with them their AI
+    /// results; images go with the next tidy-up of the cache). Returns how
+    /// many.
+    pub fn delete_older_than(&self, before: i64) -> rusqlite::Result<usize> {
+        self.conn
+            .execute("DELETE FROM articles WHERE published < ?1", [before])
     }
 
     // ---- Images -------------------------------------------------------------
@@ -886,7 +1018,8 @@ impl Db {
     /// What the counters on the left need of every unread article.
     pub fn unread_marks(&self) -> rusqlite::Result<Vec<UnreadMark>> {
         let mut stmt = self.conn.prepare(
-            "SELECT c.name, a.title, a.title_de, a.rating, a.importance, a.marks
+            "SELECT c.name, a.title, a.title_de, a.rating, a.importance, a.marks,
+                    c.id, s.id, a.overview_state = 'done'
              FROM articles a JOIN sources s ON s.id = a.source_id
              JOIN categories c ON c.id = s.category_id WHERE a.read = 0",
         )?;
@@ -898,6 +1031,9 @@ impl Db {
                 rating: rating_of(r.get(3)?),
                 important: important_of(r.get(4)?),
                 marks: marks_of(r.get(5)?),
+                category_id: r.get(6)?,
+                source_id: r.get(7)?,
+                rated: r.get(8)?,
             })
         })?
         .collect()
@@ -1107,6 +1243,302 @@ impl Db {
             .optional()?
             .unwrap_or_default())
     }
+}
+
+impl Db {
+    // ---- Managing categories and sources (0.5.0) -----------------------------
+
+    fn name_taken(
+        &self,
+        table: &str,
+        column: &str,
+        name: &str,
+        except: i64,
+    ) -> rusqlite::Result<bool> {
+        let sql =
+            format!("SELECT COUNT(*) FROM {table} WHERE lower({column}) = lower(?1) AND id != ?2");
+        self.conn
+            .query_row(&sql, params![name, except], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+    }
+
+    /// A new category at the end. `Err`: empty or taken name.
+    pub fn add_category(&self, name: &str) -> Result<i64, String> {
+        let name = clean_name(name)?;
+        let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+        if self
+            .name_taken("categories", "name", &name, 0)
+            .map_err(fail)?
+        {
+            return Err(format!("Die Kategorie „{name}“ gibt es schon"));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO categories (name, position)
+                 VALUES (?1, (SELECT COALESCE(MAX(position), -1) + 1 FROM categories))",
+                [&name],
+            )
+            .map_err(fail)?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The category with this name (case does not matter).
+    pub fn category_by_name(&self, name: &str) -> rusqlite::Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM categories WHERE lower(name) = lower(?1)",
+                [name.trim()],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    fn category_name(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row("SELECT name FROM categories WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+    }
+
+    /// Renames a category; its articles without AI result get their topic
+    /// again. Returns the old name (the settings follow the category).
+    pub fn rename_category(&mut self, id: i64, name: &str) -> Result<String, String> {
+        let name = clean_name(name)?;
+        let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+        let old = self
+            .category_name(id)
+            .map_err(fail)?
+            .ok_or("Kategorie nicht gefunden")?;
+        if self
+            .name_taken("categories", "name", &name, id)
+            .map_err(fail)?
+        {
+            return Err(format!("Die Kategorie „{name}“ gibt es schon"));
+        }
+        self.conn
+            .execute(
+                "UPDATE categories SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            )
+            .map_err(fail)?;
+        self.retopic_category(id).map_err(fail)?;
+        Ok(old)
+    }
+
+    /// Moves a category one place up (`up`) or down. `false`: it is at the
+    /// end already.
+    pub fn move_category(&mut self, id: i64, up: bool) -> rusqlite::Result<bool> {
+        let mut ids: Vec<i64> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM categories ORDER BY position, name")?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let Some(ix) = ids.iter().position(|c| *c == id) else {
+            return Ok(false);
+        };
+        let other = if up { ix.checked_sub(1) } else { Some(ix + 1) };
+        let Some(other) = other.filter(|o| *o < ids.len()) else {
+            return Ok(false);
+        };
+        ids.swap(ix, other);
+        let tx = self.conn.transaction()?;
+        for (position, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE categories SET position = ?2 WHERE id = ?1",
+                params![id, position as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Articles of a category (for the question before deleting it).
+    pub fn category_article_count(&self, id: i64) -> rusqlite::Result<usize> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM articles a JOIN sources s ON s.id = a.source_id
+                 WHERE s.category_id = ?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+    }
+
+    /// Deletes a category with its sources and their articles. Returns its
+    /// name (the settings for it go too).
+    pub fn delete_category(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        let name = self.category_name(id)?;
+        self.conn
+            .execute("DELETE FROM categories WHERE id = ?1", [id])?;
+        Ok(name)
+    }
+
+    /// The source with this feed URL.
+    pub fn source_by_url(&self, url: &str) -> rusqlite::Result<Option<i64>> {
+        self.conn
+            .query_row("SELECT id FROM sources WHERE url = ?1", [url.trim()], |r| {
+                r.get(0)
+            })
+            .optional()
+    }
+
+    /// A new source at the end of its category. `Err`: empty title, bad
+    /// URL, or the URL is there already.
+    pub fn add_source(&self, category_id: i64, title: &str, url: &str) -> Result<i64, String> {
+        let title = clean_name(title)?;
+        let url = crate::links::safe_link(url.trim()).ok_or("Nur http- und https-Adressen")?;
+        let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+        if self.source_by_url(&url).map_err(fail)?.is_some() {
+            return Err("Diese Quelle gibt es schon".into());
+        }
+        self.category_name(category_id)
+            .map_err(fail)?
+            .ok_or("Kategorie nicht gefunden")?;
+        self.conn
+            .execute(
+                "INSERT INTO sources (category_id, title, url, position)
+                 VALUES (?1, ?2, ?3,
+                         (SELECT COALESCE(MAX(position), -1) + 1 FROM sources
+                          WHERE category_id = ?1))",
+                params![category_id, title, url],
+            )
+            .map_err(fail)?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_source(&self, id: i64, title: &str) -> Result<(), String> {
+        let title = clean_name(title)?;
+        self.conn
+            .execute(
+                "UPDATE sources SET title = ?2 WHERE id = ?1",
+                params![id, title],
+            )
+            .map_err(|e| format!("Datenbank: {e}"))?;
+        Ok(())
+    }
+
+    /// Moves a source into another category (at its end); its articles
+    /// without AI result get their topic again.
+    pub fn move_source(&mut self, id: i64, category_id: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sources SET category_id = ?2,
+                    position = (SELECT COALESCE(MAX(position), -1) + 1 FROM sources
+                                WHERE category_id = ?2)
+             WHERE id = ?1",
+            params![id, category_id],
+        )?;
+        self.retopic_category(category_id)?;
+        Ok(())
+    }
+
+    /// Own refresh interval in minutes; `None`: the default.
+    pub fn set_source_interval(&self, id: i64, minutes: Option<i64>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE sources SET interval_min = ?2 WHERE id = ?1",
+            params![id, minutes],
+        )?;
+        Ok(())
+    }
+
+    /// Articles of a source (for the question before deleting it).
+    pub fn source_article_count(&self, id: i64) -> rusqlite::Result<usize> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM articles WHERE source_id = ?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+    }
+
+    /// Deletes a source with its articles. Their images and the icon leave
+    /// the cache with the next tidy-up (`images::Cache::prune`).
+    pub fn delete_source(&self, id: i64) -> rusqlite::Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM sources WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    /// The topic of the category's articles without AI result, from title
+    /// and (new) category name. Returns how many changed.
+    pub fn retopic_category(&mut self, category_id: i64) -> rusqlite::Result<usize> {
+        let Some(category) = self.category_name(category_id)? else {
+            return Ok(0);
+        };
+        let rows: Vec<(i64, String, Option<String>)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT a.id, a.title, a.topic FROM articles a
+                 JOIN sources s ON s.id = a.source_id
+                 WHERE s.category_id = ?1 AND a.overview_state != 'done'",
+            )?;
+            stmt.query_map([category_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let tx = self.conn.transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx.prepare("UPDATE articles SET topic = ?2 WHERE id = ?1")?;
+            for (id, title, old) in &rows {
+                let topic = topic::topic(title, &category).key();
+                if old.as_deref() != Some(topic) {
+                    stmt.execute(params![id, topic])?;
+                    changed += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Imports categories and sources (OPML): unknown categories are
+    /// created, known URLs skipped. Returns (new, already there).
+    pub fn import(&self, categories: &[crate::opml::Folder]) -> Result<(usize, usize), String> {
+        let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+        let (mut added, mut known) = (0, 0);
+        for folder in categories {
+            let mut category = None;
+            for feed in &folder.feeds {
+                let Some(url) = crate::links::safe_link(feed.url.trim()) else {
+                    continue;
+                };
+                if self.source_by_url(&url).map_err(fail)?.is_some() {
+                    known += 1;
+                    continue;
+                }
+                let id = match category {
+                    Some(id) => id,
+                    None => {
+                        let id = match self.category_by_name(&folder.name).map_err(fail)? {
+                            Some(id) => id,
+                            None => self.add_category(&folder.name)?,
+                        };
+                        category = Some(id);
+                        id
+                    }
+                };
+                self.add_source(id, &feed.title, &url)?;
+                added += 1;
+            }
+        }
+        Ok((added, known))
+    }
+}
+
+/// The FTS5 query for what the user typed: every word must occur, as a
+/// word or the start of one (`"exch"*`). `None`: nothing to look for.
+/// Quotes keep FTS5's own syntax (`OR`, `NEAR`, `-`) out.
+pub fn fts_query(text: &str) -> Option<String> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(12)
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// A stored rating; unknown values count as none.
@@ -1679,7 +2111,7 @@ mod tests {
             insert(2, "ki-offen", "pending");
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 5);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         let by_guid = |guid: &str| -> Article {
             let id: i64 = db
                 .conn
@@ -1831,5 +2263,316 @@ mod tests {
             db.cached_image_urls().unwrap(),
             ["https://example.com/favicon.ico"]
         );
+    }
+
+    #[test]
+    fn migration_von_schema_5_mit_suche() {
+        // Eine Datenbank, wie Brisa 0.3.5 bis 0.4.x sie schreibt.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..5] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 5).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url, last_success)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed', 100);
+                 INSERT INTO articles (source_id, guid, title, content, published, fetched,
+                                       title_de, reading_de, overview_state, ai_style)
+                 VALUES (1, 'g1', 'Exchange zero-day exploited', 'Microsoft warns admins.',
+                         100, 100, 'Exchange-Lücke wird ausgenutzt',
+                         'Die Sicherheitslücke betrifft Server.', 'done', 'security'),
+                        (1, 'g2', 'Weekly roundup', 'Nothing special.', 90, 90,
+                         NULL, NULL, 'pending', NULL);",
+            )
+            .unwrap();
+        }
+        let mut db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.sources().unwrap()[0].interval_min, None);
+        // Bestehende Artikel sind gleich durchsuchbar (Index neu gebaut).
+        let hits = |db: &Db, q: &str| -> Vec<String> {
+            db.search(Filter::All, q, 100)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.original_title)
+                .collect()
+        };
+        assert_eq!(hits(&db, "exchange"), ["Exchange zero-day exploited"]);
+        assert_eq!(
+            hits(&db, "lucke"),
+            ["Exchange zero-day exploited"],
+            "ohne Umlaut, deutscher Titel"
+        );
+        assert_eq!(
+            hits(&db, "Sicherheitsl"),
+            ["Exchange zero-day exploited"],
+            "Lesefassung, Wortanfang"
+        );
+        assert_eq!(
+            hits(&db, "admins microsoft"),
+            ["Exchange zero-day exploited"],
+            "Text, alle Wörter"
+        );
+        assert!(hits(&db, "exchange roundup").is_empty());
+        assert_eq!(hits(&db, "").len(), 2, "leer = alle");
+        assert_eq!(
+            hits(&db, "  \"OR\" * -").len(),
+            0,
+            "FTS-Syntax ist nur Text"
+        );
+        // Neue, geänderte und gelöschte Artikel folgen dem Index.
+        db.insert_articles(1, &[item("neu", Some(200))], 300)
+            .unwrap();
+        assert_eq!(hits(&db, "Titel neu"), ["Titel neu"]);
+        let id = db.search(Filter::All, "neu", 10).unwrap()[0].id;
+        db.save_reading(
+            id,
+            &Reading {
+                assessment: "Kurz.".into(),
+                glossary: Vec::new(),
+                reading: Some("Fortinet patcht FortiOS.".into()),
+                technical: None,
+            },
+            300,
+        )
+        .unwrap();
+        assert_eq!(hits(&db, "fortios"), ["Titel neu"]);
+        db.delete_older_than(95).unwrap();
+        assert_eq!(hits(&db, "roundup").len(), 0);
+        assert_eq!(hits(&db, "exchange").len(), 1);
+        // Filter und Suche zusammen.
+        assert_eq!(
+            db.search(Filter::Source(1), "exchange", 10).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            db.search(Filter::Category(99), "exchange", 10)
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn fts_anfrage() {
+        assert_eq!(fts_query(""), None);
+        assert_eq!(fts_query(" - * "), None);
+        assert_eq!(
+            fts_query("Exchange-Server 2019"),
+            Some("\"Exchange\"* \"Server\"* \"2019\"*".into())
+        );
+        assert_eq!(fts_query("\"OR\" NEAR"), Some("\"OR\"* \"NEAR\"*".into()));
+    }
+
+    #[test]
+    fn kategorien_verwalten() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        db.insert_articles(1, &[item("a", Some(now))], now).unwrap();
+        // Hinzufügen: am Ende, leer und doppelt geht nicht.
+        let h = db.add_category("  Hersteller  ").unwrap();
+        assert!(
+            db.add_category("hersteller")
+                .unwrap_err()
+                .contains("gibt es schon")
+        );
+        assert!(db.add_category("   ").is_err());
+        let names = |db: &Db| -> Vec<String> {
+            db.categories()
+                .unwrap()
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
+        };
+        assert_eq!(names(&db), ["Security", "KI", "Hersteller"]);
+        // Ordnen.
+        assert!(db.move_category(h, true).unwrap());
+        assert_eq!(names(&db), ["Security", "Hersteller", "KI"]);
+        assert!(
+            db.move_category(1, true).is_ok_and(|moved| !moved),
+            "schon oben"
+        );
+        assert!(
+            db.move_category(2, false).is_ok_and(|moved| !moved),
+            "schon unten"
+        );
+        // Umbenennen: Thema der Artikel ohne KI folgt dem Namen.
+        let first = db.articles(Filter::All, 10).unwrap()[0].clone();
+        assert_eq!(first.topic, Topic::Security);
+        assert_eq!(db.rename_category(1, "Allgemein").unwrap(), "Security");
+        assert_eq!(db.articles(Filter::All, 10).unwrap()[0].topic, Topic::News);
+        assert!(
+            db.rename_category(1, "KI")
+                .unwrap_err()
+                .contains("gibt es schon")
+        );
+        assert!(
+            db.rename_category(1, "allgemein").is_ok(),
+            "eigener Name, andere Schreibweise"
+        );
+        assert_eq!(db.category_by_name("ALLGEMEIN").unwrap(), Some(1));
+        // Löschen: Quellen und Artikel gehen mit.
+        assert_eq!(db.category_article_count(1).unwrap(), 1);
+        assert_eq!(db.delete_category(1).unwrap().as_deref(), Some("allgemein"));
+        assert_eq!(names(&db), ["Hersteller", "KI"]);
+        assert_eq!(db.sources().unwrap().len(), 1);
+        assert!(db.articles(Filter::All, 10).unwrap().is_empty());
+        assert!(db.search(Filter::All, "Titel", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn quellen_verwalten() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        let ki = 2;
+        let id = db
+            .add_source(ki, " Neue  Quelle ", "https://neu.example/feed")
+            .unwrap();
+        assert!(
+            db.add_source(ki, "Doppelt", "https://neu.example/feed")
+                .unwrap_err()
+                .contains("gibt es schon")
+        );
+        assert!(db.add_source(ki, "Böse", "javascript:alert(1)").is_err());
+        assert!(db.add_source(99, "Ohne", "https://ohne.example/").is_err());
+        let source = db
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap();
+        assert_eq!(source.title, "Neue Quelle");
+        assert_eq!(source.category_id, ki);
+        assert_eq!(
+            db.source_by_url("https://neu.example/feed").unwrap(),
+            Some(id)
+        );
+        // Umbenennen, Intervall.
+        db.rename_source(id, "Anders").unwrap();
+        assert!(db.rename_source(id, "").is_err());
+        db.set_source_interval(id, Some(5)).unwrap();
+        let s = db
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap();
+        assert_eq!((s.title.as_str(), s.interval_min), ("Anders", Some(5)));
+        // Verschieben: Thema neu (Security), KI-Ergebnis bleibt.
+        db.insert_articles(id, &[item("x", Some(now)), item("y", Some(now - 1))], now)
+            .unwrap();
+        let rows = db.articles(Filter::Source(id), 10).unwrap();
+        assert!(rows.iter().all(|r| r.topic == Topic::Ai));
+        db.set_overview_state(rows[1].id, JobState::Done, now)
+            .unwrap();
+        db.move_source(id, 1).unwrap();
+        let rows = db.articles(Filter::Source(id), 10).unwrap();
+        assert_eq!(rows[0].category, "Security");
+        assert_eq!(rows[0].topic, Topic::Security);
+        assert_eq!(rows[1].topic, Topic::Ai, "mit KI-Ergebnis: bleibt");
+        // Löschen: Artikel gehen mit.
+        assert_eq!(db.source_article_count(id).unwrap(), 2);
+        assert!(db.delete_source(id).unwrap());
+        assert!(!db.delete_source(id).unwrap());
+        assert_eq!(db.sources().unwrap().len(), 3);
+        assert!(db.articles(Filter::All, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn erster_abruf_und_alte_eintraege() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        let day = 86_400;
+        let rules = InsertRules {
+            read_before_on_first: now - 3 * day,
+            skip_before: Some(now - 60 * day),
+        };
+        let items = [
+            item("heute", Some(now - 60)),
+            item("woche", Some(now - 7 * day)),
+            item("uralt", Some(now - 90 * day)),
+        ];
+        assert_eq!(db.insert_articles_with(1, &items, now, rules).unwrap(), 2);
+        let read: Vec<(String, bool)> = db
+            .articles(Filter::All, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.title, r.read))
+            .collect();
+        assert_eq!(
+            read,
+            [("Titel heute".into(), false), ("Titel woche".into(), true)]
+        );
+        // Nach dem ersten erfolgreichen Abruf: alles Neue ungelesen.
+        db.record_fetch(1, now, Ok(())).unwrap();
+        db.insert_articles_with(1, &[item("spaet", Some(now - 5 * day))], now, rules)
+            .unwrap();
+        let late = db.search(Filter::All, "spaet", 10).unwrap();
+        assert!(!late[0].read);
+        assert_eq!(clean_name("  a   b "), Ok("a b".to_string()));
+        assert_eq!(clean_name(&"x".repeat(100)).unwrap().chars().count(), 80);
+    }
+
+    #[test]
+    fn opml_import_ueberspringt_bekannte() {
+        let db = seeded();
+        let folders = vec![
+            crate::opml::Folder {
+                name: "security".into(),
+                feeds: vec![
+                    crate::opml::Feed {
+                        title: "Eins".into(),
+                        url: "https://eins.example/feed".into(),
+                    },
+                    crate::opml::Feed {
+                        title: "Vier".into(),
+                        url: "https://vier.example/feed".into(),
+                    },
+                ],
+            },
+            crate::opml::Folder {
+                name: "Hersteller".into(),
+                feeds: vec![crate::opml::Feed {
+                    title: "Cisco".into(),
+                    url: "https://cisco.example/rss".into(),
+                }],
+            },
+            crate::opml::Folder {
+                name: "Nur Bekannte".into(),
+                feeds: vec![crate::opml::Feed {
+                    title: "Drei".into(),
+                    url: "https://drei.example/feed".into(),
+                }],
+            },
+        ];
+        assert_eq!(db.import(&folders).unwrap(), (2, 2));
+        let names: Vec<String> = db
+            .categories()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            names,
+            ["Security", "KI", "Hersteller"],
+            "keine leere Kategorie"
+        );
+        let vier = db
+            .source_by_url("https://vier.example/feed")
+            .unwrap()
+            .unwrap();
+        let s = db.sources().unwrap();
+        assert_eq!(s.iter().find(|x| x.id == vier).unwrap().category_id, 1);
+        assert_eq!(db.import(&folders).unwrap(), (0, 4));
+        // Export: dieselben Ordner und Feeds.
+        let out = crate::opml::from_db(&db).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].feeds.len(), 3);
+        let back = crate::opml::parse(&crate::opml::write(&out)).unwrap();
+        assert_eq!(back, out);
     }
 }

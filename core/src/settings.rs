@@ -8,7 +8,13 @@
 //! Per category (0.3.5): how the AI prepares its articles ([`Style`]) and a
 //! free text „Worauf achten“ the AI follows for it, under
 //! `[ai.categories."<name>"]`, again only where they differ from the
-//! defaults ([`Style::default_for`], [`default_focus`]).
+//! defaults ([`Style::default_for`], [`default_focus`]). Since 0.5.0 also
+//! „Nur Betroffenes zeigen“ (`fold`): ⚪ articles of the category stay
+//! folded in the list.
+//!
+//! 0.5.0 adds the theme (`[view]`), fetching and keeping articles
+//! (`[feeds]`) and own keywords for the safety net (`[ai] keywords`, never
+//! sent to the AI).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +32,18 @@ pub const MAX_BUDGET_CHF: f64 = 100.0;
 
 /// Longest „Worauf achten“ per category (it goes into every request).
 pub const MAX_FOCUS_CHARS: usize = 400;
+
+/// Refresh interval until the user changes it, in minutes.
+pub const DEFAULT_INTERVAL_MIN: u32 = 15;
+/// Shortest and longest refresh interval the settings accept.
+pub const MIN_INTERVAL_MIN: u32 = 5;
+pub const MAX_INTERVAL_MIN: u32 = 24 * 60;
+/// First fetch of a new source: entries older than this count as read.
+pub const DEFAULT_FIRST_READ_DAYS: u32 = 3;
+/// Articles older than this (by their date) are deleted; 0 = never.
+pub const DEFAULT_KEEP_DAYS: u32 = 60;
+/// Longest values the settings accept for both (about three years).
+pub const MAX_DAYS: u32 = 1000;
 
 /// „Worauf achten“ for the AI category until the user changes it.
 pub const AI_FOCUS: &str = "Neue Modelle und Benchmarks hervorheben, Marketing weglassen, \
@@ -90,6 +108,8 @@ pub struct CategoryAi {
     pub style: Option<String>,
     /// „Worauf achten“; `Some("")` clears a default text.
     pub focus: Option<String>,
+    /// „Nur Betroffenes zeigen“: ⚪ articles stay folded (default off).
+    pub fold: Option<bool>,
 }
 
 /// Everything Brisa remembers between starts (besides the database).
@@ -98,6 +118,125 @@ pub struct CategoryAi {
 pub struct Settings {
     pub ai: AiSettings,
     pub update: UpdateSettings,
+    pub view: ViewSettings,
+    pub feeds: FeedSettings,
+}
+
+/// Light, dark, or as the system is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+    }
+
+    /// Unknown values are the default (`system`).
+    pub fn from_key(key: &str) -> Appearance {
+        Appearance::ALL
+            .into_iter()
+            .find(|a| a.key() == key.trim())
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "Wie das System",
+            Appearance::Light => "Hell",
+            Appearance::Dark => "Dunkel",
+        }
+    }
+}
+
+/// How Brisa looks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewSettings {
+    /// [`Appearance::key`]: `system`, `light` or `dark`.
+    pub theme: String,
+}
+
+impl ViewSettings {
+    pub fn appearance(&self) -> Appearance {
+        Appearance::from_key(&self.theme)
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.theme = match appearance {
+            Appearance::System => String::new(),
+            other => other.key().to_string(),
+        };
+    }
+}
+
+/// Fetching and keeping articles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeedSettings {
+    /// Minutes between two fetches of a source without its own interval.
+    pub interval_min: u32,
+    /// First fetch of a new source: entries older than this many days are
+    /// stored as read.
+    pub first_read_days: u32,
+    /// Articles older than this many days are deleted (with their AI
+    /// results and images); 0 = never.
+    pub keep_days: u32,
+}
+
+impl Default for FeedSettings {
+    fn default() -> Self {
+        Self {
+            interval_min: DEFAULT_INTERVAL_MIN,
+            first_read_days: DEFAULT_FIRST_READ_DAYS,
+            keep_days: DEFAULT_KEEP_DAYS,
+        }
+    }
+}
+
+impl FeedSettings {
+    /// What the refresh needs, at `now`.
+    pub fn rules(&self, now: i64) -> crate::db::InsertRules {
+        let days = |d: u32| now - i64::from(d) * 86_400;
+        crate::db::InsertRules {
+            // 0: nothing counts as read.
+            read_before_on_first: if self.first_read_days == 0 {
+                i64::MIN
+            } else {
+                days(self.first_read_days)
+            },
+            skip_before: (self.keep_days > 0).then(|| days(self.keep_days)),
+        }
+    }
+
+    /// Articles published before this are deleted; `None`: keep all.
+    pub fn keep_after(&self, now: i64) -> Option<i64> {
+        (self.keep_days > 0).then(|| now - i64::from(self.keep_days) * 86_400)
+    }
+
+    /// A number of minutes from the settings field, in range.
+    pub fn parse_interval(text: &str) -> Option<u32> {
+        let value: u32 = text.trim().trim_end_matches("min").trim().parse().ok()?;
+        (MIN_INTERVAL_MIN..=MAX_INTERVAL_MIN)
+            .contains(&value)
+            .then_some(value)
+    }
+
+    /// A number of days from the settings field (0 allowed), in range.
+    pub fn parse_days(text: &str) -> Option<u32> {
+        let value: u32 = text.trim().trim_end_matches("Tage").trim().parse().ok()?;
+        (value <= MAX_DAYS).then_some(value)
+    }
 }
 
 /// Updates from GitHub Releases (see `update`).
@@ -127,6 +266,9 @@ pub struct AiSettings {
     pub language: String,
     /// „Was ich einsetze“: one product per entry.
     pub products: Vec<String>,
+    /// „Eigene Stichwörter“: like the products for the safety net, but
+    /// never sent to the AI.
+    pub keywords: Vec<String>,
     /// „Was für mich brisant ist“: free text.
     pub priorities: String,
     /// Monthly budget in Swiss francs; used up → no more requests.
@@ -141,6 +283,7 @@ impl Default for AiSettings {
         Self {
             language: DEFAULT_LANGUAGE.into(),
             products: Vec::new(),
+            keywords: Vec::new(),
             priorities: String::new(),
             budget_chf: DEFAULT_BUDGET_CHF,
             categories: BTreeMap::new(),
@@ -172,19 +315,64 @@ impl AiSettings {
         }
     }
 
-    /// Sets style and „Worauf achten“ of `category`; keeps only what
-    /// differs from the defaults.
+    /// „Nur Betroffenes zeigen“ for `category`.
+    pub fn fold(&self, category: &str) -> bool {
+        self.categories
+            .get(category)
+            .and_then(|c| c.fold)
+            .unwrap_or(false)
+    }
+
+    /// Sets style and „Worauf achten“ of `category` (its fold stays); keeps
+    /// only what differs from the defaults.
     pub fn set_category(&mut self, category: &str, style: Style, focus: &str) {
+        let fold = self.fold(category);
+        self.set_category_all(category, style, focus, fold);
+    }
+
+    /// Sets „Nur Betroffenes zeigen“ of `category`.
+    pub fn set_fold(&mut self, category: &str, fold: bool) {
+        let (style, focus) = (self.style(category), self.focus(category));
+        self.set_category_all(category, style, &focus, fold);
+    }
+
+    fn set_category_all(&mut self, category: &str, style: Style, focus: &str, fold: bool) {
         let focus = clean_focus(focus);
         let entry = CategoryAi {
             style: (style != Style::default_for(category)).then(|| style.key().to_string()),
             focus: (focus != default_focus(category)).then_some(focus),
+            fold: fold.then_some(true),
         };
         if entry == CategoryAi::default() {
             self.categories.remove(category);
         } else {
             self.categories.insert(category.to_string(), entry);
         }
+    }
+
+    /// A category got a new name: it keeps its style, „Worauf achten“ and
+    /// fold (stored under the new name where they differ from its
+    /// defaults).
+    pub fn rename_category(&mut self, old: &str, new: &str) {
+        let (style, focus, fold) = (self.style(old), self.focus(old), self.fold(old));
+        self.categories.remove(old);
+        self.set_category_all(new, style, &focus, fold);
+    }
+
+    /// A category is gone: its settings go too.
+    pub fn remove_category(&mut self, name: &str) {
+        self.categories.remove(name);
+    }
+
+    /// Products and own keywords: what the safety net looks for.
+    pub fn watch_list(&self) -> Vec<String> {
+        let mut all = self.products.clone();
+        for k in &self.keywords {
+            if !all.iter().any(|p| p.eq_ignore_ascii_case(k)) {
+                all.push(k.clone());
+            }
+        }
+        all
     }
 
     /// Products from a text with one per line (or separated by commas):
@@ -284,6 +472,12 @@ pub fn to_toml(settings: &Settings) -> String {
             toml::Value::Array(ai.products.iter().cloned().map(Into::into).collect()),
         );
     }
+    if ai.keywords != defaults.keywords {
+        table.insert(
+            "keywords".into(),
+            toml::Value::Array(ai.keywords.iter().cloned().map(Into::into).collect()),
+        );
+    }
     if ai.priorities != defaults.priorities {
         table.insert("priorities".into(), ai.priorities.clone().into());
     }
@@ -298,6 +492,9 @@ pub fn to_toml(settings: &Settings) -> String {
         }
         if let Some(focus) = &c.focus {
             entry.insert("focus".into(), focus.clone().into());
+        }
+        if let Some(fold) = c.fold {
+            entry.insert("fold".into(), fold.into());
         }
         if !entry.is_empty() {
             categories.insert(name.clone(), toml::Value::Table(entry));
@@ -321,6 +518,33 @@ pub fn to_toml(settings: &Settings) -> String {
     if !update.is_empty() {
         root.insert("update".into(), toml::Value::Table(update));
     }
+    if settings.view.appearance() != Appearance::default() {
+        let mut view = toml::Table::new();
+        view.insert(
+            "theme".into(),
+            settings.view.appearance().key().to_string().into(),
+        );
+        root.insert("view".into(), toml::Value::Table(view));
+    }
+    let feed_defaults = FeedSettings::default();
+    let mut feeds = toml::Table::new();
+    let f = &settings.feeds;
+    for (key, value, default) in [
+        ("interval_min", f.interval_min, feed_defaults.interval_min),
+        (
+            "first_read_days",
+            f.first_read_days,
+            feed_defaults.first_read_days,
+        ),
+        ("keep_days", f.keep_days, feed_defaults.keep_days),
+    ] {
+        if value != default {
+            feeds.insert(key.into(), i64::from(value).into());
+        }
+    }
+    if !feeds.is_empty() {
+        root.insert("feeds".into(), toml::Value::Table(feeds));
+    }
     if root.is_empty() {
         return String::new();
     }
@@ -335,21 +559,28 @@ impl Settings {
             ai.language = DEFAULT_LANGUAGE.into();
         }
         ai.products = AiSettings::parse_products(&ai.products.join("\n"));
+        ai.keywords = AiSettings::parse_products(&ai.keywords.join("\n"));
         if !ai.budget_chf.is_finite() || ai.budget_chf < 0.0 {
             ai.budget_chf = DEFAULT_BUDGET_CHF;
         }
         ai.budget_chf = ai.budget_chf.min(MAX_BUDGET_CHF);
-        // Through `set_category`: defaults and unknown styles drop out,
+        // Through `set_category_all`: defaults and unknown styles drop out,
         // „Worauf achten“ gets its limits.
-        let entries: Vec<(String, Style, String)> = ai
+        let entries: Vec<(String, Style, String, bool)> = ai
             .categories
             .keys()
-            .map(|name| (name.clone(), ai.style(name), ai.focus(name)))
+            .map(|name| (name.clone(), ai.style(name), ai.focus(name), ai.fold(name)))
             .collect();
         ai.categories.clear();
-        for (name, style, focus) in entries {
-            ai.set_category(&name, style, &focus);
+        for (name, style, focus, fold) in entries {
+            ai.set_category_all(&name, style, &focus, fold);
         }
+        let view = Appearance::from_key(&self.view.theme);
+        self.view.set_appearance(view);
+        let f = &mut self.feeds;
+        f.interval_min = f.interval_min.clamp(MIN_INTERVAL_MIN, MAX_INTERVAL_MIN);
+        f.first_read_days = f.first_read_days.min(MAX_DAYS);
+        f.keep_days = f.keep_days.min(MAX_DAYS);
         self
     }
 }
@@ -494,6 +725,98 @@ mod tests {
         );
         assert_eq!(Style::from_key("news"), Some(Style::News));
         assert_eq!(Style::News.label(), "News");
+    }
+
+    #[test]
+    fn theme_abruf_aufbewahrung_nur_abweichungen() {
+        let mut s = Settings::default();
+        assert_eq!(s.view.appearance(), Appearance::System);
+        assert_eq!(s.feeds.interval_min, 15);
+        assert_eq!(s.feeds.first_read_days, 3);
+        assert_eq!(s.feeds.keep_days, 60);
+        assert_eq!(to_toml(&s), "");
+        s.view.set_appearance(Appearance::Light);
+        s.feeds.keep_days = 0;
+        s.ai.keywords = vec!["Log4j".into()];
+        let text = to_toml(&s);
+        assert!(text.contains("[view]\ntheme = \"light\""), "{text}");
+        assert!(text.contains("[feeds]\nkeep_days = 0"), "{text}");
+        assert!(!text.contains("interval_min"), "{text}");
+        assert!(text.contains("keywords = [\"Log4j\"]"), "{text}");
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back, s);
+        s.view.set_appearance(Appearance::System);
+        assert!(!to_toml(&s).contains("[view]"));
+        // Von Hand: ausserhalb des Bereichs und unbekanntes Theme.
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings_file(dir.path());
+        std::fs::write(
+            &path,
+            "[view]\ntheme = \"lila\"\n[feeds]\ninterval_min = 1\nkeep_days = 99999\n",
+        )
+        .unwrap();
+        let s = load(&path).unwrap();
+        assert_eq!(s.view.appearance(), Appearance::System);
+        assert_eq!(s.feeds.interval_min, MIN_INTERVAL_MIN);
+        assert_eq!(s.feeds.keep_days, MAX_DAYS);
+        assert_eq!(FeedSettings::parse_interval("30"), Some(30));
+        assert_eq!(FeedSettings::parse_interval("2"), None);
+        assert_eq!(FeedSettings::parse_days("0"), Some(0));
+        assert_eq!(FeedSettings::parse_days("60 Tage"), Some(60));
+        assert_eq!(FeedSettings::parse_days("x"), None);
+        let rules = FeedSettings::default().rules(1_000_000);
+        assert_eq!(rules.read_before_on_first, 1_000_000 - 3 * 86_400);
+        assert_eq!(rules.skip_before, Some(1_000_000 - 60 * 86_400));
+        // 0: nichts gelesen, nichts übersprungen.
+        let none = FeedSettings {
+            first_read_days: 0,
+            keep_days: 0,
+            ..Default::default()
+        }
+        .rules(1_000_000);
+        assert_eq!(none.read_before_on_first, i64::MIN);
+        assert_eq!(none.skip_before, None);
+    }
+
+    #[test]
+    fn einklappen_und_umbenennen_behalten_die_merkmale() {
+        let mut ai = AiSettings::default();
+        assert!(!ai.fold("Hersteller"));
+        ai.set_fold("Hersteller", true);
+        ai.set_category("Hersteller", Style::Security, "Cisco zuerst");
+        assert!(ai.fold("Hersteller"), "Art setzen lässt fold stehen");
+        assert_eq!(ai.style("Hersteller"), Style::Security);
+        // Security umbenennen: bleibt Sicherheit (jetzt als Abweichung).
+        ai.rename_category("Security", "Meldungen");
+        assert_eq!(ai.style("Meldungen"), Style::Security);
+        assert_eq!(
+            ai.categories["Meldungen"].style.as_deref(),
+            Some("security")
+        );
+        ai.rename_category("Hersteller", "Anbieter");
+        assert!(ai.fold("Anbieter"));
+        assert_eq!(ai.focus("Anbieter"), "Cisco zuerst");
+        assert!(!ai.categories.contains_key("Hersteller"));
+        ai.set_fold("Anbieter", false);
+        assert!(!ai.fold("Anbieter"));
+        ai.remove_category("Anbieter");
+        assert!(!ai.categories.contains_key("Anbieter"));
+        let text = to_toml(&Settings {
+            ai: {
+                let mut a = AiSettings::default();
+                a.set_fold("X", true);
+                a
+            },
+            ..Default::default()
+        });
+        assert!(text.contains("fold = true"), "{text}");
+        // Stichwörter und Produkte zusammen, ohne Doppelte.
+        let ai = AiSettings {
+            products: vec!["Exchange".into()],
+            keywords: vec!["exchange".into(), "Log4j".into()],
+            ..AiSettings::default()
+        };
+        assert_eq!(ai.watch_list(), ["Exchange", "Log4j"]);
     }
 
     #[test]

@@ -307,13 +307,14 @@ pub enum Keep {
 /// (both count as „worth a look“), then the rest, each newest first; older
 /// articles by time.
 pub fn arrange(rows: &mut Vec<crate::db::ArticleRow>, keep: Keep, settings: &AiSettings, now: i64) {
+    let watch = settings.watch_list();
     for row in rows.iter_mut() {
         row.rating = if settings.style(&row.category) == Style::Security {
             net::effective(
                 row.ai_rating,
                 &row.original_title,
                 row.title_de.as_deref(),
-                &settings.products,
+                &watch,
             )
             .0
         } else {
@@ -344,13 +345,83 @@ pub fn arrange(rows: &mut Vec<crate::db::ArticleRow>, keep: Keep, settings: &AiS
     });
 }
 
+/// Worth a look: 🔴, 🟡 or ⭐. Everything else stays folded in a category
+/// with „Nur Betroffenes zeigen“.
+pub fn worth_a_look(rating: Option<Rating>, important: bool) -> bool {
+    important || rating.is_some_and(Rating::concerns_me)
+}
+
+/// Folded rows of one category (`fold`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folded {
+    pub category_id: i64,
+    pub category: String,
+    /// Rows hidden (or, if the category is opened, shown) beyond 🔴/🟡/⭐.
+    pub rows: usize,
+    /// The user opened it: the rows stay in the list.
+    pub open: bool,
+}
+
+/// „Nur Betroffenes zeigen“: takes the rows the AI rated as not worth a look
+/// out of categories with `fold` (after [`arrange`]), unless the category is
+/// in `open`. Rows not rated yet stay (without AI nothing is folded). Returns per such category how many.
+pub fn fold(
+    rows: &mut Vec<crate::db::ArticleRow>,
+    settings: &AiSettings,
+    open: &[i64],
+) -> Vec<Folded> {
+    let mut folded: Vec<Folded> = Vec::new();
+    rows.retain(|r| {
+        if !settings.fold(&r.category) || !r.rated || worth_a_look(r.rating, r.important) {
+            return true;
+        }
+        let is_open = open.contains(&r.category_id);
+        match folded.iter_mut().find(|f| f.category_id == r.category_id) {
+            Some(f) => f.rows += 1,
+            None => folded.push(Folded {
+                category_id: r.category_id,
+                category: r.category.clone(),
+                rows: 1,
+                open: is_open,
+            }),
+        }
+        is_open
+    });
+    folded
+}
+
 /// Counters on the left: unread 🔴/🟡 (with the safety net), ⭐ and per
-/// mark.
+/// mark; for folded categories the unread articles not worth a look (the
+/// counters on the left leave them out).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub mine: i64,
     pub important: i64,
     pub marks: Vec<(Mark, i64)>,
+    /// Per category id: unread, folded away.
+    pub folded_categories: Vec<(i64, i64)>,
+    /// Per source id: unread, folded away.
+    pub folded_sources: Vec<(i64, i64)>,
+}
+
+impl Counts {
+    pub fn folded_in_category(&self, id: i64) -> i64 {
+        self.folded_categories
+            .iter()
+            .find(|(c, _)| *c == id)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    pub fn folded_in_source(&self, id: i64) -> i64 {
+        self.folded_sources
+            .iter()
+            .find(|(s, _)| *s == id)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    pub fn folded_total(&self) -> i64 {
+        self.folded_categories.iter().map(|(_, n)| n).sum()
+    }
 }
 
 /// The counters of the unread articles.
@@ -359,18 +430,21 @@ pub fn counts(unread: &[crate::db::UnreadMark], settings: &AiSettings) -> Counts
         marks: Mark::ALL.iter().map(|m| (*m, 0)).collect(),
         ..Counts::default()
     };
+    let watch = settings.watch_list();
+    let add = |list: &mut Vec<(i64, i64)>, id: i64| match list.iter_mut().find(|(k, _)| *k == id) {
+        Some((_, n)) => *n += 1,
+        None => list.push((id, 1)),
+    };
     for row in unread {
         let rating = if settings.style(&row.category) == Style::Security {
-            net::effective(
-                row.rating,
-                &row.title,
-                row.title_de.as_deref(),
-                &settings.products,
-            )
-            .0
+            net::effective(row.rating, &row.title, row.title_de.as_deref(), &watch).0
         } else {
             row.rating
         };
+        if settings.fold(&row.category) && row.rated && !worth_a_look(rating, row.important) {
+            add(&mut counts.folded_categories, row.category_id);
+            add(&mut counts.folded_sources, row.source_id);
+        }
         if rating.is_some_and(Rating::concerns_me) {
             counts.mine += 1;
         }
@@ -593,11 +667,13 @@ mod tests {
             image_url: None,
             image_state: ImageState::Pending,
             topic: crate::topic::Topic::News,
+            rated: rating.is_some(),
         };
         let news = |id: i64, title: &str, age: i64, important: bool, marks: Vec<Mark>| ArticleRow {
             category: "KI".into(),
             important,
             marks,
+            rated: true,
             ..row(id, title, age, None)
         };
         let day = 86_400;
@@ -644,12 +720,15 @@ mod tests {
             Some(Rating::Relevant)
         );
         let unread = |category: &str, title: &str, rating, important, marks: &str| UnreadMark {
+            category_id: if category == "KI" { 2 } else { 1 },
+            source_id: 1,
             category: category.into(),
             title: title.into(),
             title_de: None,
             rating,
             important,
             marks: Mark::split(marks),
+            rated: rating.is_some(),
         };
         let list = vec![
             unread("Security", "Veeam", None, false, ""),
@@ -665,6 +744,45 @@ mod tests {
         assert_eq!(of(Mark::NewModel), 2);
         assert_eq!(of(Mark::Business), 1);
         assert_eq!(of(Mark::Law), 0);
+        assert!(c.folded_categories.is_empty());
+
+        // Eigenes Stichwort wirkt wie ein Produkt; „Nur Betroffenes zeigen“
+        // nimmt ⚪ aus den Zählern und (zugeklappt) aus der Liste.
+        let mut folding = settings.clone();
+        folding.keywords = vec!["Log4j".into()];
+        folding.set_fold("Security", true);
+        let mut list = list;
+        list.push(unread("Security", "Log4j again", None, false, ""));
+        let c = counts(&list, &folding);
+        assert_eq!(c.mine, 3);
+        assert_eq!(c.folded_in_category(1), 1, "nur y (⚪)");
+        assert_eq!(c.folded_in_source(1), 1);
+        assert_eq!(c.folded_total(), 1);
+        let mut rows = rows.clone();
+        rows.push(row(20, "Log4j: neue Lücke", 50, None));
+        arrange(&mut rows, Keep::All, &folding, now);
+        let mut closed = rows.clone();
+        let folded = fold(&mut closed, &folding, &[]);
+        assert_eq!(folded.len(), 1);
+        assert_eq!(folded[0].category, "Security");
+        assert!(!folded[0].open);
+        assert!(
+            closed.iter().any(|r| r.id == 20),
+            "Stichwort-Treffer bleibt"
+        );
+        assert!(
+            closed.iter().all(|r| r.category != "Security"
+                || !r.rated
+                || worth_a_look(r.rating, r.important))
+        );
+        assert!(!closed.iter().any(|r| r.id == 1), "⚪ eingeklappt");
+        assert!(closed.iter().any(|r| r.id == 5), "ohne KI bleibt sichtbar");
+        assert!(closed.iter().any(|r| r.id == 9), "News nicht eingeklappt");
+        let mut opened = rows.clone();
+        let again = fold(&mut opened, &folding, &[1]);
+        assert!(again[0].open);
+        assert_eq!(again[0].rows, folded[0].rows);
+        assert_eq!(opened.len(), rows.len());
     }
 
     #[test]

@@ -17,13 +17,14 @@ use brisa_core::db::{Article, ArticleRow, Category, Db, Filter, ImageState, LIST
 use brisa_core::fetch::{Fetched, Kind};
 use brisa_core::html::Block;
 use brisa_core::images::{self, Cache};
-use brisa_core::refresh::Summary;
+use brisa_core::refresh::{Plan, Summary};
 use brisa_core::secret::KeyStore;
 use brisa_core::settings::{AiSettings, Settings};
 use brisa_core::topic::Topic;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
@@ -32,12 +33,14 @@ use gpui_kit::*;
 
 use crate::updates::{UpdateState, Updates};
 use crate::{
-    ClearSelection, CopyText, NextArticle, OpenInBrowser, OpenSettings, PrevArticle, Quit, Refresh,
-    ToggleOriginal, ToggleRead,
+    AddCategory, AddSource, ClearSelection, CopyText, ExportOpml, FocusSearch, ImportOpml,
+    ManageSources, NextArticle, OpenInBrowser, OpenPalette, OpenSettings, PrevArticle, Quit,
+    Refresh, Rerate, ToggleOriginal, ToggleRead, ToggleTheme,
 };
 
-/// Automatic refresh.
-pub const AUTO_REFRESH: Duration = Duration::from_secs(15 * 60);
+/// Automatic refresh: this often Brisa looks which sources are due (each
+/// one after its interval, by default 15 minutes).
+pub const REFRESH_TICK: Duration = Duration::from_secs(60);
 
 /// Height of one line in the article list (thumbnail, two title lines,
 /// source).
@@ -69,7 +72,7 @@ pub struct Options {
     /// The image cache (`<data folder>/bilder/`).
     pub images: Cache,
     pub fetch: FetchFn,
-    /// Refresh right after the start and then every 15 minutes.
+    /// Refresh right after the start and then each source when it is due.
     pub auto_refresh: bool,
     /// Draw Brisa's own title bar (Windows).
     pub title_bar: bool,
@@ -105,12 +108,22 @@ struct Snapshot {
     counts: ai::Counts,
     restyles: Vec<Restyle>,
     articles: Vec<ArticleRow>,
+    folded: Vec<ai::Folded>,
 }
 
-fn load(db: &Db, filter: Filter, ai: &AiSettings) -> Result<Snapshot, String> {
+/// What the list shows: the filter, the search words and the folded
+/// categories the user opened.
+struct View<'a> {
+    filter: Filter,
+    query: &'a str,
+    open: &'a [i64],
+}
+
+fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
     let fail = |e: brisa_core::db::DbError| format!("Datenbank: {e}");
     let now = brisa_core::now();
-    let mut articles = db.articles(filter, LIST_LIMIT).map_err(fail)?;
+    let filter = view.filter;
+    let mut articles = db.search(filter, view.query, LIST_LIMIT).map_err(fail)?;
     let keep = match filter {
         Filter::Mine => Keep::Mine,
         Filter::Important => Keep::Important,
@@ -118,6 +131,12 @@ fn load(db: &Db, filter: Filter, ai: &AiSettings) -> Result<Snapshot, String> {
         Filter::All | Filter::Category(_) | Filter::Source(_) => Keep::All,
     };
     ai::arrange(&mut articles, keep, ai, now);
+    // Searching or looking at one source: everything found shows.
+    let folded = if view.query.trim().is_empty() && !matches!(filter, Filter::Source(_)) {
+        ai::fold(&mut articles, ai, view.open)
+    } else {
+        Vec::new()
+    };
     Ok(Snapshot {
         categories: db.categories().map_err(fail)?,
         sources: db.sources().map_err(fail)?,
@@ -125,14 +144,15 @@ fn load(db: &Db, filter: Filter, ai: &AiSettings) -> Result<Snapshot, String> {
         counts: ai::counts(&db.unread_marks().map_err(fail)?, ai),
         restyles: work::restyles(db, ai, now)?,
         articles,
+        folded,
     })
 }
 
 pub struct Brisa {
-    db: Option<Db>,
-    db_path: PathBuf,
-    images: Cache,
-    fetch: FetchFn,
+    pub(crate) db: Option<Db>,
+    pub(crate) db_path: PathBuf,
+    pub(crate) images: Cache,
+    pub(crate) fetch: FetchFn,
     title_bar: bool,
     pub(crate) categories: Vec<Category>,
     pub(crate) sources: Vec<Source>,
@@ -145,6 +165,13 @@ pub struct Brisa {
     /// „Nicht jetzt“: no question until the next start or style change.
     pub(crate) restyle_later: bool,
     pub(crate) filter: Filter,
+    /// The search field above the list (Ctrl+F) and what is in it.
+    pub(crate) search: Entity<InputState>,
+    pub(crate) query: String,
+    /// Categories with „Nur Betroffenes zeigen“ the user opened (until the
+    /// next start), and what the list folded away.
+    pub(crate) open_folds: Vec<i64>,
+    pub(crate) folded: Vec<ai::Folded>,
     pub(crate) articles: Vec<ArticleRow>,
     pub(crate) selected: Option<usize>,
     pub(crate) current: Option<Article>,
@@ -160,12 +187,13 @@ pub struct Brisa {
     pruned: bool,
     list_scroll: UniformListScrollHandle,
     reader_scroll: ScrollHandle,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     measured: bool,
     refresh_task: Option<Task<()>>,
     image_task: Option<Task<()>>,
     _auto_refresh: Option<Task<()>>,
-    settings_path: PathBuf,
+    _subscriptions: Vec<Subscription>,
+    pub(crate) settings_path: PathBuf,
     pub(crate) settings: Settings,
     keys: Arc<dyn KeyStore>,
     provider: ProviderFn,
@@ -217,16 +245,49 @@ impl Brisa {
         };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        crate::theme::apply(settings.view.appearance(), window, cx);
+        // Each minute the sources that are due (the first time: those not
+        // fetched within their interval).
         let auto = options.auto_refresh.then(|| {
             cx.spawn(async move |this, cx| {
                 loop {
-                    if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    if this.update(cx, |this, cx| this.refresh_due(cx)).is_err() {
                         break;
                     }
-                    cx.background_executor().timer(AUTO_REFRESH).await;
+                    cx.background_executor().timer(REFRESH_TICK).await;
                 }
             })
         });
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(format!("Suchen ({})", crate::shortcut("f")))
+                .clean_on_escape()
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, state, event, window, cx| match event {
+                    InputEvent::Change => {
+                        let text = state.read(cx).value().to_string();
+                        this.set_query(text, cx);
+                    }
+                    // Enter: into the list, the first hit opens.
+                    InputEvent::PressEnter { .. } => {
+                        window.focus(&this.focus, cx);
+                        if !this.articles.is_empty() {
+                            this.open_index(0, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            ),
+            // „Wie das System“: follow it while Brisa runs.
+            cx.observe_window_appearance(window, |this, window, cx| {
+                crate::theme::apply(this.settings.view.appearance(), window, cx);
+                cx.notify();
+            }),
+        ];
         let mut this = Self {
             db,
             db_path: options.db_path,
@@ -240,6 +301,10 @@ impl Brisa {
             restyles: Vec::new(),
             restyle_later: false,
             filter: Filter::All,
+            search,
+            query: String::new(),
+            open_folds: Vec::new(),
+            folded: Vec::new(),
             articles: Vec::new(),
             selected: None,
             show_original: false,
@@ -257,6 +322,7 @@ impl Brisa {
             refresh_task: None,
             image_task: None,
             _auto_refresh: auto,
+            _subscriptions: subscriptions,
             settings_path: options.settings_path,
             settings,
             keys: options.keys,
@@ -289,11 +355,16 @@ impl Brisa {
     // ---- Data ---------------------------------------------------------------
 
     /// Reads categories, sources, counters and the list again.
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         let Some(db) = &self.db else {
             return;
         };
-        match load(db, self.filter, &self.settings.ai) {
+        let view = View {
+            filter: self.filter,
+            query: &self.query,
+            open: &self.open_folds,
+        };
+        match load(db, view, &self.settings.ai) {
             Ok(s) => {
                 self.categories = s.categories;
                 self.sources = s.sources;
@@ -301,6 +372,7 @@ impl Brisa {
                 self.counts = s.counts;
                 self.restyles = s.restyles;
                 self.articles = s.articles;
+                self.folded = s.folded;
             }
             Err(e) => self.status = e.into(),
         }
@@ -326,18 +398,32 @@ impl Brisa {
         }
     }
 
-    /// Starts a refresh in the background, unless one is running.
+    /// Ctrl+R: all sources now, in the background, unless a refresh runs.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.start_refresh(false, cx);
+    }
+
+    /// The sources that are due (automatic refresh, a new source).
+    pub(crate) fn refresh_due(&mut self, cx: &mut Context<Self>) {
+        self.start_refresh(true, cx);
+    }
+
+    fn start_refresh(&mut self, only_due: bool, cx: &mut Context<Self>) {
         if self.refreshing || self.db.is_none() {
             return;
         }
         self.refreshing = true;
-        self.status = "Aktualisiere …".into();
+        if !only_due {
+            self.status = "Aktualisiere …".into();
+        }
         cx.notify();
         let path = self.db_path.clone();
         let fetch = self.fetch.clone();
+        let feeds = self.settings.feeds.clone();
         let job = cx.background_executor().spawn(async move {
-            brisa_core::refresh::refresh_file(&path, &*fetch, brisa_core::now())
+            let now = brisa_core::now();
+            let plan = Plan::from_settings(&feeds, only_due, now);
+            brisa_core::refresh::refresh_file(&path, &*fetch, now, &plan)
         });
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -347,6 +433,11 @@ impl Brisa {
 
     fn refresh_done(&mut self, result: Result<Summary, String>, cx: &mut Context<Self>) {
         self.refreshing = false;
+        // Nothing was due: everything stays as it is.
+        if matches!(&result, Ok(s) if s.sources == 0) {
+            cx.notify();
+            return;
+        }
         self.status = match result {
             Ok(s) => {
                 let mut text = format!(
@@ -375,7 +466,7 @@ impl Brisa {
     // ---- AI -----------------------------------------------------------------
 
     /// Counts what is open and what this month cost.
-    fn update_ai_status(&mut self) {
+    pub(crate) fn update_ai_status(&mut self) {
         let Some(db) = &self.db else {
             return;
         };
@@ -496,11 +587,11 @@ impl Brisa {
         }
     }
 
-    /// The settings were saved: store them, then go on with the AI.
+    /// The settings were saved: store them, then go on with the AI. The
+    /// theme follows with [`crate::theme::apply`] (needs the window).
     pub(crate) fn apply_settings(
         &mut self,
-        ai: AiSettings,
-        update: brisa_core::settings::UpdateSettings,
+        settings: Settings,
         key: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -508,7 +599,6 @@ impl Brisa {
             self.keys.set(key)?;
             self.ai.has_key = true;
         }
-        let settings = Settings { ai, update };
         brisa_core::settings::save(&self.settings_path, &settings)?;
         let styles = |s: &AiSettings| -> Vec<Style> {
             self.categories.iter().map(|c| s.style(&c.name)).collect()
@@ -697,6 +787,55 @@ impl Brisa {
         self.filter = filter;
         self.reload();
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// The search words changed: the list follows at once (the index is
+    /// fast enough for each keystroke).
+    pub(crate) fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        self.reload();
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Ctrl+F: into the search field, its text selected.
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
+    /// „Anzeigen“ / „Einklappen“ for the folded rows of a category.
+    pub(crate) fn toggle_fold(&mut self, category_id: i64, cx: &mut Context<Self>) {
+        match self.open_folds.iter().position(|id| *id == category_id) {
+            Some(ix) => {
+                self.open_folds.remove(ix);
+            }
+            None => self.open_folds.push(category_id),
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Light, dark or like the system (palette, settings).
+    pub(crate) fn set_appearance(
+        &mut self,
+        appearance: brisa_core::settings::Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.settings.clone();
+        settings.view.set_appearance(appearance);
+        if let Err(e) = brisa_core::settings::save(&self.settings_path, &settings) {
+            self.status = e.into();
+        }
+        self.settings = settings;
+        crate::theme::apply(appearance, window, cx);
         cx.notify();
     }
 
@@ -895,6 +1034,54 @@ impl Brisa {
         self.open_settings(window, cx);
     }
 
+    fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(window, cx);
+    }
+
+    fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_search(window, cx);
+    }
+
+    fn on_add_source(&mut self, _: &AddSource, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_add_source(window, cx);
+    }
+
+    fn on_manage_sources(
+        &mut self,
+        _: &ManageSources,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_manage(false, window, cx);
+    }
+
+    fn on_add_category(&mut self, _: &AddCategory, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_manage(true, window, cx);
+    }
+
+    /// Light ↔ dark (from „Wie das System“: the other one of what shows).
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        use brisa_core::settings::Appearance;
+        let next = if cx.theme().is_dark() {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        };
+        self.set_appearance(next, window, cx);
+    }
+
+    fn on_import_opml(&mut self, _: &ImportOpml, window: &mut Window, cx: &mut Context<Self>) {
+        self.import_opml(window, cx);
+    }
+
+    fn on_export_opml(&mut self, _: &ExportOpml, _: &mut Window, cx: &mut Context<Self>) {
+        self.export_opml(cx);
+    }
+
+    fn on_rerate(&mut self, _: &Rerate, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(crate::prefs::Page::Ai, true, window, cx);
+    }
+
     // ---- Rendering ----------------------------------------------------------
 
     fn filter_title(&self) -> String {
@@ -920,7 +1107,7 @@ impl Brisa {
 
     fn filter_unread(&self) -> i64 {
         match self.filter {
-            Filter::All => self.unread_total,
+            Filter::All => self.unread_total - self.counts.folded_total(),
             Filter::Mine => self.counts.mine,
             Filter::Important => self.counts.important,
             Filter::Mark(mark) => self.mark_count(mark),
@@ -928,12 +1115,12 @@ impl Brisa {
                 .categories
                 .iter()
                 .find(|c| c.id == id)
-                .map_or(0, |c| c.unread),
+                .map_or(0, |c| c.unread - self.counts.folded_in_category(id)),
             Filter::Source(id) => self
                 .sources
                 .iter()
                 .find(|s| s.id == id)
-                .map_or(0, |s| s.unread),
+                .map_or(0, |s| s.unread - self.counts.folded_in_source(id)),
         }
     }
 
@@ -1034,7 +1221,7 @@ impl Brisa {
                 NavItem {
                     id: "nav-all".into(),
                     label: "Alle".into(),
-                    count: self.unread_total,
+                    count: self.unread_total - self.counts.folded_total(),
                     filter: Filter::All,
                     source: false,
                     warning: None,
@@ -1124,7 +1311,7 @@ impl Brisa {
                     NavItem {
                         id: format!("nav-category-{}", category.id),
                         label: category.name.clone(),
-                        count: category.unread,
+                        count: category.unread - self.counts.folded_in_category(category.id),
                         filter: Filter::Category(category.id),
                         source: false,
                         warning: None,
@@ -1153,7 +1340,7 @@ impl Brisa {
                         NavItem {
                             id: format!("nav-source-{}", source.id),
                             label: source.title.clone(),
-                            count: source.unread,
+                            count: source.unread - self.counts.folded_in_source(source.id),
                             filter: Filter::Source(source.id),
                             source: true,
                             warning: source.last_error.clone(),
@@ -1165,6 +1352,23 @@ impl Brisa {
                 );
             }
         }
+        items.push(
+            div()
+                .debug_selector(|| "open-manage".into())
+                .mt_3()
+                .mx_2()
+                .child(
+                    Button::new("open-manage")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Lucide::Rss).text_color(cx.theme().muted_foreground))
+                        .label("Quellen verwalten")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_manage(false, window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        );
         let theme = cx.theme();
         div()
             .w(px(250.))
@@ -1190,12 +1394,24 @@ impl Brisa {
                             .child("Brisa"),
                     )
                     .child(
+                        div().debug_selector(|| "add-source".into()).child(
+                            Button::new("add-source")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(Lucide::Plus))
+                                .tooltip(format!("Quelle hinzufügen ({})", crate::shortcut("n")))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_add_source(window, cx)
+                                })),
+                        ),
+                    )
+                    .child(
                         div().debug_selector(|| "open-settings".into()).child(
                             Button::new("open-settings")
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(Lucide::Settings))
-                                .tooltip("Einstellungen (Ctrl+,)")
+                                .tooltip(format!("Einstellungen ({})", crate::shortcut(",")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_settings(window, cx)
                                 })),
@@ -1208,7 +1424,7 @@ impl Brisa {
                                 .small()
                                 .icon(IconName::RefreshCw)
                                 .loading(self.refreshing)
-                                .tooltip("Aktualisieren (Ctrl+R)")
+                                .tooltip(format!("Aktualisieren ({})", crate::shortcut("r")))
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         ),
                     ),
@@ -1487,17 +1703,24 @@ impl Brisa {
 
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let unread = self.filter_unread();
+        let searching = !self.query.trim().is_empty();
         let body = if self.articles.is_empty() {
-            empty_state(
-                if self.refreshing {
-                    "Artikel werden geholt …"
-                } else {
-                    "Keine Artikel"
-                },
-                "Ctrl+R holt neue",
-                cx,
-            )
-            .into_any_element()
+            let (title, hint) = if searching {
+                (
+                    "Keine Treffer",
+                    "Andere oder weniger Wörter versuchen; Esc leert die Suche",
+                )
+            } else if self.refreshing {
+                ("Artikel werden geholt …", "")
+            } else if !self.folded.is_empty() {
+                (
+                    "Nichts, was dich betrifft",
+                    "Die übrigen sind oben eingeklappt",
+                )
+            } else {
+                ("Keine Artikel", "Aktualisieren holt neue")
+            };
+            empty_state(title, hint, cx).into_any_element()
         } else {
             uniform_list(
                 "articles",
@@ -1535,12 +1758,36 @@ impl Brisa {
                     .flex_none()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(if unread > 0 {
+                    .child(if searching {
+                        let n = self.articles.len();
+                        if n == 1 {
+                            "1 Treffer".to_string()
+                        } else if n >= LIST_LIMIT {
+                            format!("über {LIST_LIMIT} Treffer")
+                        } else {
+                            format!("{n} Treffer")
+                        }
+                    } else if unread > 0 {
                         format!("{unread} ungelesen")
                     } else {
                         String::new()
                     }),
             );
+        let search = div()
+            .debug_selector(|| "search".into())
+            .flex_none()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Input::new(&self.search).small().cleanable(true).prefix(
+                    Icon::new(IconName::Search)
+                        .small()
+                        .text_color(theme.muted_foreground),
+                ),
+            );
+        let folds = self.render_folds(cx);
         let question = self.restyle_question().map(|q| self.render_restyle(q, cx));
         let theme = cx.theme();
         div()
@@ -1554,8 +1801,85 @@ impl Brisa {
             .border_r_1()
             .border_color(theme.border)
             .child(header)
+            .child(search)
             .children(question)
+            .children(folds)
             .child(body)
+    }
+
+    /// „Nur Betroffenes zeigen“: one line per category with folded rows.
+    fn render_folds(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.folded.is_empty() {
+            return None;
+        }
+        let several = self.folded.len() > 1;
+        let lines: Vec<AnyElement> = self
+            .folded
+            .iter()
+            .map(|f| {
+                let id = f.category_id;
+                let news = self.settings.ai.style(&f.category) == Style::News;
+                let what = match (f.rows, news) {
+                    (1, false) => "1 weiterer, betrifft dich nicht".to_string(),
+                    (n, false) => format!("{n} weitere, betreffen dich nicht"),
+                    (1, true) => "1 weiterer, nicht wichtig".to_string(),
+                    (n, true) => format!("{n} weitere, nicht wichtig"),
+                };
+                let text = if several {
+                    format!("{}: {what}", f.category)
+                } else {
+                    what
+                };
+                let theme = cx.theme();
+                div()
+                    .debug_selector(move || format!("fold-{id}"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        Icon::new(if f.open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall(),
+                    )
+                    .child(div().flex_1().min_w_0().child(text))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("fold-toggle-{id}"))
+                            .child(
+                                Button::new(SharedString::from(format!("fold-toggle-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if f.open { "Einklappen" } else { "Anzeigen" })
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.toggle_fold(id, cx)),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let theme = cx.theme();
+        Some(
+            div()
+                .debug_selector(|| "folds".into())
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .px_4()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.secondary.opacity(0.5))
+                .children(lines)
+                .into_any_element(),
+        )
     }
 
     /// The question before preparing articles again in another style.
@@ -1638,7 +1962,7 @@ impl Brisa {
             .ai_style
             .unwrap_or_else(|| self.settings.ai.style(&article.category_name));
         let news = style == Style::News;
-        let products = &self.settings.ai.products;
+        let watch = self.settings.ai.watch_list();
         let (rating, product) = if news {
             (None, None)
         } else {
@@ -1646,7 +1970,7 @@ impl Brisa {
                 article.rating,
                 &article.title,
                 article.title_de.as_deref(),
-                products,
+                &watch,
             )
         };
         let blocked = self.ai.problem.as_ref().is_some_and(|p| !p.is_transient());
@@ -1684,7 +2008,20 @@ impl Brisa {
         // ⚪: no reason line (no „Betrifft dich“).
         let raised = product.is_some() && !article.rating.is_some_and(Rating::concerns_me);
         let reason: Option<String> = match (&product, raised) {
-            (Some(p), true) => Some(format!("Betrifft dich: {p} (steht in „Was ich einsetze“).")),
+            (Some(p), true) => {
+                let from = if self
+                    .settings
+                    .ai
+                    .products
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(p))
+                {
+                    "Was ich einsetze"
+                } else {
+                    "Eigene Stichwörter"
+                };
+                Some(format!("Betrifft dich: {p} (steht in „{from}“)."))
+            }
             _ if news || concerns || rating.is_none() => article.reason_de.clone(),
             _ => None,
         };
@@ -1959,7 +2296,10 @@ impl Brisa {
                 .bg(theme.background)
                 .child(empty_state(
                     "Artikel auswählen",
-                    "j/k blättern · m gelesen/ungelesen · o im Browser · Ctrl+R aktualisieren",
+                    format!(
+                        "j/k blättern · m gelesen/ungelesen · o im Browser · {} alle Befehle",
+                        crate::shortcut("k")
+                    ),
                     cx,
                 ))
                 .into_any_element();
@@ -2742,7 +3082,7 @@ impl ImageCache for LruImages {
     }
 }
 
-fn empty_state(title: &'static str, hint: &'static str, cx: &App) -> Div {
+fn empty_state(title: &'static str, hint: impl Into<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .size_full()
@@ -2755,7 +3095,7 @@ fn empty_state(title: &'static str, hint: &'static str, cx: &App) -> Div {
         .text_color(theme.muted_foreground)
         .child(Icon::new(IconName::Inbox).large())
         .child(div().font_weight(FontWeight::MEDIUM).child(title))
-        .child(div().text_xs().text_center().child(hint))
+        .child(div().text_xs().text_center().child(hint.into()))
 }
 
 impl Render for Brisa {
@@ -2794,6 +3134,15 @@ impl Render for Brisa {
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_clear_selection))
+            .on_action(cx.listener(Self::on_open_palette))
+            .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_add_source))
+            .on_action(cx.listener(Self::on_manage_sources))
+            .on_action(cx.listener(Self::on_add_category))
+            .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(Self::on_import_opml))
+            .on_action(cx.listener(Self::on_export_opml))
+            .on_action(cx.listener(Self::on_rerate))
             .when(self.title_bar, |d| d.child(self.render_title_bar(cx)))
             .child(
                 div()

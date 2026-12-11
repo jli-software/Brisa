@@ -32,7 +32,17 @@ gpui_kit::assets::icon_assets!(
         Puzzle,
         FlaskConical,
         Coins,
-        Scale
+        Scale,
+        Plus,
+        Pencil,
+        Trash,
+        ArrowUp,
+        ArrowDown,
+        FolderPlus,
+        Rss,
+        FileUp,
+        FileDown,
+        TriangleAlert
     ]
 );
 

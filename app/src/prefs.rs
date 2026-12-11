@@ -1,6 +1,7 @@
-//! The settings dialog (Ctrl+,): the AI key, language, profile, budget,
-//! per category its style („Sicherheit“ or „News“) and „Worauf achten“,
-//! „Neu einstufen“.
+//! The settings dialog (Ctrl+,) in four pages: „Allgemein“ (theme,
+//! fetching, keeping, updates), „Mein Umfeld“ (products, own keywords,
+//! what is urgent), „KI“ (key, language, budget, „Neu einstufen“) and
+//! „Kategorien“ (style, „Nur Betroffenes zeigen“, „Worauf achten“).
 //!
 //! The key goes straight into the system keyring and is never shown again
 //! (the field stays empty; a placeholder says one is saved). Everything
@@ -13,7 +14,10 @@ use std::sync::Arc;
 use brisa_core::ai::{self, work};
 use brisa_core::db::Db;
 use brisa_core::secret;
-use brisa_core::settings::{AiSettings, DEFAULT_LANGUAGE, Style, UpdateSettings};
+use brisa_core::settings::{
+    AiSettings, Appearance, DEFAULT_LANGUAGE, FeedSettings, MAX_DAYS, MAX_INTERVAL_MIN,
+    MIN_INTERVAL_MIN, Settings, Style, UpdateSettings,
+};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -32,6 +36,38 @@ const PRODUCTS_EXAMPLE: &str =
     "z. B.\nExchange Hybrid\nIntune\nEntra ID\nWindows 11\nFortinet\nVeeam\nProxmox";
 const PRIORITIES_EXAMPLE: &str = "z. B. Zero-Days und aktiv ausgenutzte Lücken in meinen \
      Produkten, Microsoft-Ausfälle; nichts zu Krypto-Betrug";
+const KEYWORDS_EXAMPLE: &str = "z. B.\nLog4j\nCitrix\nCVE-2026-1234";
+
+/// The pages of the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    General,
+    Profile,
+    Ai,
+    Categories,
+}
+
+impl Page {
+    pub const ALL: [Page; 4] = [Page::General, Page::Profile, Page::Ai, Page::Categories];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::General => "Allgemein",
+            Page::Profile => "Mein Umfeld",
+            Page::Ai => "KI",
+            Page::Categories => "Kategorien",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Page::General => "allgemein",
+            Page::Profile => "umfeld",
+            Page::Ai => "ki",
+            Page::Categories => "kategorien",
+        }
+    }
+}
 
 /// The result of „Verbindung testen“.
 #[derive(Clone, PartialEq)]
@@ -54,17 +90,25 @@ enum Rerate {
 struct CategoryRow {
     name: String,
     style: Style,
+    /// „Nur Betroffenes zeigen“.
+    fold: bool,
     focus: Entity<InputState>,
 }
 
 pub struct SettingsView {
     brisa: WeakEntity<Brisa>,
+    page: Page,
     /// The settings as they were: kept for categories not in the list.
-    base: AiSettings,
+    base: Settings,
     categories: Vec<CategoryRow>,
+    appearance: Appearance,
+    interval: Entity<InputState>,
+    first_read: Entity<InputState>,
+    keep: Entity<InputState>,
     key: Entity<InputState>,
     language: Entity<InputState>,
     products: Entity<TextareaState>,
+    keywords: Entity<TextareaState>,
     priorities: Entity<TextareaState>,
     budget: Entity<InputState>,
     /// „Automatisch aktualisieren“ (and the rest of `[update]` as it was).
@@ -84,37 +128,57 @@ pub struct SettingsView {
 
 impl Brisa {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Page::General, false, window, cx);
+    }
+
+    /// The settings on `page`; `rerate`: with the question of „Neu
+    /// einstufen“ open (palette).
+    pub(crate) fn open_settings_at(
+        &mut self,
+        page: Page,
+        rerate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if window.has_active_dialog(cx) {
             return;
         }
         let brisa = cx.entity().downgrade();
-        let ai = self.settings.ai.clone();
+        let settings = self.settings.clone();
         let has_key = self.ai.has_key;
         let no_keyring = self.ai.no_keyring.clone().map(SharedString::from);
         let month = self.month_line();
-        let update = self.settings.update.clone();
         let update_line = self.update_line();
         let names: Vec<String> = self.categories.iter().map(|c| c.name.clone()).collect();
         let view = cx.new(|cx| {
-            let mut view =
-                SettingsView::new(brisa, &ai, &names, has_key, no_keyring, month, window, cx);
-            view.update = update;
+            let mut view = SettingsView::new(
+                brisa, &settings, &names, has_key, no_keyring, month, window, cx,
+            );
             view.update_line = update_line;
+            view.page = page;
             view
         });
+        if rerate {
+            view.update(cx, |v, cx| v.ask_rerate(cx));
+        }
         #[cfg(feature = "screenshot")]
-        if std::env::var("BRISA_SHOT_SETTINGS").as_deref() == Ok("unten") {
-            view.read(cx).scroll_to_bottom();
+        if let Ok(key) = std::env::var("BRISA_SHOT_SETTINGS")
+            && let Some(page) = Page::ALL.into_iter().find(|p| p.key() == key)
+        {
+            view.update(cx, |v, cx| v.show_page(page, cx));
         }
         #[cfg(feature = "screenshot")]
         if let Ok(name) = std::env::var("BRISA_SHOT_STYLE") {
             // Screenshot: this category switched to the other style.
-            view.update(cx, |v, cx| v.toggle_style(&name, cx));
+            view.update(cx, |v, cx| {
+                v.show_page(Page::Categories, cx);
+                v.toggle_style(&name, cx)
+            });
         }
         window.open_dialog(cx, move |dialog, _, _| {
             let save = view.clone();
             dialog
-                .w(px(640.))
+                .w(px(680.))
                 .title(
                     div()
                         .flex()
@@ -146,7 +210,7 @@ impl SettingsView {
     #[allow(clippy::too_many_arguments)]
     fn new(
         brisa: WeakEntity<Brisa>,
-        ai: &AiSettings,
+        settings: &Settings,
         categories: &[String],
         has_key: bool,
         no_keyring: Option<SharedString>,
@@ -154,6 +218,19 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let ai = &settings.ai;
+        let number = |value: u32, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()))
+        };
+        let interval = number(settings.feeds.interval_min, window, cx);
+        let first_read = number(settings.feeds.first_read_days, window, cx);
+        let keep = number(settings.feeds.keep_days, window, cx);
+        let keywords = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(6, 6)
+                .placeholder(KEYWORDS_EXAMPLE)
+                .default_value(ai.keywords.join("\n"))
+        });
         let key = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -170,7 +247,7 @@ impl SettingsView {
         });
         let products = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(5, 5)
+                .auto_grow(6, 6)
                 .placeholder(PRODUCTS_EXAMPLE)
                 .default_value(ai.products.join("\n"))
         });
@@ -187,6 +264,7 @@ impl SettingsView {
             .map(|name| CategoryRow {
                 name: name.clone(),
                 style: ai.style(name),
+                fold: ai.fold(name),
                 focus: cx.new(|cx| {
                     InputState::new(window, cx)
                         .default_value(ai.focus(name))
@@ -196,14 +274,20 @@ impl SettingsView {
             .collect();
         Self {
             brisa,
-            base: ai.clone(),
+            page: Page::General,
+            base: settings.clone(),
             categories,
+            appearance: settings.view.appearance(),
+            interval,
+            first_read,
+            keep,
             key,
             language,
             products,
+            keywords,
             priorities,
             budget,
-            update: UpdateSettings::default(),
+            update: settings.update.clone(),
             update_line: SharedString::default(),
             has_key,
             no_keyring,
@@ -216,10 +300,10 @@ impl SettingsView {
         }
     }
 
-    /// Screenshots of the lower half (`BRISA_SHOT_SETTINGS=unten`).
-    #[cfg(feature = "screenshot")]
-    pub(crate) fn scroll_to_bottom(&self) {
-        self.scroll.scroll_to_bottom();
+    pub(crate) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
     }
 
     /// Switches a category to the other style (screenshots).
@@ -241,20 +325,40 @@ impl SettingsView {
         }
     }
 
+    fn set_fold(&mut self, ix: usize, fold: bool, cx: &mut Context<Self>) {
+        if let Some(row) = self.categories.get_mut(ix) {
+            row.fold = fold;
+            cx.notify();
+        }
+    }
+
     /// Categories whose style differs from the saved one.
     fn changed_styles(&self) -> Vec<&CategoryRow> {
         self.categories
             .iter()
-            .filter(|r| r.style != self.base.style(&r.name))
+            .filter(|r| r.style != self.base.ai.style(&r.name))
             .collect()
     }
 
-    /// The settings as typed; `Err` names the first wrong field.
-    fn read(&self, cx: &App) -> Result<AiSettings, String> {
-        let language = self.language.read(cx).value().trim().to_string();
-        let budget = self.budget.read(cx).value().to_string();
-        let budget_chf = AiSettings::parse_budget(&budget)
-            .ok_or("Monatsbudget: eine Zahl zwischen 0 und 100 Franken")?;
+    /// The settings as typed; `Err` names the first wrong field (and the
+    /// dialog shows its page).
+    fn read(&self, cx: &App) -> Result<Settings, (Page, String)> {
+        let text = |s: &Entity<InputState>| s.read(cx).value().to_string();
+        let interval = FeedSettings::parse_interval(&text(&self.interval)).ok_or((
+            Page::General,
+            format!("Abrufen: alle {MIN_INTERVAL_MIN} bis {MAX_INTERVAL_MIN} Minuten"),
+        ))?;
+        let days = |s: &Entity<InputState>, what: &str| {
+            FeedSettings::parse_days(&text(s))
+                .ok_or((Page::General, format!("{what}: 0 bis {MAX_DAYS} Tage")))
+        };
+        let first_read_days = days(&self.first_read, "Neue Quelle")?;
+        let keep_days = days(&self.keep, "Aufbewahren")?;
+        let language = text(&self.language).trim().to_string();
+        let budget_chf = AiSettings::parse_budget(&text(&self.budget)).ok_or((
+            Page::Ai,
+            "Monatsbudget: eine Zahl zwischen 0 und 100 Franken".to_string(),
+        ))?;
         let mut ai = AiSettings {
             language: if language.is_empty() {
                 DEFAULT_LANGUAGE.into()
@@ -262,14 +366,25 @@ impl SettingsView {
                 language
             },
             products: AiSettings::parse_products(&self.products.read(cx).value()),
+            keywords: AiSettings::parse_products(&self.keywords.read(cx).value()),
             priorities: self.priorities.read(cx).value().trim().to_string(),
             budget_chf,
-            categories: self.base.categories.clone(),
+            categories: self.base.ai.categories.clone(),
         };
         for row in &self.categories {
             ai.set_category(&row.name, row.style, &row.focus.read(cx).value());
+            ai.set_fold(&row.name, row.fold);
         }
-        Ok(ai)
+        let mut settings = self.base.clone();
+        settings.ai = ai;
+        settings.update = self.update.clone();
+        settings.view.set_appearance(self.appearance);
+        settings.feeds = FeedSettings {
+            interval_min: interval,
+            first_read_days,
+            keep_days,
+        };
+        Ok(settings)
     }
 
     /// The typed key, checked; `Ok(None)` if the field is empty.
@@ -287,20 +402,25 @@ impl SettingsView {
     }
 
     /// „Speichern“: `true` closes the dialog.
-    fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        let result = self.read(cx).and_then(|ai| Ok((ai, self.typed_key(cx)?)));
-        let (ai, key) = match result {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let result = self.read(cx).and_then(|settings| {
+            let key = self.typed_key(cx).map_err(|e| (Page::Ai, e))?;
+            Ok((settings, key))
+        });
+        let (settings, key) = match result {
             Ok(v) => v,
-            Err(e) => {
+            Err((page, e)) => {
+                self.page = page;
                 self.error = Some(e.into());
                 cx.notify();
                 return false;
             }
         };
-        let update = self.update.clone();
+        let appearance = settings.view.appearance();
         let saved = self
             .brisa
-            .update(cx, |brisa, cx| brisa.apply_settings(ai, update, key, cx));
+            .update(cx, |brisa, cx| brisa.apply_settings(settings, key, cx));
+        crate::theme::apply(appearance, window, cx);
         match saved {
             Ok(Ok(())) => true,
             Ok(Err(e)) => {
@@ -372,7 +492,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn ask_rerate(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ask_rerate(&mut self, cx: &mut Context<Self>) {
         let articles = self
             .brisa
             .read_with(cx, |b, _| b.rerate_count())
@@ -402,7 +522,8 @@ fn format_budget(chf: f64) -> String {
     }
 }
 
-/// One category: name, „Sicherheit“ | „News“, „Worauf achten“.
+/// One category: name, „Sicherheit“ | „News“, „Nur Betroffenes“,
+/// „Worauf achten“.
 fn category_row(ix: usize, row: &CategoryRow, cx: &mut Context<SettingsView>) -> Div {
     let toggle = |style: Style, cx: &mut Context<SettingsView>| {
         let active = row.style == style;
@@ -456,6 +577,23 @@ fn category_row(ix: usize, row: &CategoryRow, cx: &mut Context<SettingsView>) ->
         )
         .child(
             div()
+                .flex_none()
+                .debug_selector(move || format!("settings-fold-{ix}"))
+                .child(
+                    Switch::new(SharedString::from(format!("settings-fold-{ix}")))
+                        .checked(row.fold)
+                        .small()
+                        .label("Nur Betroffenes")
+                        .tooltip(
+                            "⚪ und nicht Wichtiges eingeklappt, als eine Zeile über der Liste",
+                        )
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.set_fold(ix, *checked, cx)
+                        })),
+                ),
+        )
+        .child(
+            div()
                 .flex_1()
                 .min_w_0()
                 .child(Input::new(&row.focus).small()),
@@ -476,6 +614,37 @@ fn field(label: &'static str, hint: Option<SharedString>, input: AnyElement, cx:
         .child(input)
 }
 
+/// A line „label [field] unit“ with a hint below (numbers).
+fn number_line(
+    label: &'static str,
+    input: &Entity<InputState>,
+    unit: &'static str,
+    hint: &'static str,
+    cx: &App,
+) -> Div {
+    let muted = cx.theme().muted_foreground;
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(220.))
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(div().w(px(80.)).child(Input::new(input).small()))
+                .child(div().text_color(muted).child(unit)),
+        )
+        .child(div().pl(px(228.)).text_xs().text_color(muted).child(hint))
+}
+
 fn section(title: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     div()
@@ -489,15 +658,155 @@ fn section(title: &'static str, cx: &App) -> Div {
         .child(title.to_uppercase())
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+/// A note with an icon on a tinted ground.
+fn note(selector: &'static str, icon: Lucide, color: Hsla, text: impl IntoElement) -> Div {
+    div()
+        .debug_selector(move || selector.into())
+        .flex()
+        .gap_2()
+        .p_3()
+        .rounded_md()
+        .bg(color.opacity(0.10))
+        .text_xs()
+        .child(
+            div()
+                .flex_none()
+                .text_color(color)
+                .child(Icon::new(icon).size(px(14.))),
+        )
+        .child(div().flex_1().min_w_0().child(text))
+}
+
+impl SettingsView {
+    fn render_general(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let changed = self
-            .changed_styles()
-            .iter()
-            .map(|r| format!("„{}“", r.name))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let appearance = div().flex().gap_1().children(Appearance::ALL.map(|a| {
+            let active = self.appearance == a;
+            let key = a.key();
+            div()
+                .debug_selector(move || format!("settings-theme-{key}"))
+                .child(
+                    Button::new(SharedString::from(format!("settings-theme-{key}")))
+                        .small()
+                        .label(a.label())
+                        .map(|b| if active { b.primary() } else { b.outline() })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.appearance = a;
+                            cx.notify();
+                        })),
+                )
+        }));
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(field(
+                "Darstellung",
+                None,
+                appearance.into_any_element(),
+                cx,
+            ))
+            .child(section("Abrufen", cx))
+            .child(number_line(
+                "Neue Artikel holen alle",
+                &self.interval,
+                "Minuten",
+                "Standard 15. Pro Quelle anders: Quellen verwalten.",
+                cx,
+            ))
+            .child(number_line(
+                "Neue Quelle: als gelesen, was älter ist als",
+                &self.first_read,
+                "Tage",
+                "Beim ersten Abruf einer Quelle; 0 = alles ungelesen.",
+                cx,
+            ))
+            .child(number_line(
+                "Artikel löschen nach",
+                &self.keep,
+                "Tagen",
+                "Nach Veröffentlichung, samt KI-Ergebnis und Bild; 0 = nie.",
+                cx,
+            ))
+            .child(section("Updates", cx))
+            .child(
+                div()
+                    .debug_selector(|| "settings-update".into())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Switch::new("auto-update")
+                            .checked(self.update.auto)
+                            .label("Automatisch aktualisieren")
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.update.auto = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-update-line".into())
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(self.update_line.clone()),
+                    ),
+            )
+    }
+
+    fn render_profile(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Für Kategorien der Art Sicherheit: Was hier steht, hebt einen Artikel mit dem \
+                 Wort im Titel mindestens auf 🟡 – auch ohne KI.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .child(div().flex_1().child(field(
+                        "Was ich einsetze",
+                        Some("Eines pro Zeile. Geht an die KI.".into()),
+                        Textarea::new(&self.products).into_any_element(),
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "settings-keywords".into())
+                            .child(field(
+                                "Eigene Stichwörter",
+                                Some(
+                                    "Eines pro Zeile. Bleibt bei dir, geht nicht an die KI.".into(),
+                                ),
+                                Textarea::new(&self.keywords).into_any_element(),
+                                cx,
+                            )),
+                    ),
+            )
+            .child(field(
+                "Was für mich brisant ist",
+                Some("Was dringend ist, was dich nicht interessiert. Geht an die KI.".into()),
+                Textarea::new(&self.priorities).into_any_element(),
+                cx,
+            ))
+            .child(note(
+                "settings-privacy",
+                Lucide::ShieldAlert,
+                theme.warning,
+                "Datenschutz: „Was ich einsetze“, „Was für mich brisant ist“ sowie Titel und \
+                 Text der Artikel gehen mit jeder Anfrage an Anthropic. Keine internen \
+                 Servernamen, IP-Adressen oder Personendaten eintragen – solche Wörter gehören \
+                 in „Eigene Stichwörter“.",
+            ))
+    }
+
+    fn render_ai(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
         let (key_icon, key_text, key_color) = match (&self.test, self.has_key) {
             _ if self.no_keyring.is_some() => (
                 Lucide::CircleAlert,
@@ -646,16 +955,9 @@ impl Render for SettingsView {
             )),
         };
         div()
-            .debug_selector(|| "settings".into())
-            .id("settings-scroll")
-            .max_h(px(620.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .pr_2()
             .flex()
             .flex_col()
             .gap_4()
-            .text_sm()
             .child(field(
                 "API-Schlüssel für Claude Haiku 5.5 (Anthropic)",
                 Some(
@@ -692,50 +994,27 @@ impl Render for SettingsView {
                         cx,
                     ))),
             )
-            .child(section("Mein Umfeld (für die Art Sicherheit)", cx))
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(div().w(px(220.)).child(field(
-                        "Was ich einsetze",
-                        Some("Eines pro Zeile; im Titel → mind. 🟡".into()),
-                        Textarea::new(&self.products).into_any_element(),
-                        cx,
-                    )))
-                    .child(div().flex_1().child(field(
-                        "Was für mich brisant ist",
-                        Some("Was dringend ist, was dich nicht interessiert.".into()),
-                        Textarea::new(&self.priorities).into_any_element(),
-                        cx,
-                    ))),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "settings-privacy".into())
-                    .flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(theme.warning.opacity(0.10))
-                    .text_xs()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.warning)
-                            .child(Icon::new(Lucide::ShieldAlert).size(px(14.))),
-                    )
-                    .child(div().flex_1().min_w_0().child(
-                        "Datenschutz: Dein Profil sowie Titel und Text der Artikel gehen mit \
-                         jeder Anfrage an Anthropic. Keine internen Servernamen, IP-Adressen \
-                         oder Personendaten eintragen.",
-                    )),
-            )
-            .child(section("Kategorien", cx))
+            .child(section("Neu einstufen", cx))
+            .child(rerate)
+    }
+
+    fn render_categories(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let changed = self
+            .changed_styles()
+            .iter()
+            .map(|r| format!("„{}“", r.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Sicherheit: nach deinem Profil (🔴 🟡 ⚪). News: in der Sache (⭐ \
-                         Wichtig, Markierungen wie „Neues Modell“). Worauf achten: dein \
-                         Hinweis an die KI für diese Kategorie.",
+                "Sicherheit: nach deinem Umfeld (🔴 🟡 ⚪), zuoberst in der Liste. News: in der \
+                 Sache (⭐ Wichtig, Markierungen wie „Neues Modell“). Nur Betroffenes: ⚪ und \
+                 nicht Wichtiges als eine Zeile eingeklappt. Worauf achten: dein Hinweis an die \
+                 KI.",
             ))
             .children(
                 self.categories
@@ -744,54 +1023,65 @@ impl Render for SettingsView {
                     .map(|(ix, row)| category_row(ix, row, cx)),
             )
             .when(!changed.is_empty(), |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "settings-style-hint".into())
-                        .flex()
-                        .gap_2()
-                        .p_3()
-                        .rounded_md()
-                        .bg(theme.primary.opacity(0.10))
-                        .text_xs()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.primary)
-                                .child(Icon::new(Lucide::Sparkles).size(px(14.))),
-                        )
-                        .child(div().flex_1().min_w_0().child(format!(
-                            "Neue Art für {}. Nach dem Speichern fragt Brisa über der Liste, ob \
-                             die Artikel der letzten {} Tage neu aufbereitet werden sollen – \
-                             mit Kostenschätzung. Ohne Ja bleibt alles, wie es ist.",
-                            changed,
-                            work::DAYS
-                        ))),
-                )
+                d.child(note(
+                    "settings-style-hint",
+                    Lucide::Sparkles,
+                    theme.primary,
+                    format!(
+                        "Neue Art für {}. Nach dem Speichern fragt Brisa über der Liste, ob \
+                         die Artikel der letzten {} Tage neu aufbereitet werden sollen – \
+                         mit Kostenschätzung. Ohne Ja bleibt alles, wie es ist.",
+                        changed,
+                        work::DAYS
+                    ),
+                ))
             })
-            .child(rerate)
-            .child(section("Updates", cx))
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let tabs = div()
+            .flex()
+            .gap_1()
+            .pb_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .children(Page::ALL.map(|page| {
+                let active = self.page == page;
+                let key = page.key();
+                div()
+                    .debug_selector(move || format!("settings-tab-{key}"))
+                    .child(
+                        Button::new(SharedString::from(format!("settings-tab-{key}")))
+                            .small()
+                            .label(page.label())
+                            .map(|b| if active { b.primary() } else { b.ghost() })
+                            .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx))),
+                    )
+            }));
+        let page = match self.page {
+            Page::General => self.render_general(cx),
+            Page::Profile => self.render_profile(cx),
+            Page::Ai => self.render_ai(cx),
+            Page::Categories => self.render_categories(cx),
+        };
+        div()
+            .debug_selector(|| "settings".into())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_sm()
+            .child(tabs)
             .child(
                 div()
-                    .debug_selector(|| "settings-update".into())
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        Switch::new("auto-update")
-                            .checked(self.update.auto)
-                            .label("Automatisch aktualisieren")
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.update.auto = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "settings-update-line".into())
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.update_line.clone()),
-                    ),
+                    .id("settings-scroll")
+                    .h(px(470.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .pr_2()
+                    .child(page),
             )
             .when_some(self.error.clone(), |d, e| {
                 d.child(

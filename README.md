@@ -6,18 +6,20 @@ with the JavaScript framework of the same name.
 
 ![Brisa](docs/screenshot.png)
 
-- Your own sources (RSS/Atom) in your own categories
+- Your own sources (RSS/Atom) in your own categories: add a site by its address (Brisa finds the feed), rename, move, delete, OPML import and export
+- Full-text search, light and dark theme, a command palette (Ctrl+K)
 - Every article readable in German: what it means for you, hard terms explained, and a German reading version of English articles (AI via Claude Haiku; the provider is swappable, Codex login planned)
 - Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.4.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.5.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a German title and a rating – security news
 by your profile, AI news on the merits – and helps reading them: „Für dich“
 or „Kurz gesagt“, „Technisch erklärt“ for news, „Kurz erklärt“ and a German
-reading version. Source management, themes and Microsoft 365 follow.
+reading version. You manage sources and categories yourself, search all
+articles, and choose light, dark or the system theme. Microsoft 365 follows.
 
 ## Install
 
@@ -96,6 +98,12 @@ One SQLite file, `brisa.db`, the image cache `bilder/` and `settings.toml`
 | Linux   | `~/.local/share/brisa`                  |
 | macOS   | `~/Library/Application Support/Brisa`   |
 
+Brisa fetches every 15 minutes (per source: 5, 30, 60 or 360 minutes,
+„Quellen verwalten“) and asks with ETag/Last-Modified, so an unchanged feed
+costs almost nothing. A new source marks entries older than 3 days as
+read; articles older than 60 days are deleted with their AI result and
+picture (both in the settings, 0 = never).
+
 `BRISA_DATA_DIR` points Brisa to another folder, `BRISA_NO_REFRESH=1`
 starts without fetching (and without looking for updates),
 `BRISA_NO_UPDATE=1` never updates.
@@ -131,6 +139,12 @@ marked.
   text. `t` switches between it and the original. German articles are only
   assessed, not translated (when a feed names no language, Brisa
   recognises it).
+- **Eigene Stichwörter** (settings, „Mein Umfeld“): a word from this list
+  in a title lifts a security article to at least 🟡, like a product – but
+  the list stays on your computer and never goes to the AI.
+- **„Nur Betroffenes zeigen“** (per category, „Kategorien“): rated ⚪
+  articles of that category fold into one line above the list; one click
+  shows them.
 - **„Betrifft mich“** in the sidebar shows 🔴 and 🟡 only; **„Wichtig“**
   shows ⭐, and each mark has its own filter (only with news categories).
 - A **monthly budget** (default 5 francs) stops all requests when it is used
@@ -144,15 +158,20 @@ personal data.
 
 | Key                | Action                       |
 |--------------------|------------------------------|
-| Ctrl+R, F5         | Refresh (also every 15 min)  |
+| Ctrl+R, F5         | Refresh everything (due sources also every 15 min) |
 | j / ↓, k / ↑       | Next / previous article      |
 | m                  | Toggle read / unread         |
 | o, Enter           | Open in the browser          |
 | t                  | German reading version / original |
 | Ctrl+C (Cmd+C)     | Copy the selected text (select with the mouse, double/triple click for word/paragraph) |
 | Esc                | Clear the selection          |
+| Ctrl+K             | Command palette (every command) |
+| Ctrl+F             | Search (Enter opens the first hit, Esc clears) |
+| Ctrl+N             | Add a source                 |
 | Ctrl+,             | Settings                     |
 | Ctrl+Q             | Quit                         |
+
+On macOS Cmd replaces Ctrl.
 
 ## Tools
 

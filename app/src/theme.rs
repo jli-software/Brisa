@@ -1,18 +1,23 @@
-//! Brisa's one theme (dark) mapped onto gpui-kit's theme.
+//! Brisa's two themes (dark and light) mapped onto gpui-kit's theme.
 //!
-//! The palette below is the only place with color values. gpui-kit reads
-//! its colors from a JSON theme (Zed format); this module builds one from
-//! the palette, derives hover and pressed shades from it and sets it as the
-//! dark theme. The interface then reads colors only via `cx.theme()`.
+//! The palettes below are the only place with color values. gpui-kit reads
+//! its colors from a JSON theme (Zed format); this module builds one per
+//! palette, derives hover and pressed shades from it and sets them as the
+//! dark and the light theme. The interface then reads colors only via
+//! `cx.theme()`. Which one shows: the setting („Wie das System“, „Hell“,
+//! „Dunkel“); `BRISA_APPEARANCE=hell|dunkel` overrides it (screenshots).
 
 use std::rc::Rc;
 
-use gpui_kit::App;
+use brisa_core::settings::Appearance;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
+use gpui_kit::{App, Window, WindowAppearance};
 use serde_json::{Value, json};
 
 /// Roles of the palette, as hex colors.
 pub struct Palette {
+    pub name: &'static str,
+    pub dark: bool,
     /// Reader background.
     pub bg: &'static str,
     /// Side columns and bars.
@@ -42,6 +47,8 @@ pub struct Palette {
 
 /// „Brisa Dunkel“: cool blue-grey with a sea-green accent (a breeze).
 pub const DARK: Palette = Palette {
+    name: "Brisa Dunkel",
+    dark: true,
     bg: "#14181d",
     surface: "#1a1f26",
     surface_raised: "#212730",
@@ -58,14 +65,35 @@ pub const DARK: Palette = Palette {
     categories: ["#e08a5f", "#5ea4e3", "#a98be6", "#6cc09b", "#d98cb6"],
 };
 
-pub const THEME_NAME: &str = "Brisa Dunkel";
+/// „Brisa Hell“: the same breeze by day. Darker accent and category colors,
+/// so they carry text on white; `danger` and `warning` readable as text.
+pub const LIGHT: Palette = Palette {
+    name: "Brisa Hell",
+    dark: false,
+    bg: "#fbfcfd",
+    surface: "#f1f4f7",
+    surface_raised: "#ffffff",
+    border: "#d8dee5",
+    text: "#1c242c",
+    muted: "#5d6976",
+    accent: "#16808d",
+    accent_text: "#ffffff",
+    selection: "#c4e3e7",
+    danger: "#c23b2e",
+    warning: "#a66400",
+    success: "#2c7d3f",
+    link: "#1d68a3",
+    categories: ["#c05d26", "#2b70bd", "#7552c4", "#23845b", "#b0467f"],
+};
 
 /// The gpui-kit theme for a palette.
 pub fn theme_config(p: &Palette) -> Value {
-    let hover = mix(p.surface, "#ffffff", 0.05);
-    let pressed = mix(p.surface, "#ffffff", 0.10);
-    let accent_hover = mix(p.accent, "#ffffff", 0.08);
-    let accent_pressed = mix(p.accent, "#ffffff", 0.16);
+    // Hover and pressed: a little lighter on dark, a little darker on light.
+    let toward = if p.dark { "#ffffff" } else { "#000000" };
+    let hover = mix(p.surface, toward, 0.05);
+    let pressed = mix(p.surface, toward, 0.10);
+    let accent_hover = mix(p.accent, toward, 0.08);
+    let accent_pressed = mix(p.accent, toward, 0.16);
     let s = |c: &str| c.to_string();
 
     // A list instead of `json!`: the macro hits the recursion limit with
@@ -105,10 +133,16 @@ pub fn theme_config(p: &Palette) -> Value {
         ("link.active", s(p.link)),
         ("popover.background", s(p.surface_raised)),
         ("popover.foreground", s(p.text)),
-        ("overlay", with_alpha("#000000", 0.45)),
+        (
+            "overlay",
+            with_alpha("#000000", if p.dark { 0.45 } else { 0.25 }),
+        ),
         ("list.background", s(p.surface)),
         ("list.hover.background", hover.clone()),
-        ("list.active.background", with_alpha(p.accent, 0.16)),
+        (
+            "list.active.background",
+            with_alpha(p.accent, if p.dark { 0.16 } else { 0.12 }),
+        ),
         ("list.active.border", s(p.accent)),
         ("list.even.background", s(p.surface)),
         ("list.head.background", s(p.surface)),
@@ -138,8 +172,8 @@ pub fn theme_config(p: &Palette) -> Value {
     // Brisa's own font for everything (see `fonts`); also as monospace
     // font, so gpui-kit never looks for one that is not installed.
     json!({
-        "name": THEME_NAME,
-        "mode": "dark",
+        "name": p.name,
+        "mode": if p.dark { "dark" } else { "light" },
         "font.family": crate::fonts::FAMILY,
         "mono_font.family": crate::fonts::FAMILY,
         "colors": colors,
@@ -159,13 +193,38 @@ pub fn category_color(index: usize, cx: &App) -> gpui_kit::Hsla {
     }
 }
 
-/// Sets Brisa's theme and switches to it.
+/// Sets Brisa's two themes and starts dark (the window then chooses with
+/// [`apply`]).
 pub fn init(cx: &mut App) {
-    match serde_json::from_value::<ThemeConfig>(theme_config(&DARK)) {
-        Ok(config) => Theme::global_mut(cx).dark_theme = Rc::new(config),
-        Err(e) => eprintln!("Theme: {e}"),
+    for p in [&LIGHT, &DARK] {
+        match serde_json::from_value::<ThemeConfig>(theme_config(p)) {
+            Ok(config) if p.dark => Theme::global_mut(cx).dark_theme = Rc::new(config),
+            Ok(config) => Theme::global_mut(cx).light_theme = Rc::new(config),
+            Err(e) => eprintln!("Theme: {e}"),
+        }
     }
     Theme::change(ThemeMode::Dark, None, cx);
+}
+
+/// Light or dark for the setting; „Wie das System“ follows the window.
+pub fn mode(setting: Appearance, system: WindowAppearance) -> ThemeMode {
+    let forced = std::env::var("BRISA_APPEARANCE").ok();
+    match (forced.as_deref(), setting) {
+        (Some("hell"), _) | (_, Appearance::Light) => ThemeMode::Light,
+        (Some("dunkel"), _) | (_, Appearance::Dark) => ThemeMode::Dark,
+        (_, Appearance::System) => match system {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+            _ => ThemeMode::Light,
+        },
+    }
+}
+
+/// Shows the theme for `setting` in `window`.
+pub fn apply(setting: Appearance, window: &mut Window, cx: &mut App) {
+    let wanted = mode(setting, window.appearance());
+    if gpui_kit::component::ActiveTheme::theme(cx).mode != wanted {
+        Theme::change(wanted, Some(window), cx);
+    }
 }
 
 /// `t = 0` gives `a`, `t = 1` gives `b` (both `#rrggbb`).
@@ -206,10 +265,80 @@ mod tests {
 
     #[test]
     fn theme_ist_gueltiges_gpui_kit_json() {
-        let config: ThemeConfig = serde_json::from_value(theme_config(&DARK)).unwrap();
-        assert_eq!(config.name.as_ref(), THEME_NAME);
-        assert!(matches!(config.mode, ThemeMode::Dark));
-        assert_eq!(config.font_family.as_deref(), Some(crate::fonts::FAMILY));
+        for p in [&DARK, &LIGHT] {
+            let config: ThemeConfig = serde_json::from_value(theme_config(p)).unwrap();
+            assert_eq!(config.name.as_ref(), p.name);
+            assert_eq!(matches!(config.mode, ThemeMode::Dark), p.dark);
+            assert_eq!(config.font_family.as_deref(), Some(crate::fonts::FAMILY));
+        }
+    }
+
+    /// Text in the rating and category colors stays readable on the
+    /// theme's background (WCAG contrast at least 3:1 for these short
+    /// labels, 4.5:1 for normal text).
+    #[test]
+    fn farben_lesbar_auf_dem_hintergrund() {
+        for p in [&DARK, &LIGHT] {
+            assert!(contrast(p.text, p.bg) >= 7.0, "{}: Text", p.name);
+            assert!(contrast(p.muted, p.bg) >= 4.5, "{}: leise", p.name);
+            assert!(contrast(p.muted, p.surface) >= 4.5, "{}: leise", p.name);
+            assert!(
+                contrast(p.accent_text, p.accent) >= 4.5,
+                "{}: Akzent",
+                p.name
+            );
+            for (role, c) in [
+                ("danger", p.danger),
+                ("warning", p.warning),
+                ("link", p.link),
+            ] {
+                assert!(contrast(c, p.bg) >= 4.5, "{}: {role}", p.name);
+            }
+            for c in p.categories {
+                assert!(contrast(c, p.bg) >= 3.0, "{}: Kategorie {c}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn hell_dunkel_oder_wie_das_system() {
+        // Without `BRISA_APPEARANCE` in the test environment.
+        if std::env::var_os("BRISA_APPEARANCE").is_some() {
+            return;
+        }
+        assert_eq!(
+            mode(Appearance::Light, WindowAppearance::Dark),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            mode(Appearance::Dark, WindowAppearance::Light),
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            mode(Appearance::System, WindowAppearance::VibrantDark),
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            mode(Appearance::System, WindowAppearance::Light),
+            ThemeMode::Light
+        );
+    }
+
+    fn contrast(a: &str, b: &str) -> f32 {
+        let lum = |hex: &str| {
+            let c = rgb(hex).unwrap();
+            let ch = |v: u8| {
+                let v = v as f32 / 255.;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
     #[test]

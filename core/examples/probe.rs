@@ -5,17 +5,44 @@
 //! `… --example probe -- --into <brisa.db>` fills a (test) database with
 //! the start sources, refreshes it once and loads the images into
 //! `bilder/` next to it, like the app does (`--no-images`: without).
+//! `… --example probe -- --find <adresse> …` looks for the feed like
+//! „Quelle hinzufügen“ does (feed directly or announced by the page).
 
 fn main() {
     let fetcher = brisa_core::fetch::Fetcher::new().expect("HTTP-Client");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--find") {
+        let fetch = |u: &str, k| fetcher.fetch(u, k);
+        for input in &args[1..] {
+            match brisa_core::discover::probe(input, &fetch) {
+                Ok(found) => println!(
+                    "OK    | {input} → {} | „{}“, {} Einträge{}",
+                    found.url,
+                    found.title,
+                    found.feed.items.len(),
+                    if found.from_page {
+                        ", über die Seite"
+                    } else {
+                        ""
+                    }
+                ),
+                Err(e) => println!("FEHLER| {input} | {e}"),
+            }
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--into") {
         let path = std::path::PathBuf::from(args.get(1).expect("--into <brisa.db>"));
         let mut db = brisa_core::db::Db::open(&path).expect("Datenbank");
         db.seed(brisa_core::sources::START).expect("Startquellen");
         let fetch = |u: &str, k| fetcher.fetch(u, k);
-        let summary = brisa_core::refresh::refresh(&mut db, &fetch, brisa_core::now())
-            .expect("Aktualisieren");
+        let summary = brisa_core::refresh::refresh(
+            &mut db,
+            &fetch,
+            brisa_core::now(),
+            &brisa_core::refresh::Plan::ALL,
+        )
+        .expect("Aktualisieren");
         println!("{summary:?}");
         if args.iter().any(|a| a == "--no-images") {
             return;
