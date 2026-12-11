@@ -7,13 +7,13 @@ with the JavaScript framework of the same name.
 ![Brisa](docs/screenshot.png)
 
 - A start view to browse: urgent first, what is new, what matters to you, the rest – as a wall of tiles, cards with the reader beside them, or one at a time (focus); floods of one source bundled, a priority per source
-- Your own sources (RSS/Atom) in your own categories: add a site by its address (Brisa finds the feed), rename, move, delete, OPML import and export
+- Your own sources in your own categories: paste a site's address and Brisa finds all its feeds (RSS, Atom, JSON Feed; also YouTube, GitHub, Reddit, Mastodon, Bluesky, Substack, Medium), tick the ones you want; manage them as tiles with their state, OPML import and export (or drop the file on the window)
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
 - In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.10.1** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.11.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a title in your language and a rating –
@@ -115,6 +115,40 @@ secret `MINISIGN_KEY` and publishes the release with `SHA256SUMS.txt`.
 - `app/` – crate `brisa`, binary `brisa`: the interface.
 - `testdaten/` – feeds, a page, small images and hand-written AI answers
   (`ki/`) for the tests; no test touches the network.
+
+## Quellen hinzufügen (adding sources)
+
+Copy a site's address in the browser – `golem.de`, `heise.de`,
+`microsoft.com` – and press **Ctrl+V** (Cmd+V) in Brisa outside a text
+field. „Quelle hinzufügen“ opens and lists every feed Brisa finds, the best
+one ticked, each with its entries per day and a category suggestion (one
+with ≈ 40 a day or more is marked yellow and not ticked). Tick more, pick
+another category if you like, „3 hinzufügen“. Feeds you already have are
+greyed out; nothing found says „Kein Feed gefunden“. Ctrl+N and the field
+„Adresse einfügen“ in „Quellen verwalten“ do the same.
+
+Where Brisa looks, in this order (in parallel, about a second):
+
+- the address itself, if it is a feed (RSS 0.9x/1.0/2.0, Atom, JSON Feed);
+- a small built-in list of sites whose feeds are hard to find
+  (`core/src/directory.toml`: Golem, heise, Microsoft – with the services
+  that need a sign-in, shown as „kommt bald“);
+- the feeds the page announces (`<link rel="alternate">`), and links on the
+  page that look like feeds or a page listing feeds (same site only);
+- the feed of known services from the address: YouTube channel, GitHub
+  releases and tags, Reddit, Mastodon (`@user`), Bluesky profile, Medium,
+  Substack;
+- the usual paths (`/feed`, `/rss`, `/rss.xml`, `/atom.xml`, `/feed.xml`,
+  `/index.xml`) when nothing else turned up.
+
+Comments, podcast and empty feeds come last. No AI is involved: Brisa only
+fetches the site and the candidates.
+
+„Quellen verwalten“ shows the categories on the left and the sources of
+one as tiles: icon, articles per week, a dot (green works, yellow nothing
+new for 3 days, red the last fetch failed – the reason on hover), the
+priority arrow. Hover a tile to edit, set its priority or delete it.
+Dropping an `.opml` file on the window imports it.
 
 ## Data
 
@@ -301,6 +335,7 @@ this device and leaves the files. Without a sync folder nothing changes.
 | Ctrl+K             | Command palette (every command) |
 | Ctrl+F             | Search (Enter opens the first hit, Esc clears) |
 | Ctrl+N             | Add a source                 |
+| Ctrl+V (outside a field) | Add the address from the clipboard |
 | Ctrl+,             | Settings                     |
 | Ctrl+Q             | Quit                         |
 
@@ -310,6 +345,8 @@ On macOS Cmd replaces Ctrl.
 
 - `cargo run -p brisa-core --example probe [url …]` fetches and parses
   feeds with Brisa's own code (without URLs: all start sources);
+  `-- --find <address> …` lists all feeds of a site like „Quelle
+  hinzufügen“ (`BRISA_TRACE=1`: every request);
   `-- --into <brisa.db>` fills a test database and loads its images.
 - `cargo run -p brisa --features screenshot` with
   `BRISA_SCREENSHOT=shot.png` renders the window into a PNG without showing
@@ -342,6 +379,15 @@ only `http`/`https` links open (in the system browser), every request has a
 timeout, a size limit and a neutral user agent. Images are loaded by Brisa
 itself (raster formats only, no SVG, size and pixel limits), shrunk and
 shown only from the local cache; tracking pixels are dropped.
+
+Looking for feeds never reaches into your own network: candidates, pages
+and images on `localhost`, private, link-local or `.local`/`.lan` addresses
+are refused, and a redirect may not lead there (nor to anything but
+`http`/`https`, nor more than 5 times). Only an address you type yourself
+may be local (a feed on your own server). Feeds cannot pull in files or
+other addresses through XML entities, a compressed answer counts after
+unpacking (5 MB), item links other than `http`/`https` are dropped, and an
+OPML file is read up to 5 MB and 2000 feeds, web addresses only.
 
 Article text sent to the AI is untrusted too: it goes in marked blocks, the
 AI has no tools, and its answer must match a JSON schema and is checked

@@ -565,6 +565,7 @@ pub fn feed_links(page: &str, base: &str) -> Vec<(String, Option<String>)> {
         let kind = link.attr("type").unwrap_or_default().to_ascii_lowercase();
         let is_feed = kind.contains("rss+xml")
             || kind.contains("atom+xml")
+            || kind.contains("rdf+xml")
             || kind.contains("feed+json")
             || kind == "application/json+feed";
         if !rel.split_whitespace().any(|r| r == "alternate") || !is_feed {

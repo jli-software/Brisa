@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.11.0 – 2026-12-11
+
+Adding sources, the easy way: paste a site's address, Brisa finds its
+feeds, one click.
+
+- **Paste and go:** Ctrl+V (Cmd+V) outside a text field opens „Quelle
+  hinzufügen“ with the address from the clipboard and searches at once;
+  Ctrl+N and the new field „Adresse einfügen“ in „Quellen verwalten“ too.
+- **All feeds of a site:** the sheet lists every feed found – golem.de 7,
+  heise.de 11, NZZ 13, SRF 23 – with entries per day, a category
+  suggestion per feed and the best one ticked; floods (≈ 40 a day or more)
+  are marked and not ticked, feeds you already have are greyed out.
+  „N hinzufügen“ adds the ticked ones. Nothing found: „Kein Feed gefunden“.
+- **Where Brisa looks:** the feed itself (RSS, Atom, JSON Feed), a small
+  list of sites with hidden feeds (Golem, heise, Microsoft – the Microsoft
+  services that need a sign-in show as „kommt bald“), feeds announced
+  anywhere on the page, feed links and pages listing feeds on the same
+  site, YouTube channels, GitHub releases, Reddit, Mastodon, Bluesky,
+  Medium, Substack, and the usual paths. In parallel, about a second; no
+  AI.
+- **„Quellen verwalten“ new:** categories on the left, the sources of one
+  as tiles on the right – icon, articles per week, a state dot (works,
+  nothing new, error with the reason on hover), priority arrow; edit,
+  priority and delete on hover, priority also by right click.
+- **Drop an OPML file** on the window to import it.
+- **Safer fetching:** no request into the local network unless you typed
+  that address yourself, redirects only to public `http`/`https` and at
+  most 5, item links only `http`/`https`, OPML at most 5 MB and 2000
+  feeds; tests prove XML entity and gzip bombs are harmless.
+- **Fixed:** a feed with an empty `<![CDATA[]]>` element (a common podcast
+  plugin writes it) no longer fails as a whole.
+
 ## 0.10.1 – 2026-12-11
 
 - **Tiles without a picture** (wall and focus) show the source's icon on a

@@ -5,8 +5,8 @@
 //! `… --example probe -- --into <brisa.db>` fills a (test) database with
 //! the start sources, refreshes it once and loads the images into
 //! `bilder/` next to it, like the app does (`--no-images`: without).
-//! `… --example probe -- --find <adresse> …` looks for the feed like
-//! „Quelle hinzufügen“ does (feed directly or announced by the page).
+//! `… --example probe -- --find <adresse> …` looks for all feeds of a
+//! site like „Quelle hinzufügen“ does (`BRISA_TRACE=1`: every request).
 //! `… --into <brisa.db> --opml <datei>` also imports the feeds of an OPML
 //! file before the refresh (like „OPML importieren“).
 
