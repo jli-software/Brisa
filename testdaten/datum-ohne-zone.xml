@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Beispiel Hersteller Advisories</title>
+    <link>https://vendor.example/</link>
+    <description>Testdaten für Brisa: Datum ohne Zeitzone</description>
+    <item>
+      <title>Lücke in Beispielprodukt</title>
+      <link>https://vendor.example/advisory/1</link>
+      <description>Zuletzt geändert 2026-11-06 14:21:13.0</description>
+      <pubDate>2026-11-06 14:21:13.0</pubDate>
+      <guid>https://vendor.example/advisory/1</guid>
+    </item>
+    <item>
+      <title>Zweite Lücke</title>
+      <link>https://vendor.example/advisory/2</link>
+      <pubDate> 2026-11-06T14:21 </pubDate>
+    </item>
+    <item>
+      <title>Normales Datum</title>
+      <link>https://vendor.example/advisory/3</link>
+      <pubDate>Wed, 10 Dec 2025 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Kaputtes Datum</title>
+      <link>https://vendor.example/advisory/4</link>
+      <pubDate>irgendwann</pubDate>
+    </item>
+  </channel>
+</rss>

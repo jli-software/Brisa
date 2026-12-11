@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "brisa"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "brisa-core",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "brisa-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
@@ -873,6 +873,7 @@ dependencies = [
  "keyring",
  "minisign",
  "minisign-verify",
+ "regex",
  "reqwest",
  "rusqlite",
  "semver",

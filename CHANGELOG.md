@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 – 2026-12-11
+
+- **Dates without a time zone** (`2026-11-06 14:21:13.0`, as one vendor's
+  advisory feed writes them) are read as UTC. Before, such entries got the
+  time Brisa fetched them: they all looked brand new, sat on top of the
+  list and escaped the first-fetch rule.
+- Articles already stored that way take their real date at the next
+  fetch; older than the first-fetch limit (3 days), they count as read.
+
 ## 0.5.0 – 2026-12-11
 
 Managing sources, search, themes.

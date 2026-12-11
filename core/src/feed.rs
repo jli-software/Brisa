@@ -1,5 +1,10 @@
 //! RSS/Atom (and JSON Feed) → [`NewArticle`]s, via `feed-rs`.
 
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
+use regex::bytes::Regex;
+
 use crate::db::NewArticle;
 use crate::{html, images, links};
 
@@ -17,9 +22,24 @@ pub struct Parsed {
     pub items: Vec<NewArticle>,
 }
 
+/// Dates written as `2026-11-06 14:21:13.0` (no zone, maybe a space
+/// instead of `T` – one vendor's advisory feed does this) become RFC 3339
+/// in UTC; feed-rs would drop them and the entry would look brand new.
+fn zoneless_dates(bytes: &[u8]) -> Cow<'_, [u8]> {
+    static DATE: OnceLock<Regex> = OnceLock::new();
+    DATE.get_or_init(|| {
+        Regex::new(
+            r"(<(?:pubDate|published|updated|dc:date|lastBuildDate)>)\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?\s*(</)",
+        )
+        .expect("valid pattern")
+    })
+    .replace_all(bytes, &b"${1}${2}T${3}Z${4}"[..])
+}
+
 /// Parses a feed; `feed_url` resolves relative links.
 pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
-    let feed = feed_rs::parser::parse(bytes).map_err(|e| format!("Kein gültiger Feed: {e}"))?;
+    let feed = feed_rs::parser::parse(&*zoneless_dates(bytes))
+        .map_err(|e| format!("Kein gültiger Feed: {e}"))?;
     let title = feed
         .title
         .map(|t| html::to_line(&t.content))
@@ -189,6 +209,27 @@ mod tests {
         let third = &feed.items[2];
         assert_eq!(third.published, None);
         assert_eq!(third.title, "(ohne Titel)");
+    }
+
+    #[test]
+    fn datum_ohne_zeitzone() {
+        let feed = parse(
+            &testdaten("datum-ohne-zone.xml"),
+            "https://vendor.example/feed",
+        )
+        .unwrap();
+        let dates: Vec<_> = feed.items.iter().map(|i| i.published).collect();
+        assert_eq!(
+            dates,
+            vec![
+                Some(1_793_974_873), // 2026-11-06 14:21:13.0 → UTC
+                Some(1_793_974_860), // 2026-11-06T14:21 → UTC
+                Some(1_765_360_800), // RFC 2822 bleibt wie es ist
+                None,                // Unsinn bleibt ohne Datum
+            ]
+        );
+        // Im Text bleibt ein solches Datum unverändert.
+        assert!(feed.items[0].content.contains("2026-11-06 14:21:13.0"));
     }
 
     #[test]

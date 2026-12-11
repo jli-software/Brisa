@@ -11,6 +11,8 @@ repository.workspace = true
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dirs = "7.0.0"
 feed-rs = "3.1.0"
+# Same version feed-rs uses: dates without zone (see `feed::zoneless_dates`).
+regex = "1.13.2"
 html-escape = "0.3.1"
 # The AI key lives in the system keyring (Windows: Credential Manager).
 keyring = "4.2.0"

@@ -785,6 +785,14 @@ impl Db {
                  WHERE source_id = ?1 AND guid = ?2 AND image_url IS NULL
                        AND image_state = 'pending'",
             )?;
+            // A known article stored with the fetch time (the feed's date
+            // could not be read, before 0.5.1) takes the real date; older
+            // than the first-fetch limit, it counts as read as it would have.
+            let mut fix_date = tx.prepare(
+                "UPDATE articles SET published = ?3, read = read OR ?4
+                 WHERE source_id = ?1 AND guid = ?2 AND published = fetched
+                       AND ?3 < fetched",
+            )?;
             for item in items {
                 // No date, or a date in the future: the time Brisa saw it.
                 let published = item.published.filter(|p| *p <= now).unwrap_or(now);
@@ -809,6 +817,14 @@ impl Db {
                     && let Some(image) = &item.image
                 {
                     fill_image.execute(params![source_id, item.guid, image])?;
+                }
+                if new == 0 && item.published.is_some_and(|p| p == published) {
+                    fix_date.execute(params![
+                        source_id,
+                        item.guid,
+                        published,
+                        published < rules.read_before_on_first,
+                    ])?;
                 }
             }
         }
@@ -2515,6 +2531,46 @@ mod tests {
         assert!(!late[0].read);
         assert_eq!(clean_name("  a   b "), Ok("a b".to_string()));
         assert_eq!(clean_name(&"x".repeat(100)).unwrap().chars().count(), 80);
+    }
+
+    #[test]
+    fn datum_nachtragen_wenn_es_erst_spaeter_lesbar_ist() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        let day = 86_400;
+        let rules = InsertRules {
+            read_before_on_first: now - 3 * day,
+            skip_before: Some(now - 60 * day),
+        };
+        // Vor 0.5.1: Datum unlesbar → Abrufzeit, ungelesen.
+        db.insert_articles_with(1, &[item("alt", None), item("neu", None)], now, rules)
+            .unwrap();
+        db.record_fetch(1, now, Ok(())).unwrap();
+        // Später lesbar: echtes Datum, alt = gelesen, neu bleibt ungelesen.
+        let later = now + 900;
+        let items = [
+            item("alt", Some(now - 30 * day)),
+            item("neu", Some(now - 3600)),
+        ];
+        assert_eq!(db.insert_articles_with(1, &items, later, rules).unwrap(), 0);
+        let rows: Vec<(String, i64, bool)> = db
+            .articles(Filter::All, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.title, r.published, r.read))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Titel neu".into(), now - 3600, false),
+                ("Titel alt".into(), now - 30 * day, true),
+            ]
+        );
+        // Ein echtes Datum wird nie überschrieben.
+        db.insert_articles_with(1, &[item("neu", Some(now - 7200))], later, rules)
+            .unwrap();
+        let neu = db.search(Filter::All, "neu", 10).unwrap();
+        assert_eq!(neu[0].published, now - 3600);
     }
 
     #[test]
