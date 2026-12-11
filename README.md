@@ -139,6 +139,13 @@ starts without fetching (and without looking for updates),
 
 ## AI
 
+Brisa works with one of two providers, chosen per device in the settings
+(KI / AI, „Anbieter“ / Provider): **Claude Haiku 5.5** with your own API
+key (the default), or your **ChatGPT subscription** through the sign-in of
+the Codex app (see below). Both get the same requests and the same checks.
+
+### Claude (API key)
+
 Brisa uses Claude Haiku 5.5 with your own Anthropic API key (a Claude
 Console account with credit; a normal month costs well under one franc).
 Enter the key in the settings (Ctrl+,); it lives only in the system keyring
@@ -181,8 +188,31 @@ marked.
   the AI only when it needs a hand (no key, an error).
 
 Your profile and the title and text of the articles (up to 15 000
-characters) go to Anthropic with every request: do not enter internal server names, IP addresses or
-personal data.
+characters) go to the provider (Anthropic or OpenAI) with every request: do
+not enter internal server names, IP addresses or personal data.
+
+### ChatGPT subscription (Codex)
+
+With a ChatGPT plan that includes Codex, Brisa needs no API key: sign in
+once with the Codex CLI (`codex login`, ChatGPT account), then choose
+„ChatGPT-Abo (Codex)“ / „ChatGPT subscription (Codex)“ on the AI page.
+Brisa reads the sign-in Codex left in `~/.codex/auth.json` (`$CODEX_HOME`
+if set) and renews it there when it runs out, the way Codex does: it reads
+the file again first, takes Codex' own lock files, writes back only if
+nothing changed meanwhile, atomically and with the file's permissions.
+Tokens never go into `settings.toml`, the database, the sync folder, a log
+or an error message. (If Codex keeps its sign-in in the keyring instead of
+the file, Brisa cannot see it and says so.)
+
+- **Model:** the list Codex offers (from its model cache); default
+  `gpt-6-luna`, fast and easy on the plan's limit. The model, like the
+  provider, stays on the device.
+- **No budget:** the subscription costs nothing per request; the AI page
+  counts the requests of the month instead of francs. When the plan's limit
+  is reached, Brisa waits until it is free again.
+- **Unofficial:** OpenAI documents the ChatGPT sign-in for Codex itself,
+  not its backend for other programs. It may change or stop working at any
+  time; then switch back to Claude.
 
 ## Weiterfragen (ask an AI app)
 
@@ -296,6 +326,8 @@ On macOS Cmd replaces Ctrl.
 - `cargo run -p brisa-core --example ai_probe -- <brisa.db>` runs the AI for
   real on a (copy of a) database, with `ANTHROPIC_API_KEY` from the
   environment; `--ping` only tests the key. It costs a little money.
+  `--codex [--model <slug>]` uses the ChatGPT subscription through the
+  Codex sign-in instead (no key needed).
 - `BRISA_MEASURE=1 BRISA_QUIT=1 brisa` prints the time to the first frame
   (the window opens off screen).
 
@@ -313,7 +345,8 @@ again before anything is stored. The reading version is shown as
 plain text with the reader's own marks, never as HTML. A manipulated rating cannot hide an
 article that names one of your products (safety net). The API key is only
 in the system keyring, never in `settings.toml`, the database, a log or an
-error message.
+error message. The Codex sign-in stays in Codex' own `auth.json`; Brisa
+only reads it and renews it in place (see AI).
 
 „Weiterfragen“ hands the system only addresses with `https`, `claude` or
 `codex` and a host, built from templates whose placeholders sit after the

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.9.0 – 2026-12-11
+
+The ChatGPT subscription as second AI provider, through the sign-in of the
+Codex app – no API key needed.
+
+- **„Anbieter“ / Provider** on the settings page KI / AI: *Claude
+  (API-Schlüssel)* or *ChatGPT-Abo (Codex)*. The choice and the model stay
+  on the device (`[ai] provider`, `codex_model` in `settings.toml`) and
+  never go into the sync folder. Claude stays the default.
+- **Codex sign-in:** Brisa reads `auth.json` of the Codex CLI (`codex
+  login`) and renews it like Codex: read again before renewing, one renewal
+  at a time, Codex' lock files, write back only if unchanged, atomically
+  with the same permissions, symbolic links followed, read-only and
+  hard-linked files left alone. A refused renewal stops the AI until
+  `auth.json` changes or the settings are saved. Tokens never appear in a
+  file of Brisa, a log, an error or `Debug` output.
+- **Same work, same checks:** overview, reading help and „Neu einstufen“
+  go through the Responses backend Codex uses, with the same strict JSON
+  schema; the answer is checked exactly like Claude's. Refusals, cut-off
+  answers, the plan's limit (Brisa waits until it resets), a plan without
+  Codex and an unknown model each get a clear message.
+- **Settings:** sign-in status with „Verbindung testen“, model chips from
+  Codex' list (default `gpt-6-luna`), requests of the month instead of
+  francs, no budget. The status line says „KI aus: Codex-Anmeldung prüfen“
+  when the sign-in is missing or refused.
+- **Usage** is counted per provider; the Claude budget only counts Claude.
+- **Unofficial:** the backend is not documented for other programs and may
+  change; README section AI says so.
+- `ai_probe -- <db> --codex [--model <slug>]` for a real run by hand.
+- Overload messages no longer name Anthropic („KI-Dienst überlastet“).
+- **Tests:** a local server stands in for the backend and the sign-in
+  server (renewal, refused renewal, changed file, read-only and linked
+  file, broken or missing `auth.json`, API-key mode, stream without or with
+  wrong JSON, limits, refusals); every schema is checked for strict mode;
+  UI tests switch the provider, run Codex without budget, show the missing
+  sign-in in German and English.
+
 ## 0.8.0 – 2026-12-11
 
 German and English: every label, message, question and hint in both
