@@ -19,6 +19,7 @@ pub mod refresh;
 pub mod secret;
 pub mod settings;
 pub mod sources;
+pub mod sync;
 pub mod time;
 pub mod topic;
 pub mod update;

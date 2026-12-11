@@ -57,6 +57,8 @@ impl Brisa {
         change(&mut settings);
         brisa_core::settings::save(&self.settings_path, &settings)?;
         self.settings = settings;
+        // Into the sync folder with the next sync (`sources_changed`).
+        self.sync.changed(crate::sync::Doc::Settings);
         Ok(())
     }
 
@@ -80,6 +82,7 @@ impl Brisa {
             self.reload();
         }
         self.update_ai_status();
+        self.sync_local_change(crate::sync::Doc::Sources, cx);
         cx.notify();
     }
 

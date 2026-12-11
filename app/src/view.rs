@@ -214,6 +214,10 @@ pub struct Brisa {
     pub(crate) open: brisa_core::ask::OpenFn,
     pub(crate) ask_menu: crate::ask::AskMenu,
     pub(crate) ask_task: Option<Task<()>>,
+    /// The sync folder (see `crate::sync`).
+    pub(crate) sync: crate::sync::SyncState,
+    /// For the theme from the sync folder.
+    pub(crate) window: Option<AnyWindowHandle>,
 }
 
 impl Brisa {
@@ -293,6 +297,12 @@ impl Brisa {
                 crate::theme::apply(this.settings.view.appearance(), window, cx);
                 cx.notify();
             }),
+            // Back in the window: what the other devices did meanwhile.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.sync_on_focus(cx);
+                }
+            }),
         ];
         let mut this = Self {
             db,
@@ -349,9 +359,12 @@ impl Brisa {
             open: options.open,
             ask_menu: crate::ask::AskMenu::default(),
             ask_task: None,
+            sync: crate::sync::SyncState::default(),
+            window: Some(window.window_handle()),
         };
         this.reload();
         this.update_ai_status();
+        this.start_sync(cx);
         if options.auto_refresh {
             this.start_updates(cx);
         } else {
@@ -468,7 +481,9 @@ impl Brisa {
         .into();
         self.reload();
         self.load_images(cx);
-        self.run_ai(cx);
+        if !self.sync_then_ai(cx) {
+            self.run_ai(cx);
+        }
         cx.notify();
     }
 
@@ -574,7 +589,7 @@ impl Brisa {
     }
 
     /// Reads the open article again after an AI step.
-    fn reload_current_ai(&mut self) {
+    pub(crate) fn reload_current_ai(&mut self) {
         let (Some(db), Some(current)) = (&self.db, &self.current) else {
             return;
         };
@@ -608,6 +623,9 @@ impl Brisa {
             self.keys.set(key)?;
             self.ai.has_key = true;
         }
+        let mut settings = settings;
+        // The sync folder is set in its own section, not by this dialog.
+        settings.sync = self.settings.sync.clone();
         brisa_core::settings::save(&self.settings_path, &settings)?;
         let styles = |s: &AiSettings| -> Vec<Style> {
             self.categories.iter().map(|c| s.style(&c.name)).collect()
@@ -623,6 +641,7 @@ impl Brisa {
         self.reload();
         self.update_ai_status();
         self.run_ai(cx);
+        self.sync_local_change(crate::sync::Doc::Settings, cx);
         cx.notify();
         Ok(())
     }
@@ -845,6 +864,7 @@ impl Brisa {
         }
         self.settings = settings;
         crate::theme::apply(appearance, window, cx);
+        self.sync_local_change(crate::sync::Doc::Settings, cx);
         cx.notify();
     }
 
@@ -853,9 +873,13 @@ impl Brisa {
         let (Some(row), Some(db)) = (self.articles.get_mut(ix), &self.db) else {
             return;
         };
+        let mut now_read = None;
         if !row.read {
             match db.set_read(row.id, true) {
-                Ok(()) => row.read = true,
+                Ok(()) => {
+                    row.read = true;
+                    now_read = Some(row.id);
+                }
                 Err(e) => self.status = format!("Datenbank: {e}").into(),
             }
         }
@@ -869,6 +893,9 @@ impl Brisa {
         self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         self.reader_scroll.set_offset(point(px(0.), px(0.)));
         self.ask_ai_for_current(cx);
+        if let Some(id) = now_read {
+            self.sync_read(id, true, cx);
+        }
         cx.notify();
     }
 
@@ -900,6 +927,7 @@ impl Brisa {
             row.read = read;
         }
         self.reload_counts();
+        self.sync_read(id, read, cx);
         cx.notify();
     }
 
@@ -1042,6 +1070,7 @@ impl Brisa {
     }
 
     fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        self.flush_sync();
         cx.quit();
     }
 
@@ -1473,6 +1502,7 @@ impl Brisa {
                         },
                     ))
                     .children(self.render_ai_status(cx))
+                    .children(self.render_sync_status(cx))
                     .children(self.render_update_note(cx)),
             )
     }
@@ -1559,6 +1589,39 @@ impl Brisa {
                         .child(Icon::new(Lucide::Sparkles).size(px(12.))),
                 )
                 .child(div().flex_1().min_w_0().child(text)),
+        )
+    }
+
+    /// Only when the sync folder has a problem; a click opens the settings
+    /// (the problem is spelled out there).
+    fn render_sync_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.sync.problems.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("sync-status")
+                .debug_selector(|| "sync-status".into())
+                .flex()
+                .items_start()
+                .gap_1p5()
+                .cursor_pointer()
+                .text_color(theme.warning)
+                .hover(|s| s.text_color(theme.foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+                .child(
+                    div()
+                        .flex_none()
+                        .pt(px(2.))
+                        .child(Icon::new(Lucide::FolderSync).size(px(12.))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child("Sync-Ordner: Problem – Einstellungen"),
+                ),
         )
     }
 

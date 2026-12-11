@@ -1,0 +1,423 @@
+//! `quellen.toml`: the categories in their order, each with its sources.
+//!
+//! ```toml
+//! format = 1
+//!
+//! [[category]]
+//! name = "Security"
+//!
+//! [[category.source]]
+//! title = "heise Security"
+//! url = "https://www.heise.de/security/rss/news-atom.xml"
+//! interval_min = 30
+//! ```
+//!
+//! Style, „Worauf achten“ and „Nur Betroffenes zeigen“ of a category live
+//! in `einstellungen.toml` (as in `settings.toml`). Fields this version does
+//! not know stay as they are (`extra`). What comes from the folder is
+//! foreign data: names are cleaned, only `http`/`https` feeds pass, the
+//! counts are limited.
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use crate::db::{self, Db};
+use crate::settings::{MAX_INTERVAL_MIN, MIN_INTERVAL_MIN};
+
+/// Most categories and sources a `quellen.toml` may bring.
+pub const MAX_CATEGORIES: usize = 200;
+pub const MAX_SOURCES: usize = 2_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceList {
+    #[serde(default, rename = "category", skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<CategoryEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CategoryEntry {
+    pub name: String,
+    #[serde(default, rename = "source", skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceEntry>,
+    /// Fields of a later version.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceEntry {
+    pub title: String,
+    pub url: String,
+    /// Own refresh interval in minutes; none: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_min: Option<i64>,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+/// A category as this version compares it: name and (title, URL,
+/// interval) of each source.
+pub type PlainCategory = (String, Vec<(String, String, Option<i64>)>);
+
+impl SourceList {
+    /// From the file's table (without `format`); unusable entries become
+    /// problems, the rest stays.
+    pub fn from_table(table: toml::Table, problems: &mut Vec<String>) -> Result<Self, String> {
+        let list: SourceList = toml::Value::Table(table)
+            .try_into()
+            .map_err(|e: toml::de::Error| e.message().to_string())?;
+        Ok(list.sanitized(problems))
+    }
+
+    /// Names cleaned, only http/https, no duplicates, limited counts.
+    pub fn sanitized(self, problems: &mut Vec<String>) -> Self {
+        let mut out: Vec<CategoryEntry> = Vec::new();
+        let mut urls: HashSet<String> = HashSet::new();
+        let mut sources = 0;
+        for category in self.categories {
+            let Ok(name) = db::clean_name(&category.name) else {
+                problems.push("Kategorie ohne Namen übersprungen".into());
+                continue;
+            };
+            let ix = match out
+                .iter()
+                .position(|c| c.name.to_lowercase() == name.to_lowercase())
+            {
+                Some(ix) => ix,
+                None if out.len() >= MAX_CATEGORIES => {
+                    problems.push(format!(
+                        "Mehr als {MAX_CATEGORIES} Kategorien: Rest übersprungen"
+                    ));
+                    break;
+                }
+                None => {
+                    out.push(CategoryEntry {
+                        name,
+                        sources: Vec::new(),
+                        extra: category.extra,
+                    });
+                    out.len() - 1
+                }
+            };
+            for source in category.sources {
+                let Some(url) = crate::links::safe_link(source.url.trim()) else {
+                    problems.push(format!(
+                        "Quelle „{}“ übersprungen: nur http- und https-Adressen",
+                        source.title.trim()
+                    ));
+                    continue;
+                };
+                if !urls.insert(url.clone()) {
+                    continue;
+                }
+                if sources >= MAX_SOURCES {
+                    problems.push(format!("Mehr als {MAX_SOURCES} Quellen: Rest übersprungen"));
+                    break;
+                }
+                let title = db::clean_name(&source.title).unwrap_or_else(|_| {
+                    url::Url::parse(&url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_string))
+                        .unwrap_or_else(|| url.clone())
+                });
+                let interval_min = source.interval_min.filter(|m| {
+                    (i64::from(MIN_INTERVAL_MIN)..=i64::from(MAX_INTERVAL_MIN)).contains(m)
+                });
+                out[ix].sources.push(SourceEntry {
+                    title,
+                    url,
+                    interval_min,
+                    extra: source.extra,
+                });
+                sources += 1;
+            }
+        }
+        SourceList { categories: out }
+    }
+
+    /// The file's text: `format` first, then the categories.
+    pub fn to_text(&self) -> String {
+        let body = toml::to_string(self).unwrap_or_default();
+        format!(
+            "# Brisa: Kategorien und Quellen, auf allen Geräten gleich.\n\
+             # Von Hand änderbar; Brisa übernimmt es beim nächsten Abgleich.\n\
+             format = {}\n\n{body}",
+            super::FORMAT
+        )
+    }
+
+    /// Without the fields of later versions: what this version compares.
+    pub fn plain(&self) -> Vec<PlainCategory> {
+        self.categories
+            .iter()
+            .map(|c| {
+                (
+                    c.name.clone(),
+                    c.sources
+                        .iter()
+                        .map(|s| (s.title.clone(), s.url.clone(), s.interval_min))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The categories and sources in the database, in their order. Fields
+    /// of later versions come from `keep` (the last synced list).
+    pub fn from_db(db: &Db, keep: &SourceList) -> rusqlite::Result<SourceList> {
+        let cat_extra: HashMap<String, &toml::Table> = keep
+            .categories
+            .iter()
+            .map(|c| (c.name.to_lowercase(), &c.extra))
+            .collect();
+        let src_extra: HashMap<&str, &toml::Table> = keep
+            .categories
+            .iter()
+            .flat_map(|c| c.sources.iter().map(|s| (s.url.as_str(), &s.extra)))
+            .collect();
+        let sources = db.sources()?;
+        let categories = db
+            .categories()?
+            .into_iter()
+            .map(|c| CategoryEntry {
+                extra: cat_extra
+                    .get(&c.name.to_lowercase())
+                    .map(|t| (*t).clone())
+                    .unwrap_or_default(),
+                sources: sources
+                    .iter()
+                    .filter(|s| s.category_id == c.id)
+                    .map(|s| SourceEntry {
+                        title: s.title.clone(),
+                        url: s.url.clone(),
+                        interval_min: s.interval_min,
+                        extra: src_extra
+                            .get(s.url.as_str())
+                            .map(|t| (*t).clone())
+                            .unwrap_or_default(),
+                    })
+                    .collect(),
+                name: c.name,
+            })
+            .collect();
+        Ok(SourceList { categories })
+    }
+}
+
+/// What applying a list to the database did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Applied {
+    pub changed: bool,
+    /// Categories renamed (old, new): their settings follow.
+    pub renamed: Vec<(String, String)>,
+    /// Sources added (never fetched: due at once).
+    pub added: usize,
+}
+
+/// Brings the database to `want`: new categories and sources, names,
+/// categories, intervals, order; what is missing goes (with its articles).
+/// A category that is gone while a new one has some of its sources was
+/// renamed: it keeps its articles.
+pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
+    let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
+    let before = SourceList::from_db(db, &SourceList::default()).map_err(fail)?;
+    let mut applied = Applied::default();
+    let current = db.categories().map_err(fail)?;
+    let sources = db.sources().map_err(fail)?;
+    let by_url: HashMap<&str, &db::Source> = sources.iter().map(|s| (s.url.as_str(), s)).collect();
+    let wanted: HashSet<String> = want
+        .categories
+        .iter()
+        .map(|c| c.name.to_lowercase())
+        .collect();
+    let mut used: HashSet<i64> = HashSet::new();
+    let mut ids: Vec<i64> = Vec::new();
+    for category in &want.categories {
+        let key = category.name.to_lowercase();
+        let same = current
+            .iter()
+            .find(|c| c.name.to_lowercase() == key && !used.contains(&c.id));
+        // Renamed: a category that is not wanted any more and has a source
+        // of this one.
+        let renamed = || {
+            current.iter().find(|c| {
+                !used.contains(&c.id)
+                    && !wanted.contains(&c.name.to_lowercase())
+                    && category.sources.iter().any(|s| {
+                        by_url
+                            .get(s.url.as_str())
+                            .is_some_and(|src| src.category_id == c.id)
+                    })
+            })
+        };
+        let id = match same.or_else(renamed) {
+            Some(c) => {
+                if c.name != category.name {
+                    let old = db.rename_category(c.id, &category.name)?;
+                    if old.to_lowercase() != key {
+                        applied.renamed.push((old, category.name.clone()));
+                    }
+                }
+                c.id
+            }
+            None => db.add_category(&category.name)?,
+        };
+        used.insert(id);
+        ids.push(id);
+    }
+    let mut keep_urls: HashSet<&str> = HashSet::new();
+    for (category, &category_id) in want.categories.iter().zip(&ids) {
+        for source in &category.sources {
+            keep_urls.insert(&source.url);
+            match by_url.get(source.url.as_str()) {
+                Some(s) => {
+                    if s.title != source.title {
+                        db.rename_source(s.id, &source.title)?;
+                    }
+                    if s.category_id != category_id {
+                        db.move_source(s.id, category_id).map_err(fail)?;
+                    }
+                    if s.interval_min != source.interval_min {
+                        db.set_source_interval(s.id, source.interval_min)
+                            .map_err(fail)?;
+                    }
+                }
+                None => {
+                    let id = db.add_source(category_id, &source.title, &source.url)?;
+                    if source.interval_min.is_some() {
+                        db.set_source_interval(id, source.interval_min)
+                            .map_err(fail)?;
+                    }
+                    applied.added += 1;
+                }
+            }
+        }
+    }
+    for s in &sources {
+        if !keep_urls.contains(s.url.as_str()) {
+            db.delete_source(s.id).map_err(fail)?;
+        }
+    }
+    for c in &current {
+        if !used.contains(&c.id) {
+            db.delete_category(c.id).map_err(fail)?;
+        }
+    }
+    // The order of the list.
+    let tx = db.conn_mut().transaction().map_err(fail)?;
+    {
+        let mut cat = tx
+            .prepare("UPDATE categories SET position = ?2 WHERE id = ?1 AND position != ?2")
+            .map_err(fail)?;
+        let mut src = tx
+            .prepare("UPDATE sources SET position = ?2 WHERE url = ?1 AND position != ?2")
+            .map_err(fail)?;
+        for (pos, (category, id)) in want.categories.iter().zip(&ids).enumerate() {
+            cat.execute(params![id, pos as i64]).map_err(fail)?;
+            for (pos, source) in category.sources.iter().enumerate() {
+                src.execute(params![source.url, pos as i64]).map_err(fail)?;
+            }
+        }
+    }
+    tx.commit().map_err(fail)?;
+    let after = SourceList::from_db(db, &SourceList::default()).map_err(fail)?;
+    applied.changed = before.plain() != after.plain();
+    Ok(applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(text: &str) -> SourceList {
+        let mut problems = Vec::new();
+        let list = SourceList::from_table(toml::from_str(text).unwrap(), &mut problems).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        list
+    }
+
+    #[test]
+    fn datei_hin_und_zurueck_mit_unbekannten_feldern() {
+        let text = "[[category]]\nname = \"Security\"\nfarbe = \"rot\"\n\n\
+                    [[category.source]]\ntitle = \"Eins\"\nurl = \"https://eins.example/feed\"\n\
+                    interval_min = 30\nprio = \"hoch\"\n\n\
+                    [[category]]\nname = \"KI\"\n";
+        let l = list(text);
+        assert_eq!(l.categories.len(), 2);
+        assert_eq!(l.categories[0].extra["farbe"].as_str(), Some("rot"));
+        assert_eq!(
+            l.categories[0].sources[0].extra["prio"].as_str(),
+            Some("hoch")
+        );
+        let out = l.to_text();
+        assert!(out.starts_with("# Brisa"), "{out}");
+        assert!(out.contains("format = 1"), "{out}");
+        let mut t: toml::Table = toml::from_str(&out).unwrap();
+        t.remove("format");
+        assert_eq!(list(&toml::to_string(&t).unwrap()), l);
+    }
+
+    #[test]
+    fn fremde_daten_werden_geprueft() {
+        let text = "[[category]]\nname = \"  \"\n\n\
+                    [[category]]\nname = \"Security\"\n\n\
+                    [[category.source]]\ntitle = \"Böse\"\nurl = \"file:///etc/passwd\"\n\n\
+                    [[category.source]]\ntitle = \"\"\nurl = \"https://zwei.example/feed\"\n\
+                    interval_min = 1\n\n\
+                    [[category]]\nname = \"security\"\n\n\
+                    [[category.source]]\ntitle = \"Doppelt\"\nurl = \"https://zwei.example/feed\"\n";
+        let mut problems = Vec::new();
+        let l = SourceList::from_table(toml::from_str(text).unwrap(), &mut problems).unwrap();
+        assert_eq!(l.categories.len(), 1, "leer weg, gleiche zusammen");
+        let s = &l.categories[0].sources;
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].title, "zwei.example");
+        assert_eq!(s[0].interval_min, None);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    #[test]
+    fn auf_die_datenbank_anwenden() {
+        let mut db = Db::open_in_memory().unwrap();
+        let sec = db.add_category("Security").unwrap();
+        let ki = db.add_category("KI").unwrap();
+        db.add_source(sec, "Eins", "https://eins.example/feed")
+            .unwrap();
+        let zwei = db
+            .add_source(ki, "Zwei", "https://zwei.example/feed")
+            .unwrap();
+        db.insert_articles(
+            zwei,
+            &[db::NewArticle {
+                guid: "a".into(),
+                link: None,
+                title: "Artikel".into(),
+                content: String::new(),
+                published: Some(1),
+                image: None,
+            }],
+            10,
+        )
+        .unwrap();
+        // KI heisst jetzt „AI“ und steht zuerst; Eins weg, Drei neu.
+        let want = list(
+            "[[category]]\nname = \"AI\"\n\n\
+             [[category.source]]\ntitle = \"Zwei neu\"\nurl = \"https://zwei.example/feed\"\n\
+             interval_min = 60\n\n\
+             [[category]]\nname = \"Security\"\n\n\
+             [[category.source]]\ntitle = \"Drei\"\nurl = \"https://drei.example/feed\"\n",
+        );
+        let applied = apply(&mut db, &want).unwrap();
+        assert!(applied.changed);
+        assert_eq!(applied.renamed, [("KI".to_string(), "AI".to_string())]);
+        assert_eq!(applied.added, 1);
+        let now = SourceList::from_db(&db, &SourceList::default()).unwrap();
+        assert_eq!(now.plain(), want.plain());
+        assert_eq!(db.source_article_count(zwei).unwrap(), 1, "Artikel bleiben");
+        assert_eq!(db.categories().unwrap()[0].id, ki, "umbenannt, nicht neu");
+        // Nochmals: nichts mehr zu tun.
+        assert!(!apply(&mut db, &want).unwrap().changed);
+    }
+}

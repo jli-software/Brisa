@@ -482,6 +482,15 @@ impl Db {
         Ok(db)
     }
 
+    /// The connection, for the sync folder's own queries (`sync`).
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// Schema version of the open file.
     pub fn schema_version(&self) -> rusqlite::Result<i64> {
         self.conn

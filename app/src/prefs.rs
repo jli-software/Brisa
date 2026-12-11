@@ -28,6 +28,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use brisa_core::sync::Mode;
+
 use crate::view::Brisa;
 
 mod ask_page;
@@ -139,6 +141,8 @@ pub struct SettingsView {
     error: Option<SharedString>,
     month: SharedString,
     scroll: ScrollHandle,
+    /// The sync question was shown (scrolled to once).
+    sync_asked: bool,
     _test_task: Option<Task<()>>,
 }
 
@@ -317,6 +321,7 @@ impl SettingsView {
             error: None,
             month,
             scroll: ScrollHandle::new(),
+            sync_asked: false,
             _test_task: None,
         }
     }
@@ -686,6 +691,18 @@ fn section(title: &'static str, cx: &App) -> Div {
         .child(title.to_uppercase())
 }
 
+/// A button that does `f` in the main window.
+fn on_brisa(
+    cx: &Context<SettingsView>,
+    f: fn(&mut Brisa, &mut Context<Brisa>),
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, _: &ClickEvent, _, cx| {
+        if let Some(brisa) = this.brisa.upgrade() {
+            brisa.update(cx, f);
+        }
+    })
+}
+
 /// A note with an icon on a tinted ground.
 fn note(selector: &'static str, icon: Lucide, color: Hsla, text: impl IntoElement) -> Div {
     div()
@@ -810,6 +827,172 @@ impl SettingsView {
                             ),
                     ),
             )
+            .child(section("Sync-Ordner", cx))
+            .child(self.render_sync(cx))
+    }
+
+    /// „Sync-Ordner“: where, when last, what went wrong; the question when
+    /// the chosen folder already has Brisa's data.
+    fn render_sync(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let Some(brisa) = self.brisa.upgrade() else {
+            return div();
+        };
+        let b = brisa.read(cx);
+        let root = b.sync_root();
+        let line = b.sync_line();
+        let asking = b.sync.asking.clone();
+        let problems = b.sync.problems.clone();
+        let notes = b.sync.notes.clone();
+        // The question appears at the bottom: bring it into view once.
+        if asking.is_some() != self.sync_asked {
+            self.sync_asked = asking.is_some();
+            if self.sync_asked {
+                self.scroll.scroll_to_bottom();
+            }
+        }
+        let folder = div()
+            .debug_selector(|| "settings-sync-folder".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .when(root.is_none(), |d| d.text_color(theme.muted_foreground))
+                    .child(match &root {
+                        Some(root) => root.display().to_string(),
+                        None => "Kein Ordner gewählt".to_string(),
+                    }),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "settings-sync-line".into())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(line),
+            );
+        let buttons = div()
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "settings-sync-choose".into())
+                    .child(
+                        Button::new("settings-sync-choose")
+                            .small()
+                            .label(if root.is_some() {
+                                "Anderer Ordner …"
+                            } else {
+                                "Ordner wählen …"
+                            })
+                            .on_click(on_brisa(cx, Brisa::choose_sync_folder)),
+                    ),
+            )
+            .when(root.is_some(), |d| {
+                d.child(
+                    div().debug_selector(|| "settings-sync-now".into()).child(
+                        Button::new("settings-sync-now")
+                            .small()
+                            .outline()
+                            .label("Jetzt abgleichen")
+                            .on_click(on_brisa(cx, Brisa::sync_now)),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "settings-sync-off".into()).child(
+                        Button::new("settings-sync-off")
+                            .small()
+                            .ghost()
+                            .label("Ausschalten")
+                            .on_click(on_brisa(cx, Brisa::disable_sync)),
+                    ),
+                )
+            });
+        let ask = asking.map(|root| {
+            div()
+                .debug_selector(|| "settings-sync-ask".into())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .bg(theme.secondary)
+                .child(format!(
+                    "In {} liegen schon Quellen und Einstellungen eines anderen Geräts.",
+                    root.display()
+                ))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    "Übernehmen: dieses Gerät bekommt den Stand aus dem Ordner. \
+                     Zusammenführen: beides zusammen, bei gleichen Einträgen gilt der Ordner.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-sync-cancel".into())
+                                .child(
+                                    Button::new("settings-sync-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label("Abbrechen")
+                                        .on_click(on_brisa(cx, |b, cx| b.answer_sync(None, cx))),
+                                ),
+                        )
+                        .child(
+                            div().debug_selector(|| "settings-sync-merge".into()).child(
+                                Button::new("settings-sync-merge")
+                                    .outline()
+                                    .small()
+                                    .label("Zusammenführen")
+                                    .on_click(on_brisa(cx, |b, cx| {
+                                        b.answer_sync(Some(Mode::Merge), cx)
+                                    })),
+                            ),
+                        )
+                        .child(
+                            div().debug_selector(|| "settings-sync-adopt".into()).child(
+                                Button::new("settings-sync-adopt")
+                                    .primary()
+                                    .small()
+                                    .label("Übernehmen")
+                                    .on_click(on_brisa(cx, |b, cx| {
+                                        b.answer_sync(Some(Mode::Adopt), cx)
+                                    })),
+                            ),
+                        ),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Quellen, Kategorien, Einstellungen, Gelesen und KI-Ergebnisse als Dateien \
+                 in einem Ordner, den die Cloud (kDrive, OneDrive …) auf alle Geräte bringt. \
+                 Schlüssel und Anmeldungen bleiben auf jedem Gerät.",
+            ))
+            .child(folder)
+            .child(buttons)
+            .children(ask)
+            .when(!problems.is_empty(), |d| {
+                d.child(note(
+                    "settings-sync-problem",
+                    Lucide::CircleAlert,
+                    theme.danger,
+                    problems.join("\n"),
+                ))
+            })
+            .when(!notes.is_empty(), |d| {
+                d.child(note(
+                    "settings-sync-notes",
+                    Lucide::GitMerge,
+                    theme.warning,
+                    format!("Gleichzeitig geändert:\n{}", notes.join("\n")),
+                ))
+            })
     }
 
     fn render_profile(&mut self, cx: &mut Context<Self>) -> Div {

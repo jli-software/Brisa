@@ -11,6 +11,7 @@ mod palette;
 mod prefs;
 #[cfg(feature = "screenshot")]
 mod screenshot;
+mod sync;
 mod theme;
 mod updates;
 mod view;

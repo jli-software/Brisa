@@ -122,6 +122,19 @@ pub struct Settings {
     pub feeds: FeedSettings,
     /// „Weiterfragen“ (0.6): targets, questions, „Text mitgeben“.
     pub ask: crate::ask::AskSettings,
+    /// The sync folder of this device (0.7.0): never synced itself.
+    pub sync: SyncSettings,
+}
+
+/// Where this device syncs to (see `sync`). Device-local: the one part of
+/// `settings.toml` that never goes into the sync folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncSettings {
+    /// The `Brisa` folder in the cloud folder; empty: no sync.
+    pub folder: String,
+    /// This device's name in the folder's file names (`mac-mini-3f2a`).
+    pub device: String,
 }
 
 /// Light, dark, or as the system is.
@@ -550,10 +563,28 @@ pub fn to_toml(settings: &Settings) -> String {
     if let Some(ask) = settings.ask.to_toml() {
         root.insert("ask".into(), ask);
     }
+    let mut sync = toml::Table::new();
+    if !settings.sync.folder.is_empty() {
+        sync.insert("folder".into(), settings.sync.folder.clone().into());
+    }
+    if !settings.sync.device.is_empty() {
+        sync.insert("device".into(), settings.sync.device.clone().into());
+    }
+    if !sync.is_empty() {
+        root.insert("sync".into(), toml::Value::Table(sync));
+    }
     if root.is_empty() {
         return String::new();
     }
     toml::to_string(&root).unwrap_or_default()
+}
+
+/// Settings from TOML text, checked like a file of their own (the sync
+/// folder's `einstellungen.toml`).
+pub fn parse(text: &str) -> Result<Settings, String> {
+    toml::from_str(text)
+        .map(|s: Settings| s.sanitized())
+        .map_err(|e| e.message().to_string())
 }
 
 impl Settings {
@@ -587,6 +618,7 @@ impl Settings {
         f.first_read_days = f.first_read_days.min(MAX_DAYS);
         f.keep_days = f.keep_days.min(MAX_DAYS);
         self.ask = self.ask.sanitized();
+        self.sync.device = crate::sync::clean_device(&self.sync.device);
         self
     }
 }
