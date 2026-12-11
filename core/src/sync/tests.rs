@@ -483,6 +483,39 @@ fn sprache_bleibt_auf_dem_geraet() {
 }
 
 #[test]
+fn ki_anbieter_bleibt_auf_dem_geraet() {
+    use crate::settings::AiProvider;
+    let (_tmp, root) = folder();
+    let mut a = Device::new("mac", A_SOURCES);
+    a.settings.ai.set_provider(AiProvider::Codex);
+    a.settings.ai.set_codex_model("gpt-6.2-sol");
+    a.settings.ai.products = vec![s("Exchange")];
+    let r = a.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let all = all_text(&root);
+    assert!(!all.contains("provider"), "{all}");
+    assert!(!all.contains("codex_model"), "{all}");
+    // Ein Gerät ohne Codex bleibt bei Claude, bekommt aber das Profil.
+    let mut b = Device::new("uconsole", &[]);
+    let r = b.sync(&root, Mode::Adopt);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(b.settings.ai.products, ["Exchange"]);
+    assert_eq!(b.settings.ai.provider(), AiProvider::Claude);
+    // Von Hand in den Ordner geschrieben: gilt trotzdem nicht.
+    let file = root.join(SETTINGS_FILE);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("[ai]", "[ai]\nprovider = \"codex\"")).unwrap();
+    let r = b.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(b.settings.ai.provider(), AiProvider::Claude);
+    // Und a behält Codex.
+    let r = a.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(a.settings.ai.provider(), AiProvider::Codex);
+    assert_eq!(a.settings.ai.codex_model(), "gpt-6.2-sol");
+}
+
+#[test]
 fn gelesen_kommt_auf_dem_anderen_geraet_an() {
     let (_tmp, root) = folder();
     let mut a = Device::new("mac", A_SOURCES);

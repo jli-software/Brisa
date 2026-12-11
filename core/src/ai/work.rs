@@ -91,10 +91,14 @@ pub fn month_key(now: i64) -> String {
 pub struct Status {
     /// Overviews and automatic reading helps still to do.
     pub open: usize,
+    /// Claude: what this month cost (Codex: 0).
     pub month_cost_chf: f64,
+    /// Requests this month with the provider chosen now.
+    pub month_requests: u64,
 }
 
-/// How much is open and what this month cost so far.
+/// How much is open and what this month cost so far (with the provider
+/// chosen now).
 pub fn status(db: &Db, settings: &AiSettings, now: i64) -> Result<Status, String> {
     let rows = db.ai_rows(now - WINDOW_SECS).map_err(fail)?;
     let overviews = rows
@@ -102,15 +106,23 @@ pub fn status(db: &Db, settings: &AiSettings, now: i64) -> Result<Status, String
         .filter(|r| r.overview == JobState::Pending)
         .count();
     let summaries = summary_jobs(&rows, settings).len();
-    let month = db.month_usage(&month_key(now)).map_err(fail)?;
+    let month = db
+        .month_usage(&super::usage_month(settings.provider(), now))
+        .map_err(fail)?;
     Ok(Status {
         open: overviews + summaries,
         month_cost_chf: month.cost_chf,
+        month_requests: month.requests,
     })
 }
 
-/// The budget is used up.
+/// The budget is used up. Only Claude has one: the ChatGPT subscription
+/// costs nothing per request and stops by its own limit (decided
+/// 11.12.2026: no limit of Brisa's own).
 pub fn budget_used_up(db: &Db, settings: &AiSettings, now: i64) -> Result<bool, String> {
+    if settings.provider() == super::AiProvider::Codex {
+        return Ok(false);
+    }
     let month = db.month_usage(&month_key(now)).map_err(fail)?;
     Ok(month.cost_chf >= settings.budget_chf)
 }
@@ -212,7 +224,12 @@ pub fn ping(db: &Db, provider: &dyn Provider, now: i64) -> Result<(), AiError> {
         translate: false,
         style: Style::Security,
     })?;
-    let _ = db.add_usage(&month_key(now), reply.usage, super::cost_chf(reply.usage));
+    let kind = provider.kind();
+    let _ = db.add_usage(
+        &super::usage_month(kind, now),
+        reply.usage,
+        super::provider_cost_chf(kind, reply.usage),
+    );
     match reply.answer {
         Answer::Text(_) | Answer::Truncated(_) => Ok(()),
         Answer::Refused(_) => Err(AiError::BadResponse(crate::t!("ai.ping_refused").into())),
@@ -418,8 +435,13 @@ impl Ctx<'_> {
     }
 
     fn count(&self, usage: Usage) -> Result<(), String> {
+        let kind = self.provider.kind();
         self.db
-            .add_usage(&month_key(self.now), usage, super::cost_chf(usage))
+            .add_usage(
+                &super::usage_month(kind, self.now),
+                usage,
+                super::provider_cost_chf(kind, usage),
+            )
             .map_err(fail)
     }
 

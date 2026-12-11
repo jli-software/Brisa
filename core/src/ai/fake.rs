@@ -17,7 +17,9 @@ use std::sync::Mutex;
 
 use serde_json::json;
 
-use super::{AiError, Answer, Mark, Provider, Rating, Reply, Style, Task, TaskKind, Usage};
+use super::{
+    AiError, AiProvider, Answer, Mark, Provider, Rating, Reply, Style, Task, TaskKind, Usage,
+};
 use crate::topic;
 
 #[derive(Default)]
@@ -26,6 +28,8 @@ pub struct Fake {
     truncate: Vec<String>,
     truncate_reading: Vec<String>,
     busy_on_reading: bool,
+    /// Counts like this provider (Codex: requests, no francs).
+    kind: AiProvider,
     error: Mutex<Option<AiError>>,
     tasks: Mutex<Vec<Task>>,
 }
@@ -140,6 +144,12 @@ impl Fake {
     /// the reading help stays open (screenshots of the reader meanwhile).
     pub fn busy_on_reading(mut self) -> Self {
         self.busy_on_reading = true;
+        self
+    }
+
+    /// Counts like the ChatGPT subscription (Codex).
+    pub fn as_codex(mut self) -> Self {
+        self.kind = AiProvider::Codex;
         self
     }
 
@@ -323,6 +333,10 @@ impl Fake {
 }
 
 impl Provider for Fake {
+    fn kind(&self) -> AiProvider {
+        self.kind
+    }
+
     fn complete(&self, task: &Task) -> Result<Reply, AiError> {
         if let Ok(mut tasks) = self.tasks.lock() {
             tasks.push(task.clone());

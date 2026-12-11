@@ -4,7 +4,14 @@
 //! ```text
 //! $env:ANTHROPIC_API_KEY = "sk-ant-…"
 //! cargo run -p brisa-core --example ai_probe -- <brisa.db> [--ping] [--steps N]
+//!
+//! # ChatGPT-Abo über die Anmeldung von Codex (`codex login`), ohne Schlüssel:
+//! cargo run -p brisa-core --example ai_probe -- <brisa.db> --codex [--model gpt-6-luna] [--ping]
 //! ```
+//!
+//! With `--codex` the sign-in of the Codex CLI is used (`$CODEX_HOME`, else
+//! `~/.codex/auth.json`); Brisa renews it there if it runs out, as Codex
+//! does. Tokens are never printed.
 //!
 //! Without `--ping` it rates the articles of the last 7 days in `brisa.db`
 //! (use a copy, or a test database from `probe -- --into`), prints every
@@ -15,33 +22,50 @@
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().filter(|a| !a.starts_with("--")) else {
-        eprintln!("Aufruf: ai_probe <brisa.db> [--ping] [--steps N]");
+        eprintln!("Aufruf: ai_probe <brisa.db> [--codex [--model M]] [--ping] [--steps N]");
         std::process::exit(2);
     };
     let path = std::path::PathBuf::from(path);
-    let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
-    if let Err(e) = brisa_core::secret::check_key(&key) {
-        eprintln!("ANTHROPIC_API_KEY: {e}");
-        std::process::exit(2);
-    }
-    let steps: usize = args
-        .iter()
-        .position(|a| a == "--steps")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(30);
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let provider: Box<dyn brisa_core::ai::Provider> = if args.iter().any(|a| a == "--codex") {
+        let Some(home) = brisa_core::ai::codex::auth::home() else {
+            eprintln!("Kein Codex-Ordner gefunden");
+            std::process::exit(2);
+        };
+        if let Err(problem) = brisa_core::ai::codex::auth::login_state(&home) {
+            eprintln!("Codex: {}", problem.describe());
+            std::process::exit(2);
+        }
+        let model = value("--model").unwrap_or(brisa_core::settings::DEFAULT_CODEX_MODEL.into());
+        println!("Anbieter: ChatGPT-Abo (Codex), Modell {model}");
+        Box::new(brisa_core::ai::codex::Codex::new(home, &model).expect("HTTP-Client"))
+    } else {
+        let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+        if let Err(e) = brisa_core::secret::check_key(&key) {
+            eprintln!("ANTHROPIC_API_KEY: {e}");
+            std::process::exit(2);
+        }
+        Box::new(brisa_core::ai::claude::Claude::new(&key).expect("HTTP-Client"))
+    };
+    let steps: usize = value("--steps").and_then(|n| n.parse().ok()).unwrap_or(30);
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
     let settings = brisa_core::settings::load(&brisa_core::settings::settings_file(dir))
         .unwrap_or_else(|e| {
             eprintln!("{e} – nehme die Vorgaben");
             Default::default()
         });
+    let mut settings = settings;
+    settings.ai.set_provider(provider.kind());
     let db = brisa_core::db::Db::open(&path).expect("Datenbank");
-    let claude = brisa_core::ai::claude::Claude::new(&key).expect("HTTP-Client");
     let now = brisa_core::now();
     let started = std::time::Instant::now();
     if args.iter().any(|a| a == "--ping") {
-        match brisa_core::ai::work::ping(&db, &claude, now) {
+        match brisa_core::ai::work::ping(&db, &*provider, now) {
             Ok(()) => println!("Verbindung OK ({} ms)", started.elapsed().as_millis()),
             Err(e) => {
                 println!("Fehler: {}", e.describe());
@@ -58,7 +82,7 @@ fn main() {
     );
     for n in 1..=steps {
         let t = std::time::Instant::now();
-        let r = brisa_core::ai::work::step(&db, &claude, &settings.ai, None, brisa_core::now())
+        let r = brisa_core::ai::work::step(&db, &*provider, &settings.ai, None, brisa_core::now())
             .expect("Schritt");
         println!(
             "Schritt {n}: {} Anfragen, {} gespeichert, {} abgelehnt, {} ms{}",
@@ -76,7 +100,7 @@ fn main() {
         }
     }
     let month = db
-        .month_usage(&brisa_core::ai::work::month_key(now))
+        .month_usage(&brisa_core::ai::usage_month(provider.kind(), now))
         .expect("Verbrauch");
     println!(
         "\nMonat: {} Anfragen, {} Tokens rein ({} aus dem Cache), {} raus, {}",

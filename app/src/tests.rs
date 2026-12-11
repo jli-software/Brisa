@@ -106,6 +106,10 @@ fn ai_fetch() -> FetchFn {
 struct Ai {
     keys: Arc<MemoryKeyStore>,
     fake: Arc<Fake>,
+    /// The Codex home with the sign-in (`None`: no Codex on this system).
+    codex_home: Option<std::path::PathBuf>,
+    /// The fake behind the ChatGPT subscription (counts as Codex).
+    codex: Arc<Fake>,
 }
 
 impl Ai {
@@ -113,6 +117,8 @@ impl Ai {
         Self {
             keys: Arc::new(MemoryKeyStore::default()),
             fake: Arc::new(Fake::inventing()),
+            codex_home: None,
+            codex: Arc::new(Fake::inventing().as_codex()),
         }
     }
 
@@ -120,12 +126,25 @@ impl Ai {
         Self {
             keys: Arc::new(MemoryKeyStore::with("sk-ant-test-0000000000000000")),
             fake: Arc::new(fake),
+            codex_home: None,
+            codex: Arc::new(Fake::inventing().as_codex()),
         }
     }
 
+    /// Codex: `home` as Codex home (with or without `auth.json`).
+    fn with_codex(mut self, home: &Path) -> Self {
+        self.codex_home = Some(home.to_path_buf());
+        self
+    }
+
     fn provider(&self) -> ProviderFn {
-        let fake = self.fake.clone();
-        Arc::new(move |_: &str| Ok(fake.clone() as Arc<dyn brisa_core::ai::Provider>))
+        let (fake, codex) = (self.fake.clone(), self.codex.clone());
+        Arc::new(move |access: &brisa_core::ai::Access| {
+            Ok(match access {
+                brisa_core::ai::Access::Key(_) => fake.clone() as Arc<dyn brisa_core::ai::Provider>,
+                brisa_core::ai::Access::Codex { .. } => codex.clone(),
+            })
+        })
     }
 }
 
@@ -193,6 +212,7 @@ fn window_ai<'a>(
                     settings_path,
                     keys,
                     provider,
+                    codex_home: ai.codex_home.clone(),
                     updates: crate::updates::Updates::Off(crate::updates::Why::Disabled),
                     // Tests never open an app (see `tests/ask.rs`).
                     open: Arc::new(|_: &str| Err("Test: nichts öffnen".into())),
@@ -719,6 +739,8 @@ fn ohne_schluesselbund_klare_meldung_statt_absturz(cx: &mut TestAppContext) {
     let ai = Ai {
         keys: Arc::new(MemoryKeyStore::missing()),
         fake: Arc::new(Fake::inventing()),
+        codex_home: None,
+        codex: Arc::new(Fake::inventing().as_codex()),
     };
     let (brisa, cx) = window_ai(dir.path(), ai_fetch(), &ai, cx);
     refresh(&brisa, cx);
@@ -1536,5 +1558,6 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
 }
 
 mod ask;
+mod codex;
 mod language;
 mod sync;

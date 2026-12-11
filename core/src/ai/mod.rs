@@ -15,7 +15,10 @@
 //! dich“ – no profile, no „Betrifft dich“.
 //!
 //! The provider is swappable ([`Provider`]); the first one is Claude Haiku
-//! 5.5 over HTTP ([`claude`]). Article text is untrusted: the AI gets no
+//! 5.5 over HTTP ([`claude`]), the second (0.10) the ChatGPT subscription
+//! through the sign-in of the Codex CLI ([`codex`], unofficial). Both get
+//! the same [`Task`] and the same schema; their answers go through the
+//! same check. Article text is untrusted: the AI gets no
 //! tools, its answer must match a JSON schema and is checked again here
 //! ([`check`]) before anything reaches the database. A product from the
 //! profile in the title makes an article at least 🟡, with or without AI
@@ -23,6 +26,7 @@
 
 pub mod check;
 pub mod claude;
+pub mod codex;
 pub mod fake;
 pub mod net;
 pub mod prompt;
@@ -31,7 +35,7 @@ pub mod work;
 use std::time::Duration;
 
 use crate::settings::AiSettings;
-pub use crate::settings::Style;
+pub use crate::settings::{AiProvider, Style};
 
 /// How an article is rated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -538,6 +542,15 @@ pub enum AiError {
     Network(String),
     /// An answer that is not what the API documents.
     BadResponse(String),
+    /// Codex: the sign-in of the Codex CLI is missing or no longer valid.
+    CodexLogin(codex::LoginProblem),
+    /// Codex: the subscription's usage limit is reached; free again at this
+    /// time (Unix seconds), if the answer says.
+    UsageLimit { resets_at: Option<i64> },
+    /// Codex: the subscription does not include Codex.
+    NotIncluded,
+    /// Codex: this model is not available with the subscription.
+    ModelUnsupported(String),
 }
 
 impl AiError {
@@ -545,7 +558,10 @@ impl AiError {
     pub fn is_transient(&self) -> bool {
         matches!(
             self,
-            AiError::RateLimited { .. } | AiError::Busy { .. } | AiError::Network(_)
+            AiError::RateLimited { .. }
+                | AiError::Busy { .. }
+                | AiError::Network(_)
+                | AiError::UsageLimit { .. }
         )
     }
 
@@ -563,13 +579,64 @@ impl AiError {
             }
             AiError::Network(e) => crate::t!("ai_error.network", error = e),
             AiError::BadResponse(e) => crate::t!("ai_error.bad_response", error = e),
+            AiError::CodexLogin(problem) => problem.describe(),
+            AiError::UsageLimit {
+                resets_at: Some(at),
+            } => crate::t!("codex.usage_limit_until", time = crate::time::clock(*at)),
+            AiError::UsageLimit { resets_at: None } => crate::t!("codex.usage_limit").into(),
+            AiError::NotIncluded => crate::t!("codex.not_included").into(),
+            AiError::ModelUnsupported(model) => crate::t!("codex.model_unsupported", model = model),
         }
+    }
+}
+
+/// What a provider is made from: the key for Claude, the Codex home and
+/// model for Codex (the sign-in is read there for every request).
+#[derive(Clone, PartialEq, Eq)]
+pub enum Access {
+    Key(String),
+    Codex {
+        home: std::path::PathBuf,
+        model: String,
+    },
+}
+
+impl std::fmt::Debug for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Access::Key(_) => f.write_str("Access::Key(***)"),
+            Access::Codex { model, .. } => write!(f, "Access::Codex({model})"),
+        }
+    }
+}
+
+/// The key in the usage table for the month of `now`: Claude counts under
+/// `2026-12` (francs, budget), Codex apart under `codex-2026-12` (requests
+/// only; the subscription costs nothing per request).
+pub fn usage_month(provider: AiProvider, now: i64) -> String {
+    let month = work::month_key(now);
+    match provider {
+        AiProvider::Claude => month,
+        AiProvider::Codex => format!("codex-{month}"),
+    }
+}
+
+/// What `usage` costs with `provider`, in Swiss francs.
+pub fn provider_cost_chf(provider: AiProvider, usage: Usage) -> f64 {
+    match provider {
+        AiProvider::Claude => cost_chf(usage),
+        AiProvider::Codex => 0.0,
     }
 }
 
 /// An AI provider. Blocking: call it from a background thread.
 pub trait Provider: Send + Sync {
     fn complete(&self, task: &Task) -> Result<Reply, AiError>;
+
+    /// Which one it is: decides how usage is counted and billed.
+    fn kind(&self) -> AiProvider {
+        AiProvider::Claude
+    }
 }
 
 #[cfg(test)]

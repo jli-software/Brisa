@@ -230,24 +230,32 @@ fn doc_table(text: &str, file: &str) -> Result<toml::Table, String> {
     Ok(table)
 }
 
-/// The synced part of the settings as a table: all but `[sync]` and the
-/// interface language (both this device's own).
+/// The synced part of the settings as a table: all but `[sync]`, the
+/// interface language and the AI provider with its Codex model (this
+/// device's own).
 fn settings_table(settings: &Settings) -> toml::Table {
     let mut s = settings.clone();
     s.sync = Default::default();
     s.view.language = String::new();
+    s.ai.provider = String::new();
+    s.ai.codex_model = String::new();
     toml::from_str(&settings::to_toml(&s)).unwrap_or_default()
 }
 
-/// `view.language`: per device, never merged (a folder written by hand
-/// may have it).
-fn is_device_language(key: &[String]) -> bool {
-    key.len() == 2 && key[0] == "view" && key[1] == "language"
+/// Keys per device, never merged (a folder written by hand may have
+/// them): `view.language` (0.8.0), `ai.provider` and `ai.codex_model`
+/// (0.10: not every device has Codex signed in).
+fn is_device_only(key: &[String]) -> bool {
+    matches!(
+        key,
+        [a, b] if (a == "view" && b == "language")
+            || (a == "ai" && (b == "provider" || b == "codex_model"))
+    )
 }
 
 fn settings_flat(table: &toml::Table) -> Flat {
     let mut flat = merge::flatten(table);
-    flat.retain(|k, _| k.first().is_none_or(|k| k != "sync") && !is_device_language(k));
+    flat.retain(|k, _| k.first().is_none_or(|k| k != "sync") && !is_device_only(k));
     flat
 }
 
@@ -461,6 +469,8 @@ fn plan_settings(
     };
     settings.sync = local.settings.sync.clone();
     settings.view.language = local.settings.view.language.clone();
+    settings.ai.provider = local.settings.ai.provider.clone();
+    settings.ai.codex_model = local.settings.ai.codex_model.clone();
     if settings != *local.settings {
         plan.settings = Some(settings);
     }

@@ -1,6 +1,8 @@
 //! The settings dialog (Ctrl+,) in five pages: „Allgemein“ (theme,
 //! fetching, keeping, updates), „Mein Umfeld“ (products, own keywords,
-//! what is urgent), „KI“ (key, language, budget, „Neu einstufen“),
+//! what is urgent), „KI“ (provider – Claude with key and budget, or the
+//! ChatGPT subscription through Codex with its model –, language,
+//! „Neu einstufen“),
 //! „Kategorien“ (style, „Nur Betroffenes zeigen“, „Worauf achten“) and
 //! „Weiterfragen“ (`prefs/ask_page.rs`).
 //!
@@ -12,7 +14,8 @@
 
 use std::sync::Arc;
 
-use brisa_core::ai::{self, work};
+use brisa_core::ai::codex::{self as codex, LoginProblem};
+use brisa_core::ai::{self, Access, AiProvider, work};
 use brisa_core::db::Db;
 use brisa_core::secret;
 use brisa_core::settings::{
@@ -91,7 +94,11 @@ enum Test {
 #[derive(Clone, PartialEq)]
 enum Rerate {
     None,
-    Asking { articles: usize, cost: f64 },
+    /// `cost`: `None` with the subscription (Codex).
+    Asking {
+        articles: usize,
+        cost: Option<f64>,
+    },
     Done(usize),
 }
 
@@ -120,6 +127,17 @@ pub struct SettingsView {
     keywords: Entity<TextareaState>,
     priorities: Entity<TextareaState>,
     budget: Entity<InputState>,
+    /// The provider chosen in the dialog (saved with „Speichern“).
+    provider: AiProvider,
+    /// Codex: the model chosen, the models Codex lists, the sign-in as read
+    /// when the dialog opened (or after a test), requests this month.
+    codex_model: String,
+    codex_models: Vec<codex::Model>,
+    codex_login: Result<(), LoginProblem>,
+    codex_home: Option<std::path::PathBuf>,
+    codex_month: SharedString,
+    /// What the server last refused (until a test goes through).
+    codex_refused: Option<LoginProblem>,
     /// „Weiterfragen“.
     ask: ask_page::AskPage,
     /// „Automatisch aktualisieren“ (and the rest of `[update]` as it was).
@@ -164,6 +182,15 @@ impl Brisa {
         let has_key = self.ai.has_key;
         let no_keyring = self.ai.no_keyring.clone().map(SharedString::from);
         let month = self.month_line();
+        let codex_month = self.codex_month_line();
+        let codex_home = self.codex_home.clone();
+        // Refused by the server although `auth.json` reads fine (an expired
+        // renewal, an unwritable file): the page says so.
+        let codex_refused = self
+            .ai
+            .codex_login
+            .clone()
+            .filter(|p| matches!(p, LoginProblem::Expired | LoginProblem::Unwritable(_)));
         let update_line = self.update_line();
         let names: Vec<String> = self.categories.iter().map(|c| c.name.clone()).collect();
         let view = cx.new(|cx| {
@@ -171,6 +198,8 @@ impl Brisa {
                 brisa, &settings, &names, has_key, no_keyring, month, window, cx,
             );
             view.update_line = update_line;
+            view.codex_refused = codex_refused;
+            view.set_codex_home(codex_home, codex_month);
             view._watch = Some(cx.observe(&me, |_, _, cx| cx.notify()));
             view.page = page;
             view
@@ -216,18 +245,37 @@ impl Brisa {
                         .child(DialogClose::new().trigger(|b| b.ghost().label(t!("prefs.cancel"))))
                         .child(
                             DialogAction::new().child(
-                                Button::new("settings-save")
-                                    .primary()
-                                    .label(t!("prefs.save")),
+                                div().debug_selector(|| "settings-save".into()).child(
+                                    Button::new("settings-save")
+                                        .primary()
+                                        .label(t!("prefs.save")),
+                                ),
                             ),
                         ),
                 )
         });
     }
 
-    /// „Bisher 0.42 Fr. diesen Monat“ (in the interface language).
+    /// „Bisher 0.42 Fr. diesen Monat“ (Claude, in the interface language).
     pub(crate) fn month_line(&self) -> SharedString {
-        t!("prefs.month", cost = ai::francs(self.ai.month_cost)).into()
+        let cost = self.month_usage(AiProvider::Claude).cost_chf;
+        t!("prefs.month", cost = ai::francs(cost)).into()
+    }
+
+    /// „Bisher 42 Anfragen über das Abo diesen Monat“ (Codex).
+    pub(crate) fn codex_month_line(&self) -> SharedString {
+        let n = self.month_usage(AiProvider::Codex).requests;
+        tn!("prefs.codex_month", n as usize).into()
+    }
+
+    fn month_usage(&self, provider: AiProvider) -> brisa_core::db::MonthUsage {
+        self.db
+            .as_ref()
+            .and_then(|db| {
+                db.month_usage(&ai::usage_month(provider, brisa_core::now()))
+                    .ok()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -309,6 +357,13 @@ impl SettingsView {
             keywords,
             priorities,
             budget,
+            provider: ai.provider(),
+            codex_model: ai.codex_model(),
+            codex_models: Vec::new(),
+            codex_login: Err(LoginProblem::Missing),
+            codex_home: None,
+            codex_month: SharedString::default(),
+            codex_refused: None,
             ask,
             update: settings.update.clone(),
             update_line: SharedString::default(),
@@ -323,6 +378,43 @@ impl SettingsView {
             sync_asked: false,
             _test_task: None,
         }
+    }
+
+    /// Where Codex keeps its sign-in: read it and the model list now.
+    pub(crate) fn set_codex_home(&mut self, home: Option<std::path::PathBuf>, month: SharedString) {
+        self.codex_models = match &home {
+            Some(h) => codex::models(h, &self.codex_model),
+            None => vec![codex::Model {
+                slug: self.codex_model.clone(),
+                name: self.codex_model.clone(),
+            }],
+        };
+        self.codex_login = match &home {
+            Some(h) => codex::auth::login_state(h)
+                .and_then(|()| self.codex_refused.clone().map_or(Ok(()), Err)),
+            None => Err(LoginProblem::Missing),
+        };
+        self.codex_home = home;
+        self.codex_month = month;
+    }
+
+    fn set_provider(&mut self, provider: AiProvider, cx: &mut Context<Self>) {
+        if self.provider != provider {
+            self.provider = provider;
+            self.test = Test::None;
+            if provider == AiProvider::Codex {
+                // Maybe signed in since the dialog opened.
+                let (home, month) = (self.codex_home.clone(), self.codex_month.clone());
+                self.set_codex_home(home, month);
+            }
+            cx.notify();
+        }
+    }
+
+    fn set_codex_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        self.codex_model = model.to_string();
+        self.test = Test::None;
+        cx.notify();
     }
 
     pub(crate) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -395,7 +487,10 @@ impl SettingsView {
             priorities: self.priorities.read(cx).value().trim().to_string(),
             budget_chf,
             categories: self.base.ai.categories.clone(),
+            ..self.base.ai.clone()
         };
+        ai.set_provider(self.provider);
+        ai.set_codex_model(&self.codex_model);
         for row in &self.categories {
             ai.set_category(&row.name, row.style, &row.focus.read(cx).value());
             ai.set_fold(&row.name, row.fold);
@@ -464,42 +559,61 @@ impl SettingsView {
         }
     }
 
-    /// „Verbindung testen“ with the typed key, else the saved one.
+    /// „Verbindung testen“: Claude with the typed key, else the saved one;
+    /// Codex with its sign-in and the model chosen here.
     fn test_connection(&mut self, cx: &mut Context<Self>) {
-        let typed = match self.typed_key(cx) {
-            Ok(k) => k,
-            Err(e) => {
-                self.test = Test::Failed(e);
-                cx.notify();
-                return;
-            }
+        let typed = match self.provider {
+            AiProvider::Claude => match self.typed_key(cx) {
+                Ok(k) => k,
+                Err(e) => {
+                    self.test = Test::Failed(e);
+                    cx.notify();
+                    return;
+                }
+            },
+            AiProvider::Codex => None,
         };
-        let Ok((keys, make, path)) = self.brisa.read_with(cx, |b, _| b.ai_parts()) else {
+        let Ok(parts) = self.brisa.read_with(cx, |b, _| b.ai_parts()) else {
             return;
         };
+        let (provider, model) = (self.provider, self.codex_model.clone());
         self.test = Test::Running;
         self.error = None;
         cx.notify();
         let job = cx.background_executor().spawn(async move {
-            let key = match typed {
-                Some(k) => k,
-                None => match keys.get() {
-                    Ok(Some(k)) => k,
-                    Ok(None) => return Err(t!("prefs.no_key_saved").to_string()),
-                    Err(e) => return Err(e),
+            let access = match provider {
+                AiProvider::Claude => Access::Key(match typed {
+                    Some(k) => k,
+                    None => match parts.keys.get() {
+                        Ok(Some(k)) => k,
+                        Ok(None) => return Err(t!("prefs.no_key_saved").to_string()),
+                        Err(e) => return Err(e),
+                    },
+                }),
+                AiProvider::Codex => match parts.codex_home {
+                    Some(home) => Access::Codex { home, model },
+                    None => return Err(LoginProblem::Missing.describe()),
                 },
             };
-            let provider = make(&key)?;
-            let db = Db::open(&path)?;
-            work::ping(&db, &*provider, brisa_core::now()).map_err(|e| e.describe())
+            let made = (parts.make)(&access)?;
+            let db = Db::open(&parts.db_path)?;
+            work::ping(&db, &*made, brisa_core::now()).map_err(|e| e.describe())
         });
         self._test_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.test = match result {
-                    Ok(()) => Test::Ok,
+                    Ok(()) => {
+                        this.codex_refused = None;
+                        Test::Ok
+                    }
                     Err(e) => Test::Failed(e),
                 };
+                if this.provider == AiProvider::Codex {
+                    // A renewal or a new sign-in shows at once.
+                    let (home, month) = (this.codex_home.clone(), this.codex_month.clone());
+                    this.set_codex_home(home, month);
+                }
                 cx.notify();
             });
         }));
@@ -574,6 +688,7 @@ impl SettingsView {
         if let Some(brisa) = self.brisa.upgrade() {
             let b = brisa.read(cx);
             self.month = b.month_line();
+            self.codex_month = b.codex_month_line();
             self.update_line = b.update_line();
         }
         // Messages in the old language would only confuse.
@@ -591,7 +706,7 @@ impl SettingsView {
             .unwrap_or(0);
         self.rerate = Rerate::Asking {
             articles,
-            cost: ai::estimate_chf(articles),
+            cost: (self.provider == AiProvider::Claude).then(|| ai::estimate_chf(articles)),
         };
         cx.notify();
     }
@@ -603,6 +718,15 @@ impl SettingsView {
             Err(e) => self.error = Some(e.into()),
         }
         cx.notify();
+    }
+}
+
+/// „nicht angemeldet …“ standing alone: „Nicht angemeldet …“.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -1159,6 +1283,137 @@ impl SettingsView {
 
     fn render_ai(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
+        let provider = div().flex().gap_1().children(AiProvider::ALL.map(|p| {
+            let active = self.provider == p;
+            let key = p.key();
+            div()
+                .debug_selector(move || format!("settings-provider-{key}"))
+                .child(
+                    Button::new(SharedString::from(format!("settings-provider-{key}")))
+                        .small()
+                        .label(p.label())
+                        .map(|b| if active { b.primary() } else { b.outline() })
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_provider(p, cx))),
+                )
+        }));
+        let access = match self.provider {
+            AiProvider::Claude => self.render_claude_key(&theme, cx),
+            AiProvider::Codex => self.render_codex(&theme, cx),
+        };
+        let rerate = match &self.rerate {
+            Rerate::None => div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "settings-rerate".into())
+                        .child(
+                            Button::new("settings-rerate")
+                                .label(t!("prefs.rerate_button"))
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_rerate(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("prefs.rerate_hint")),
+                ),
+            Rerate::Asking { articles, cost } => div()
+                .debug_selector(|| "settings-rerate-ask".into())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .bg(theme.secondary)
+                .child(match cost {
+                    Some(cost) => tn!(
+                        "prefs.rerate_ask",
+                        *articles,
+                        days = work::DAYS,
+                        cost = ai::francs(*cost)
+                    ),
+                    None => tn!("prefs.rerate_ask_codex", *articles, days = work::DAYS),
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-rerate-no")
+                                .ghost()
+                                .small()
+                                .label(t!("prefs.cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.rerate = Rerate::None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-rerate-yes")
+                                .primary()
+                                .small()
+                                .label(t!("prefs.rerate"))
+                                .disabled(*articles == 0)
+                                .on_click(cx.listener(|this, _, _, cx| this.rerate(cx))),
+                        ),
+                ),
+            Rerate::Done(n) => div()
+                .text_sm()
+                .text_color(theme.success)
+                .child(tn!("prefs.rerate_done", *n)),
+        };
+        let language = div().flex_1().child(field(
+            t!("prefs.target_language"),
+            Some(t!("prefs.target_language_hint").into()),
+            Input::new(&self.language).into_any_element(),
+            cx,
+        ));
+        let money = match self.provider {
+            AiProvider::Claude => div().w(px(200.)).child(field(
+                t!("prefs.budget"),
+                Some(self.month.clone()),
+                Input::new(&self.budget).into_any_element(),
+                cx,
+            )),
+            AiProvider::Codex => div().w(px(200.)).child(field(
+                t!("prefs.codex_usage"),
+                Some(self.codex_month.clone()),
+                div()
+                    .debug_selector(|| "settings-codex-usage".into())
+                    .py_1p5()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("prefs.codex_cost"))
+                    .into_any_element(),
+                cx,
+            )),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(field(
+                t!("prefs.provider_label"),
+                Some(t!("prefs.provider_hint").into()),
+                provider.into_any_element(),
+                cx,
+            ))
+            .children(access)
+            .child(div().flex().gap_4().child(language).child(money))
+            .child(section(t!("prefs.rerate"), cx))
+            .child(rerate)
+    }
+
+    /// Claude: the key field, its status and the way to the Console.
+    fn render_claude_key(
+        &mut self,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let (key_icon, key_text, key_color) = match (&self.test, self.has_key) {
             _ if self.no_keyring.is_some() => (
                 Lucide::CircleAlert,
@@ -1244,104 +1499,113 @@ impl SettingsView {
                         .on_click(|_, _, cx| cx.open_url(CONSOLE_URL)),
                 ),
             );
-        let rerate = match &self.rerate {
-            Rerate::None => div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_none()
-                        .debug_selector(|| "settings-rerate".into())
-                        .child(
-                            Button::new("settings-rerate")
-                                .label(t!("prefs.rerate_button"))
-                                .on_click(cx.listener(|this, _, _, cx| this.ask_rerate(cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("prefs.rerate_hint")),
-                ),
-            Rerate::Asking { articles, cost } => div()
-                .debug_selector(|| "settings-rerate-ask".into())
+        vec![field(
+            t!("prefs.key_label"),
+            Some(t!("prefs.key_hint", keyring = secret::keyring_name()).into()),
+            div()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p_3()
-                .rounded_md()
-                .bg(theme.secondary)
-                .child(tn!(
-                    "prefs.rerate_ask",
-                    *articles,
-                    days = work::DAYS,
-                    cost = ai::francs(*cost)
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            Button::new("settings-rerate-no")
-                                .ghost()
-                                .small()
-                                .label(t!("prefs.cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.rerate = Rerate::None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("settings-rerate-yes")
-                                .primary()
-                                .small()
-                                .label(t!("prefs.rerate"))
-                                .disabled(*articles == 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.rerate(cx))),
-                        ),
-                ),
-            Rerate::Done(n) => div()
-                .text_sm()
-                .text_color(theme.success)
-                .child(tn!("prefs.rerate_done", *n)),
+                .gap_1p5()
+                .child(key_row)
+                .child(key_status)
+                .into_any_element(),
+            cx,
+        )]
+    }
+
+    /// Codex: the sign-in as Codex left it, a test, the model.
+    fn render_codex(
+        &mut self,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let (icon, text, color) = match (&self.test, &self.codex_login) {
+            (Test::Running, _) => (
+                Lucide::KeyRound,
+                t!("prefs.testing").to_string(),
+                theme.muted_foreground,
+            ),
+            (Test::Ok, _) => (
+                Lucide::ShieldCheck,
+                t!("prefs.test_ok").to_string(),
+                theme.success,
+            ),
+            (Test::Failed(e), _) => (Lucide::CircleAlert, e.clone(), theme.danger),
+            (Test::None, Ok(())) => (
+                Lucide::ShieldCheck,
+                t!("prefs.codex_signed_in").to_string(),
+                theme.success,
+            ),
+            (Test::None, Err(problem)) => (
+                Lucide::CircleAlert,
+                capitalized(&problem.describe()),
+                theme.warning,
+            ),
         };
-        div()
+        let status = div()
             .flex()
-            .flex_col()
-            .gap_4()
-            .child(field(
-                t!("prefs.key_label"),
-                Some(t!("prefs.key_hint", keyring = secret::keyring_name()).into()),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(key_row)
-                    .child(key_status)
-                    .into_any_element(),
-                cx,
-            ))
+            .items_center()
+            .gap_3()
             .child(
                 div()
+                    .debug_selector(|| "settings-codex-status".into())
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .gap_4()
-                    .child(div().flex_1().child(field(
-                        t!("prefs.target_language"),
-                        Some(t!("prefs.target_language_hint").into()),
-                        Input::new(&self.language).into_any_element(),
-                        cx,
-                    )))
-                    .child(div().w(px(200.)).child(field(
-                        t!("prefs.budget"),
-                        Some(self.month.clone()),
-                        Input::new(&self.budget).into_any_element(),
-                        cx,
-                    ))),
+                    .items_center()
+                    .gap_1p5()
+                    .text_sm()
+                    .text_color(color)
+                    .child(div().flex_none().child(Icon::new(icon).size(px(14.))))
+                    .child(text),
             )
-            .child(section(t!("prefs.rerate"), cx))
-            .child(rerate)
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "settings-test".into())
+                    .child(
+                        Button::new("settings-test")
+                            .label(t!("prefs.test"))
+                            .loading(self.test == Test::Running)
+                            .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+                    ),
+            );
+        let models = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(self.codex_models.iter().map(|m| {
+                let active = self.codex_model == m.slug;
+                let slug = m.slug.clone();
+                let id = format!("settings-model-{slug}");
+                div()
+                    .debug_selector({
+                        let id = id.clone();
+                        move || id.clone()
+                    })
+                    .child(
+                        Button::new(SharedString::from(id))
+                            .small()
+                            .label(m.name.clone())
+                            .map(|b| if active { b.primary() } else { b.outline() })
+                            // The default says why it is one.
+                            .when(m.slug == brisa_core::settings::DEFAULT_CODEX_MODEL, |b| {
+                                b.tooltip(t!("prefs.codex_model_hint"))
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_codex_model(&slug, cx)),
+                            ),
+                    )
+            }));
+        vec![
+            field(
+                t!("prefs.codex_login"),
+                Some(t!("prefs.codex_hint").into()),
+                status.into_any_element(),
+                cx,
+            ),
+            field(t!("prefs.codex_model"), None, models.into_any_element(), cx),
+        ]
     }
 
     fn render_categories(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1438,9 +1702,10 @@ impl Render for SettingsView {
     }
 }
 
-/// What the settings need from the window for a key test.
-pub type AiParts = (
-    Arc<dyn secret::KeyStore>,
-    crate::view::ProviderFn,
-    std::path::PathBuf,
-);
+/// What the settings need from the window for a connection test.
+pub struct AiParts {
+    pub keys: Arc<dyn secret::KeyStore>,
+    pub make: crate::view::ProviderFn,
+    pub db_path: std::path::PathBuf,
+    pub codex_home: Option<std::path::PathBuf>,
+}

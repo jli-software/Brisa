@@ -11,8 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brisa_core::ai::check::Term;
+use brisa_core::ai::codex::LoginProblem;
 use brisa_core::ai::work::{self, Restyle, Stop};
-use brisa_core::ai::{self, AiError, JobState, Keep, Mark, Provider, Rating, Style};
+use brisa_core::ai::{
+    self, Access, AiError, AiProvider, JobState, Keep, Mark, Provider, Rating, Style,
+};
 use brisa_core::db::{Article, ArticleRow, Category, Db, Filter, ImageState, LIST_LIMIT, Source};
 use brisa_core::fetch::{Fetched, Kind};
 use brisa_core::html::Block;
@@ -58,8 +61,9 @@ const KEEP_LARGE: usize = 6;
 /// Fetches a URL; in tests a fake without network.
 pub type FetchFn = Arc<dyn Fn(&str, Kind) -> Result<Fetched, String> + Send + Sync>;
 
-/// Makes the AI provider for a key; in tests a fake.
-pub type ProviderFn = Arc<dyn Fn(&str) -> Result<Arc<dyn Provider>, String> + Send + Sync>;
+/// Makes the AI provider (from the key, or the Codex home and model); in
+/// tests a fake.
+pub type ProviderFn = Arc<dyn Fn(&Access) -> Result<Arc<dyn Provider>, String> + Send + Sync>;
 
 /// AI steps in one run at most (each one a few requests).
 const AI_STEPS: usize = 200;
@@ -82,6 +86,9 @@ pub struct Options {
     /// Where the AI key lives.
     pub keys: Arc<dyn KeyStore>,
     pub provider: ProviderFn,
+    /// The Codex home (`~/.codex`) with the sign-in for the ChatGPT
+    /// subscription; `None`: none on this system (tests: a temporary one).
+    pub codex_home: Option<PathBuf>,
     /// Whether and how Brisa updates itself.
     pub updates: Updates,
     /// Opens an address of „Weiterfragen“ (in tests: only writes down).
@@ -91,7 +98,10 @@ pub struct Options {
 /// What the AI is doing, for the status line and the reader.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AiState {
+    /// The AI can work: Claude has a key, or Codex is signed in.
     pub has_key: bool,
+    /// Codex chosen but not usable: why (shown instead of „no key“).
+    pub codex_login: Option<LoginProblem>,
     /// No keyring on this system (Linux without Secret Service): the
     /// explanation for the settings.
     pub no_keyring: Option<String>,
@@ -99,6 +109,9 @@ pub struct AiState {
     /// Overviews and automatic summaries still to do.
     pub open: usize,
     pub month_cost: f64,
+    /// Requests this month with the provider chosen now (Codex: shown
+    /// instead of francs).
+    pub month_requests: u64,
     /// Why it stopped (no key, invalid key, budget, …); `None`: fine.
     pub problem: Option<Stop>,
 }
@@ -205,6 +218,11 @@ pub struct Brisa {
     pub(crate) settings: Settings,
     keys: Arc<dyn KeyStore>,
     provider: ProviderFn,
+    pub(crate) codex_home: Option<PathBuf>,
+    /// The server refused the Codex sign-in (expired, not writable): the
+    /// time `auth.json` had then. Until it changes (`codex login`) or the
+    /// settings are saved, Brisa does not ask again.
+    codex_refused: Option<Option<std::time::SystemTime>>,
     pub(crate) ai: AiState,
     /// The article just opened: the AI does it first.
     ai_priority: Option<i64>,
@@ -349,6 +367,8 @@ impl Brisa {
             settings,
             keys: options.keys,
             provider: options.provider,
+            codex_home: options.codex_home,
+            codex_refused: None,
             ai: AiState {
                 has_key,
                 no_keyring,
@@ -369,6 +389,9 @@ impl Brisa {
             window: Some(window.window_handle()),
         };
         this.reload();
+        if this.settings.ai.provider() == AiProvider::Codex {
+            this.refresh_access();
+        }
         this.update_ai_status();
         this.start_sync(cx);
         if options.auto_refresh {
@@ -500,39 +523,91 @@ impl Brisa {
         if let Ok(s) = work::status(db, &self.settings.ai, brisa_core::now()) {
             self.ai.open = s.open;
             self.ai.month_cost = s.month_cost_chf;
+            self.ai.month_requests = s.month_requests;
         }
+    }
+
+    /// Whether the chosen provider can work: Claude has a key in the
+    /// keyring, Codex is signed in (`auth.json`, read without network).
+    pub(crate) fn refresh_access(&mut self) {
+        match self.settings.ai.provider() {
+            AiProvider::Claude => {
+                self.ai.codex_login = None;
+                self.ai.has_key =
+                    self.ai.no_keyring.is_none() && matches!(self.keys.get(), Ok(Some(_)));
+            }
+            AiProvider::Codex => {
+                let state = match &self.codex_home {
+                    Some(home) => ai::codex::auth::login_state(home),
+                    None => Err(LoginProblem::Missing),
+                };
+                self.ai.has_key = state.is_ok();
+                self.ai.codex_login = state.err();
+            }
+        }
+    }
+
+    /// When `auth.json` of Codex last changed (`None`: no file).
+    fn auth_time(&self) -> Option<std::time::SystemTime> {
+        let home = self.codex_home.as_ref()?;
+        std::fs::metadata(ai::codex::auth::auth_file(home))
+            .and_then(|m| m.modified())
+            .ok()
     }
 
     /// Starts the AI in the background, step by step, unless it runs: the
     /// running loop takes `ai_priority` with its next step.
     pub(crate) fn run_ai(&mut self, cx: &mut Context<Self>) {
+        if self.settings.ai.provider() == AiProvider::Codex
+            && !self.ai.has_key
+            && self.codex_refused != Some(self.auth_time())
+        {
+            // Maybe signed in meanwhile (`codex login`): one file read.
+            self.codex_refused = None;
+            self.refresh_access();
+            if self.ai.has_key {
+                self.ai.problem = None;
+            }
+        }
         if self.db.is_none() || !self.ai.has_key || self.ai.running {
             return;
         }
         self.ai.running = true;
         self.ai_retry_task = None;
         let path = self.db_path.clone();
-        let settings = self.settings.ai.clone();
         let keys = self.keys.clone();
         let make = self.provider.clone();
+        let codex_home = self.codex_home.clone();
         cx.notify();
         self.ai_task = Some(cx.spawn(async move |this, cx| {
             let mut provider: Option<Arc<dyn Provider>> = None;
+            // What the provider was made for: another choice in the
+            // settings makes a new one.
+            let mut made_for: Option<(AiProvider, String)> = None;
             let mut stop: Option<Stop> = None;
             for _ in 0..AI_STEPS {
-                let Ok(priority) = this.update(cx, |this, _| this.ai_priority.take()) else {
+                let Ok((priority, settings)) = this.update(cx, |this, _| {
+                    (this.ai_priority.take(), this.settings.ai.clone())
+                }) else {
                     return;
                 };
-                let (path, settings, keys, make, given) = (
-                    path.clone(),
-                    settings.clone(),
+                let wanted = (settings.provider(), settings.codex_model());
+                if made_for.as_ref() != Some(&wanted) {
+                    provider = None;
+                }
+                made_for = Some(wanted);
+                let (keys, make, given, home) = (
                     keys.clone(),
                     make.clone(),
                     provider.clone(),
+                    codex_home.clone(),
                 );
+                let path = path.clone();
                 let (made, result) = cx
                     .background_executor()
-                    .spawn(async move { ai_step(&path, given, &*keys, &make, &settings, priority) })
+                    .spawn(async move {
+                        ai_step(&path, given, &*keys, home, &make, &settings, priority)
+                    })
                     .await;
                 provider = made;
                 let report = match result {
@@ -583,6 +658,11 @@ impl Brisa {
         if stop == Some(Stop::NoKey) {
             self.ai.has_key = false;
         }
+        if let Some(Stop::Error(AiError::CodexLogin(problem))) = &stop {
+            self.ai.has_key = false;
+            self.ai.codex_login = Some(problem.clone());
+            self.codex_refused = Some(self.auth_time());
+        }
         self.ai.problem = stop;
         // An article opened while it was stopping: start again for it.
         if self.ai_priority.is_some() && self.ai.problem.is_none() {
@@ -624,7 +704,6 @@ impl Brisa {
     ) -> Result<(), String> {
         if let Some(key) = &key {
             self.keys.set(key)?;
-            self.ai.has_key = true;
         }
         let mut settings = settings;
         // The sync folder is set in its own section, not by this dialog.
@@ -638,7 +717,10 @@ impl Brisa {
             self.restyle_later = false;
         }
         self.settings = settings;
-        // A new key or other settings: try again from the start.
+        // A new key, another provider or other settings: try again from
+        // the start.
+        self.codex_refused = None;
+        self.refresh_access();
         self.ai.problem = None;
         self.ai_failures = 0;
         self.reload();
@@ -651,18 +733,19 @@ impl Brisa {
 
     pub(crate) fn remove_key(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         self.keys.delete()?;
-        self.ai.has_key = false;
+        self.refresh_access();
         self.ai.problem = None;
         cx.notify();
         Ok(())
     }
 
     pub(crate) fn ai_parts(&self) -> crate::prefs::AiParts {
-        (
-            self.keys.clone(),
-            self.provider.clone(),
-            self.db_path.clone(),
-        )
+        crate::prefs::AiParts {
+            keys: self.keys.clone(),
+            make: self.provider.clone(),
+            db_path: self.db_path.clone(),
+            codex_home: self.codex_home.clone(),
+        }
     }
 
     /// Articles „Neu einstufen“ would rate again.
@@ -1600,8 +1683,17 @@ impl Brisa {
     /// „KI: 12 offen · 0.42 Fr. diesen Monat“, or the problem; a click opens
     /// the settings.
     pub(crate) fn ai_status_text(&self) -> (SharedString, bool) {
-        let cost = ai::francs(self.ai.month_cost);
-        if self.ai.no_keyring.is_some() {
+        let codex = self.settings.ai.provider() == AiProvider::Codex;
+        if codex && !self.ai.has_key {
+            // Short: the page „KI“ says what is wrong and what to do.
+            return (t!("ai_status.codex_off").into(), true);
+        }
+        let cost = if codex {
+            t!("codex.subscription").to_string()
+        } else {
+            ai::francs(self.ai.month_cost)
+        };
+        if !codex && self.ai.no_keyring.is_some() {
             return (t!("ai_status.no_keyring").into(), true);
         }
         if !self.ai.has_key {
@@ -1619,10 +1711,13 @@ impl Brisa {
                 !waiting,
             );
         }
-        let text = match (self.ai.running, self.ai.open) {
-            (true, open) => t!("ai_status.working", open = open, cost = cost),
-            (false, 0) => t!("ai_status.done", cost = cost),
-            (false, open) => t!("ai_status.open", open = open, cost = cost),
+        let text = match (codex, self.ai.running, self.ai.open) {
+            (true, true, open) => t!("ai_status.codex_working", open = open),
+            (true, false, 0) => t!("ai_status.codex_done").into(),
+            (true, false, open) => t!("ai_status.codex_open", open = open),
+            (false, true, open) => t!("ai_status.working", open = open, cost = cost),
+            (false, false, 0) => t!("ai_status.done", cost = cost),
+            (false, false, open) => t!("ai_status.open", open = open, cost = cost),
         };
         (text.into(), false)
     }
@@ -2763,30 +2858,44 @@ impl Brisa {
 }
 
 /// One AI step on its own connection (background thread). Makes the
-/// provider from the key on the first step and hands it back for the next.
+/// provider (from the key, or the Codex home and model) on the first step
+/// and hands it back for the next.
 fn ai_step(
     path: &std::path::Path,
     provider: Option<Arc<dyn Provider>>,
     keys: &dyn KeyStore,
+    codex_home: Option<PathBuf>,
     make: &ProviderFn,
     settings: &AiSettings,
     priority: Option<i64>,
 ) -> (Option<Arc<dyn Provider>>, Result<work::StepReport, String>) {
+    let stopped = |stop: Stop| {
+        let report = work::StepReport {
+            stop: Some(stop),
+            ..Default::default()
+        };
+        (None, Ok(report))
+    };
     let provider = match provider {
         Some(p) => p,
         None => {
-            let key = match keys.get() {
-                Ok(Some(key)) => key,
-                Ok(None) => {
-                    let report = work::StepReport {
-                        stop: Some(Stop::NoKey),
-                        ..Default::default()
-                    };
-                    return (None, Ok(report));
-                }
-                Err(e) => return (None, Err(e)),
+            let access = match settings.provider() {
+                AiProvider::Claude => match keys.get() {
+                    Ok(Some(key)) => Access::Key(key),
+                    Ok(None) => return stopped(Stop::NoKey),
+                    Err(e) => return (None, Err(e)),
+                },
+                AiProvider::Codex => match codex_home {
+                    Some(home) => Access::Codex {
+                        home,
+                        model: settings.codex_model(),
+                    },
+                    None => {
+                        return stopped(Stop::Error(AiError::CodexLogin(LoginProblem::Missing)));
+                    }
+                },
             };
-            match make(&key) {
+            match make(&access) {
                 Ok(p) => p,
                 Err(e) => return (None, Err(e)),
             }
@@ -2800,6 +2909,15 @@ fn ai_step(
 /// The pause after the `failures`-th transient error in a row: what the
 /// API asks for (`retry-after`), at least 30 s doubling up to 15 min.
 fn retry_wait(stop: Option<&Stop>, failures: u32) -> Duration {
+    // The subscription's limit: wait until it is free again (it says when;
+    // up to a day), else as for other waits.
+    if let Some(Stop::Error(AiError::UsageLimit {
+        resets_at: Some(at),
+    })) = stop
+    {
+        let secs = (*at - brisa_core::now()).clamp(0, 24 * 3600) as u64 + 30;
+        return Duration::from_secs(secs).max(AI_RETRY);
+    }
     let asked = match stop {
         Some(Stop::Error(AiError::RateLimited { retry_after }))
         | Some(Stop::Error(AiError::Busy { retry_after, .. })) => *retry_after,

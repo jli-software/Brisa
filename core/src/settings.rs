@@ -32,6 +32,62 @@ pub const DEFAULT_BUDGET_CHF: f64 = 5.0;
 /// Highest budget the settings accept (a typo like 500 should not pass).
 pub const MAX_BUDGET_CHF: f64 = 100.0;
 
+/// The Codex model until the user picks another (0.10): the smallest one of
+/// the ChatGPT subscription.
+pub const DEFAULT_CODEX_MODEL: &str = "gpt-6-luna";
+
+/// Which AI prepares the articles (0.10). Per device: not every device has
+/// Codex signed in (decided 11.12.2026), so never in the sync folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum AiProvider {
+    /// Claude Haiku 5.5 with the API key from the keyring (paid per request).
+    #[default]
+    Claude,
+    /// The ChatGPT subscription through the sign-in of the Codex CLI
+    /// (unofficial, may break).
+    Codex,
+}
+
+impl AiProvider {
+    pub const ALL: [AiProvider; 2] = [AiProvider::Claude, AiProvider::Codex];
+
+    /// The name in `settings.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            AiProvider::Claude => "claude",
+            AiProvider::Codex => "codex",
+        }
+    }
+
+    /// Unknown or empty: Claude.
+    pub fn from_key(key: &str) -> Self {
+        match key.trim() {
+            "codex" => AiProvider::Codex,
+            _ => AiProvider::Claude,
+        }
+    }
+
+    /// Name for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            AiProvider::Claude => crate::t!("provider.claude"),
+            AiProvider::Codex => crate::t!("provider.codex"),
+        }
+    }
+}
+
+/// A model name as `settings.toml` may hold it: letters, digits, `.`, `-`,
+/// `_`, at most 64; anything else is dropped (the default applies).
+pub fn clean_model(name: &str) -> String {
+    let name = name.trim();
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if ok { name.to_string() } else { String::new() }
+}
+
 /// Longest „Worauf achten“ per category (it goes into every request).
 pub const MAX_FOCUS_CHARS: usize = 400;
 
@@ -363,6 +419,10 @@ pub struct AiSettings {
     /// Per category by its name: style and „Worauf achten“, only where they
     /// differ from the defaults.
     pub categories: BTreeMap<String, CategoryAi>,
+    /// [`AiProvider::key`]; empty: Claude. Per device (never synced).
+    pub provider: String,
+    /// The Codex model; empty: [`DEFAULT_CODEX_MODEL`]. Per device.
+    pub codex_model: String,
 }
 
 impl Default for AiSettings {
@@ -374,11 +434,43 @@ impl Default for AiSettings {
             priorities: String::new(),
             budget_chf: DEFAULT_BUDGET_CHF,
             categories: BTreeMap::new(),
+            provider: String::new(),
+            codex_model: String::new(),
         }
     }
 }
 
 impl AiSettings {
+    /// Which AI prepares the articles on this device.
+    pub fn provider(&self) -> AiProvider {
+        AiProvider::from_key(&self.provider)
+    }
+
+    pub fn set_provider(&mut self, provider: AiProvider) {
+        self.provider = match provider {
+            AiProvider::Claude => String::new(),
+            other => other.key().to_string(),
+        };
+    }
+
+    /// The Codex model on this device.
+    pub fn codex_model(&self) -> String {
+        match clean_model(&self.codex_model) {
+            m if m.is_empty() => DEFAULT_CODEX_MODEL.to_string(),
+            m => m,
+        }
+    }
+
+    /// Sets the Codex model; the default is kept as empty.
+    pub fn set_codex_model(&mut self, model: &str) {
+        let model = clean_model(model);
+        self.codex_model = if model == DEFAULT_CODEX_MODEL {
+            String::new()
+        } else {
+            model
+        };
+    }
+
     /// The target language as the AI reads it: the setting, or the
     /// interface's language by its own name.
     pub fn target(&self) -> String {
@@ -600,6 +692,12 @@ pub fn to_toml(settings: &Settings) -> String {
     if ai.budget_chf != defaults.budget_chf {
         table.insert("budget_chf".into(), ai.budget_chf.into());
     }
+    if ai.provider() != AiProvider::default() {
+        table.insert("provider".into(), ai.provider().key().into());
+    }
+    if !ai.codex_model.is_empty() {
+        table.insert("codex_model".into(), ai.codex_model.clone().into());
+    }
     let mut categories = toml::Table::new();
     for (name, c) in &ai.categories {
         let mut entry = toml::Table::new();
@@ -707,6 +805,10 @@ impl Settings {
             ai.budget_chf = DEFAULT_BUDGET_CHF;
         }
         ai.budget_chf = ai.budget_chf.min(MAX_BUDGET_CHF);
+        let provider = ai.provider();
+        ai.set_provider(provider);
+        let model = ai.codex_model.clone();
+        ai.set_codex_model(&model);
         // Through `set_category_all`: defaults and unknown styles drop out,
         // „Worauf achten“ gets its limits.
         let entries: Vec<(String, Style, String, bool)> = ai
@@ -984,5 +1086,29 @@ mod tests {
             ..AiSettings::default()
         };
         assert!(!english.is_german());
+    }
+
+    #[test]
+    fn anbieter_und_codex_modell() {
+        let mut s = Settings::default();
+        assert_eq!(s.ai.provider(), AiProvider::Claude);
+        assert_eq!(s.ai.codex_model(), DEFAULT_CODEX_MODEL);
+        s.ai.set_provider(AiProvider::Codex);
+        s.ai.set_codex_model("gpt-6.2-sol");
+        let text = to_toml(&s);
+        assert!(text.contains("provider = \"codex\""), "{text}");
+        assert!(text.contains("codex_model = \"gpt-6.2-sol\""), "{text}");
+        assert_eq!(parse(&text).unwrap(), s);
+        // Vorgaben stehen nicht in der Datei.
+        s.ai.set_provider(AiProvider::Claude);
+        s.ai.set_codex_model(DEFAULT_CODEX_MODEL);
+        assert_eq!(to_toml(&s), "");
+        // Von Hand Falsches: unbekannter Anbieter = Claude, kaputtes Modell = Vorgabe.
+        let s = parse("[ai]\nprovider = \"jev\"\ncodex_model = \"gpt 6; rm -rf\"\n").unwrap();
+        assert_eq!(s.ai.provider(), AiProvider::Claude);
+        assert_eq!(s.ai.codex_model, "");
+        assert_eq!(s.ai.codex_model(), DEFAULT_CODEX_MODEL);
+        assert_eq!(clean_model(" gpt-6-luna "), "gpt-6-luna");
+        assert_eq!(clean_model(&"x".repeat(65)), "");
     }
 }

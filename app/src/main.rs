@@ -105,11 +105,15 @@ fn network_fetch() -> view::FetchFn {
     Arc::new(move |url, kind| fetcher.as_ref().map_err(Clone::clone)?.fetch(url, kind))
 }
 
-/// The real AI provider: Claude Haiku 5.5 with the key from the keyring.
-fn claude_provider() -> view::ProviderFn {
-    Arc::new(|key: &str| {
-        let claude = brisa_core::ai::claude::Claude::new(key)?;
-        Ok(Arc::new(claude) as Arc<dyn brisa_core::ai::Provider>)
+/// The real AI provider: Claude Haiku 5.5 with the key from the keyring,
+/// or the ChatGPT subscription through the sign-in of the Codex CLI.
+fn real_provider() -> view::ProviderFn {
+    use brisa_core::ai::{Access, Provider, claude::Claude, codex::Codex};
+    Arc::new(|access: &Access| match access {
+        Access::Key(key) => Ok(Arc::new(Claude::new(key)?) as Arc<dyn Provider>),
+        Access::Codex { home, model } => {
+            Ok(Arc::new(Codex::new(home.clone(), model)?) as Arc<dyn Provider>)
+        }
     })
 }
 
@@ -123,8 +127,11 @@ fn ai_setup() -> (Arc<dyn brisa_core::secret::KeyStore>, view::ProviderFn) {
     if let Some(value) = std::env::var_os("BRISA_FAKE_AI") {
         let refuse = value.to_string_lossy().to_string();
         let keys = brisa_core::secret::MemoryKeyStore::with("sk-ant-fake-screenshot-0000");
-        let provider: view::ProviderFn = Arc::new(move |_: &str| {
+        let provider: view::ProviderFn = Arc::new(move |access: &brisa_core::ai::Access| {
             let mut fake = brisa_core::ai::fake::Fake::inventing();
+            if matches!(access, brisa_core::ai::Access::Codex { .. }) {
+                fake = fake.as_codex();
+            }
             if refuse == "schreibt" {
                 fake = fake.busy_on_reading();
             } else if !refuse.is_empty() && refuse != "1" {
@@ -136,7 +143,7 @@ fn ai_setup() -> (Arc<dyn brisa_core::secret::KeyStore>, view::ProviderFn) {
     }
     (
         Arc::new(brisa_core::secret::SystemKeyStore),
-        claude_provider(),
+        real_provider(),
     )
 }
 
@@ -239,6 +246,9 @@ fn main() {
                         settings_path,
                         keys,
                         provider,
+                        // `$CODEX_HOME`, else `~/.codex` (screenshots: a
+                        // temporary `CODEX_HOME` with a made-up sign-in).
+                        codex_home: brisa_core::ai::codex::auth::home(),
                         updates,
                         open,
                     },
