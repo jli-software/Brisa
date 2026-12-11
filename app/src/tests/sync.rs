@@ -171,8 +171,9 @@ fn fehlender_ordner_meldet_sich_nur_dort(cx: &mut TestAppContext) {
     let gone = dir.path().join("nicht-verbunden").join("Brisa");
     write_settings(
         dir.path(),
+        // A literal TOML string: Windows paths have backslashes.
         &format!(
-            "\n[sync]\nfolder = \"{}\"\ndevice = \"test-1234\"\n",
+            "\n[sync]\nfolder = '{}'\ndevice = \"test-1234\"\n",
             gone.display()
         ),
     );
