@@ -21,6 +21,9 @@ use crate::{html, links};
 
 /// Thumbnail for the list: a square, cut to fill.
 pub const SMALL_SIDE: u32 = 160;
+/// Tiles of the wall and the focus (0.10.0): at most this wide and high,
+/// aspect kept – a quarter of the memory of the reading size.
+pub const MEDIUM_SIDE: u32 = 480;
 /// Reading size: at most this wide (and high), aspect kept. The reader
 /// column is 640 px wide; 960 is sharp up to 150 % scaling.
 pub const LARGE_SIDE: u32 = 960;
@@ -223,6 +226,11 @@ impl Cache {
         self.dir.join(format!("{}-klein", hash(url)))
     }
 
+    /// Tile size of `url` (see [`ensure_medium`] for older images).
+    pub fn medium(&self, url: &str) -> PathBuf {
+        self.dir.join(format!("{}-mittel", hash(url)))
+    }
+
     /// Reading size of `url`.
     pub fn large(&self, url: &str) -> PathBuf {
         self.dir.join(format!("{}-gross", hash(url)))
@@ -326,7 +334,30 @@ pub fn store_article_image(cache: &Cache, url: &str, image: &DynamicImage) -> Re
         image.clone()
     };
     write_image(&cache.small(url), &small)?;
+    write_image(&cache.medium(url), &shrink(&large, MEDIUM_SIDE))?;
     write_image(&cache.large(url), &large)
+}
+
+/// At most `side` wide and high, aspect kept.
+fn shrink(image: &DynamicImage, side: u32) -> DynamicImage {
+    if image.width() > side || image.height() > side {
+        image.resize(side, side, image::imageops::FilterType::Triangle)
+    } else {
+        image.clone()
+    }
+}
+
+/// Makes the tile size of an image stored before 0.10.0 from its reading
+/// size. `Ok(true)`: made now; `Ok(false)`: there already or no image.
+pub fn ensure_medium(cache: &Cache, url: &str) -> Result<bool, String> {
+    let (medium, large) = (cache.medium(url), cache.large(url));
+    if medium.is_file() || !large.is_file() {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(&large).map_err(|e| crate::t!("image.unreadable", error = e))?;
+    let image = decode(&bytes, false)?;
+    write_image(&medium, &shrink(&image, MEDIUM_SIDE))?;
+    Ok(true)
 }
 
 /// Shrinks a source icon and writes it.
@@ -614,6 +645,25 @@ mod tests {
         assert_eq!((small.width(), small.height()), (SMALL_SIDE, SMALL_SIDE));
         let large = open(cache.large(url));
         assert_eq!((large.width(), large.height()), (96, 64));
+        assert!(cache.medium(url).is_file(), "Kachelgrösse");
+        // Ein Bild von vor 0.10.0 bekommt die Kachelgrösse nachträglich.
+        let big = DynamicImage::new_rgb8(1200, 600);
+        store_article_image(&cache, "https://a.example/gross.jpg", &big).unwrap();
+        std::fs::remove_file(cache.medium("https://a.example/gross.jpg")).unwrap();
+        assert_eq!(
+            ensure_medium(&cache, "https://a.example/gross.jpg"),
+            Ok(true)
+        );
+        let medium = open(cache.medium("https://a.example/gross.jpg"));
+        assert_eq!((medium.width(), medium.height()), (MEDIUM_SIDE, 240));
+        assert_eq!(
+            ensure_medium(&cache, "https://a.example/gross.jpg"),
+            Ok(false)
+        );
+        assert_eq!(
+            ensure_medium(&cache, "https://a.example/fehlt.jpg"),
+            Ok(false)
+        );
         assert!(cache.has_article_image(url));
         assert_eq!(cache.small(url), cache.small(url));
         assert_ne!(
@@ -625,7 +675,11 @@ mod tests {
         assert!(store_article_image(&cache, "https://a.example/t.png", &tiny).is_err());
         // Aufräumen behält, was noch gebraucht wird.
         store_icon(&cache, "https://a.example/favicon.ico", &tiny).unwrap();
-        assert_eq!(cache.prune(&[url.to_string()]), 1);
+        assert_eq!(
+            cache.prune(&[url.to_string()]),
+            4,
+            "Icon und das grosse Bild"
+        );
         assert!(cache.small(url).is_file());
         assert!(!cache.icon("https://a.example/favicon.ico").is_file());
     }

@@ -53,7 +53,7 @@ const IMAGE_STEPS: usize = 12;
 const KEEP_THUMBS: usize = 160;
 const KEEP_LARGE: usize = 6;
 /// Pictures of the wall: about two screens full.
-const KEEP_TILES: usize = 40;
+pub(crate) const KEEP_TILES: usize = 40;
 
 /// Fetches a URL; in tests a fake without network.
 pub type FetchFn = Arc<dyn Fn(&str, Kind) -> Result<Fetched, String> + Send + Sync>;
@@ -236,7 +236,10 @@ pub struct Brisa {
     thumbs: Entity<LruImages>,
     large: Entity<LruImages>,
     /// The pictures of the wall and the focus.
-    tiles: Entity<LruImages>,
+    pub(crate) tiles: Entity<LruImages>,
+    /// Tile sizes of older images being made, or made this start.
+    pub(crate) medium_task: Option<Task<()>>,
+    pub(crate) medium_done: bool,
     pruned: bool,
     reader_scroll: ScrollHandle,
     pub(crate) focus: FocusHandle,
@@ -397,6 +400,8 @@ impl Brisa {
             thumbs: cx.new(|cx| LruImages::new(KEEP_THUMBS, cx)),
             large: cx.new(|cx| LruImages::new(KEEP_LARGE, cx)),
             tiles: cx.new(|cx| LruImages::new(KEEP_TILES, cx)),
+            medium_task: None,
+            medium_done: false,
             pruned: false,
             reader_scroll: ScrollHandle::new(),
             focus,
@@ -431,6 +436,7 @@ impl Brisa {
             window: Some(window.window_handle()),
         };
         this.reload();
+        this.fill_medium(cx);
         if this.settings.ai.provider() == AiProvider::Codex {
             this.refresh_access();
         }
@@ -3186,7 +3192,7 @@ pub struct LruImages {
 }
 
 impl LruImages {
-    fn new(max: usize, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(max: usize, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
             for (_, item) in std::mem::take(&mut this.items) {
                 if let Some(Ok(image)) = item.get() {

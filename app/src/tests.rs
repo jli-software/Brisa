@@ -457,7 +457,7 @@ fn bilder_kommen_nach_sonst_themenbild(cx: &mut TestAppContext) {
     let cached = std::fs::read_dir(dir.path().join("bilder"))
         .unwrap()
         .count();
-    assert_eq!(cached, 3, "klein, gross, Icon");
+    assert_eq!(cached, 4, "klein, mittel, gross, Icon");
 
     // Lesebereich mit Bild, Abzeichen und Lesezeit.
     click(cx, "article-1");
@@ -488,7 +488,7 @@ fn bilder_kommen_nach_sonst_themenbild(cx: &mut TestAppContext) {
     let cached_again = std::fs::read_dir(dir.path().join("bilder"))
         .unwrap()
         .count();
-    assert_eq!(cached_again, 3);
+    assert_eq!(cached_again, 4);
 }
 
 #[gpui_kit::test]

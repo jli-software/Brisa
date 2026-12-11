@@ -206,11 +206,49 @@ impl Brisa {
         self.items = items_for(&self.entries, view, self.wall_columns);
         self.list_state.reset(self.items.len());
         let _ = old;
+        self.fill_medium(cx);
         if view == StartView::Focus && self.current.is_none() {
             self.step(1, cx);
         }
         self.reveal_cursor();
         cx.notify();
+    }
+
+    /// Images stored before 0.10.0 get their tile size, in the background
+    /// (once per start; new ones bring it along).
+    pub(crate) fn fill_medium(&mut self, cx: &mut Context<Self>) {
+        if self.medium_done || self.medium_task.is_some() || self.view_mode == StartView::List {
+            return;
+        }
+        let urls: Vec<String> = self
+            .articles
+            .iter()
+            .filter(|r| r.image_state == ImageState::Ok)
+            .filter_map(|r| r.image_url.clone())
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let cache = self.images.clone();
+        self.medium_task = Some(cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_spawn(async move {
+                    urls.iter()
+                        .filter(|u| brisa_core::images::ensure_medium(&cache, u) == Ok(true))
+                        .count()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.medium_task = None;
+                this.medium_done = true;
+                if made > 0 {
+                    // Tiles that fell back to the large image load anew.
+                    this.tiles =
+                        cx.new(|cx| crate::view::LruImages::new(crate::view::KEEP_TILES, cx));
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// The full sidebar in or out (stays on this device).
@@ -401,15 +439,27 @@ impl Brisa {
         let topic = row.topic;
         let fallback = move || topic_fill(topic, color);
         match (row.image_state, &row.image_url) {
-            (ImageState::Ok, Some(url)) => img(if large {
-                self.images.large(url)
-            } else {
-                self.images.small(url)
-            })
-            .size_full()
-            .object_fit(ObjectFit::Cover)
-            .with_fallback(fallback)
-            .into_any_element(),
+            // Tiles: the medium size; an image from before 0.10.0 without
+            // it shows large until `fill_medium` made it.
+            (ImageState::Ok, Some(url)) if large => {
+                let large = self.images.large(url);
+                img(self.images.medium(url))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(move || {
+                        img(large.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .with_fallback(fallback)
+                            .into_any_element()
+                    })
+                    .into_any_element()
+            }
+            (ImageState::Ok, Some(url)) => img(self.images.small(url))
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(fallback)
+                .into_any_element(),
             _ => fallback(),
         }
     }
