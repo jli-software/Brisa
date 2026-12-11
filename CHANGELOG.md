@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.10.0 – 2026-12-11
+
+The start view: news as bite-sized pieces to browse, sorted by the AI –
+urgent first, floods of one source bundled.
+
+- **Three views**, switched top right (or palette, settings): **Wand**
+  (wall of tiles: picture, kind, title, source), **Liste** (cards with
+  picture and one sentence, the reader beside them) and **Fokus** (one
+  article at a time, big, with ← → and story bars per band). Wand is the
+  default; the choice stays on the device.
+- **Bands:** Dringend (🔴 or actively exploited, last 7 days), Gerade eben
+  (last 3 hours, no revisions), Wichtig für dich (🟡, ⭐, priority high),
+  Was sonst noch war, Älter. Newest first within a band; a click on the
+  header closes a band.
+- **Bundles:** per band at most 3 articles of a source (its most important),
+  then „+N weitere von X, davon M dringend“. j/k stop on a bundle, Enter or
+  a click opens it. Dringend is never bundled. Search and a single source
+  still show everything in order.
+- **Priority per source** (right click on a source, card, tile or bundle,
+  or the palette): Hoch (never bundled, counts as important), Normal, Tief
+  (only the newest). Synced through `quellen.toml` (`priority = "high"` or
+  `"low"`, normal left out; `format = 1` stays).
+- **Detection:** „aktiv ausgenutzt“ by words in title and text (both
+  languages) and by the AI (new field `exploited` in the security
+  overview); revised advisories (Cisco `pubVersion`, MSRC `Revision`,
+  „Revised on“, „Updated:“) are marked and never count as „Gerade eben“.
+- **AI:** the overview also writes one sentence per article for the cards
+  (`gist_de`, both prompts, strict schema); it travels through the sync
+  folder like the other results.
+- **Sidebar** hidden by default: a slim rail with the main filters, add,
+  manage, refresh and settings; one click brings the full sidebar in (per
+  device).
+- **Pictures:** tiles use a new medium size (480 px); older images get it
+  in the background on the first start.
+- Database schema 7 (`sources.priority`, `articles.revised`, `exploited`,
+  `gist_de`); stored articles are checked for „aktiv ausgenutzt“ once.
+- **Tests:** bands, order and bundling with priority, display order,
+  detection, revised feeds, migration, priority sync, start view settings
+  per device, and UI tests for wall, rail, bundles with j/k/Enter, the
+  priority menu, focus and English. Sorting and bundling 3000 articles
+  takes ≈ 0.4 ms.
+
 ## 0.9.0 – 2026-12-11
 
 The ChatGPT subscription as second AI provider, through the sign-in of the

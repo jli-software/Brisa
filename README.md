@@ -6,13 +6,14 @@ with the JavaScript framework of the same name.
 
 ![Brisa](docs/screenshot.png)
 
+- A start view to browse: urgent first, what is new, what matters to you, the rest – as a wall of tiles, cards with the reader beside them, or one at a time (focus); floods of one source bundled, a priority per source
 - Your own sources (RSS/Atom) in your own categories: add a site by its address (Brisa finds the feed), rename, move, delete, OPML import and export
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
-- In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku; the provider is swappable, Codex login planned)
+- In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.8.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.10.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a title in your language and a rating –
@@ -319,6 +320,9 @@ On macOS Cmd replaces Ctrl.
   `BRISA_SHOT_ASK=1|<target>` (the menu of „Weiterfragen“),
   `BRISA_SHOT_SYNC=<folder>|1` (with `BRISA_SHOT_SETTINGS=allgemein`: the
   section „Sync-Ordner“; a folder is set up, so never a real cloud folder),
+  `BRISA_SHOT_VIEW=wand|liste|fokus`, `BRISA_SHOT_SIDEBAR=1`,
+  `BRISA_SHOT_BUNDLE=<source>` (opens its bundle), `BRISA_SHOT_READER=0`,
+  `BRISA_SHOT_MENU=x,y` (right click there: priority of a source),
   `BRISA_SHOT_ORIGINAL=1` and
   `BRISA_SHOT_SCROLL=<px>` show other views; `BRISA_FAKE_AI=1` uses
   invented AI answers without network (`BRISA_FAKE_AI=<title part>` declines
