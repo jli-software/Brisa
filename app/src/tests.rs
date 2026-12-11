@@ -13,7 +13,10 @@ use brisa_core::fetch::{Fetched, Kind};
 use brisa_core::images::Cache;
 use brisa_core::secret::{KeyStore, MemoryKeyStore};
 use brisa_core::topic::Topic;
-use gpui_kit::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, ClipboardItem, Entity, ExternalPaths, FileDropEvent, Modifiers,
+    TestAppContext, VisualTestContext, point, px,
+};
 
 use crate::view::{Brisa, FetchFn, Options, ProviderFn};
 use crate::{bind_keys, theme};
@@ -1298,7 +1301,9 @@ fn quelle_hinzufuegen_bearbeiten_loeschen(cx: &mut TestAppContext) {
     cx.simulate_input("news.example");
     cx.simulate_keystrokes("enter");
     wait_for(cx, "add-source-found");
-    click(cx, selector(format!("add-source-category-{ki}")));
+    // Der beste Feed ist angekreuzt; Kategorie über das Menü.
+    click(cx, "add-source-category-0");
+    click(cx, selector(format!("add-source-pick-0-{ki}")));
     click(cx, "add-source-ok");
     let id = cx.update(|_, cx| {
         let b = brisa.read(cx);
@@ -1571,3 +1576,105 @@ mod codex;
 mod language;
 mod start;
 mod sync;
+
+/// A site announcing two feeds: RSS (heise Security) and Atom (Simon
+/// Willison).
+fn two_feeds_fetch() -> FetchFn {
+    let base = fake_fetch();
+    Arc::new(move |url: &str, kind: Kind| match url {
+        "https://zwei.example/" => ok(
+            br#"<html><head><title>Zwei</title>
+<link rel="alternate" type="application/rss+xml" href="/rss.xml">
+<link rel="alternate" type="application/atom+xml" href="/atom.xml">
+</head><body></body></html>"#
+                .to_vec(),
+            "text/html",
+        ),
+        "https://zwei.example/rss.xml" => ok(testdaten("rss2.xml"), "application/rss+xml"),
+        "https://zwei.example/atom.xml" => ok(testdaten("atom.xml"), "application/atom+xml"),
+        _ => base(url, kind),
+    })
+}
+
+#[gpui_kit::test]
+fn einfuegen_findet_alle_feeds_der_seite(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window_with(dir.path(), two_feeds_fetch(), cx);
+    let before = cx.update(|_, cx| brisa.read(cx).sources.len());
+    // Cmd/Ctrl+V ausserhalb eines Feldes: die Adresse aus der Zwischenablage.
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("zwei.example".into())));
+    cx.simulate_keystrokes(&primary("v"));
+    wait_for(cx, "add-source-feed-0");
+    assert!(cx.debug_bounds("add-source-feed-1").is_some());
+    // Den zweiten dazu ankreuzen, beide hinzufügen.
+    click(cx, "add-source-feed-1");
+    click(cx, "add-source-ok");
+    cx.update(|window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(!window.has_active_dialog(cx), "Blatt zu");
+        let b = brisa.read(cx);
+        assert_eq!(b.sources.len(), before + 2);
+        for url in [
+            "https://zwei.example/rss.xml",
+            "https://zwei.example/atom.xml",
+        ] {
+            assert!(b.sources.iter().any(|s| s.url == url), "{url}");
+        }
+        assert!(b.status.contains("2 Quellen hinzugefügt"), "{}", b.status);
+    });
+
+    // Nochmals: beide sind schon da, nichts angekreuzt.
+    // Nach dem Ausblenden des Blattes: Fokus zurück im Fenster.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&primary("v"));
+    wait_for(cx, "add-source-feed-1");
+    click(cx, "add-source-ok");
+    wait_for(cx, "add-source-error");
+    cx.update(|_, cx| assert_eq!(brisa.read(cx).sources.len(), before + 2));
+}
+
+#[gpui_kit::test]
+fn opml_datei_ablegen_importiert(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window(dir.path(), cx);
+    let before = cx.update(|_, cx| brisa.read(cx).sources.len());
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdaten/quellen.opml");
+    let position = point(px(300.), px(300.));
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths([file].into_iter().collect()),
+    });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if cx.update(|_, cx| brisa.read(cx).sources.len()) > before {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        assert!(b.sources.len() > before, "{}", b.status);
+        assert!(b.categories.iter().any(|c| c.name == "Hersteller"));
+        assert!(
+            b.sources
+                .iter()
+                .any(|s| s.url == "https://cisco.example/advisories.xml")
+        );
+    });
+}
+
+#[test]
+fn adresse_aus_der_zwischenablage() {
+    use crate::manage::pasted_address;
+    assert_eq!(pasted_address(" golem.de \n").as_deref(), Some("golem.de"));
+    assert_eq!(
+        pasted_address("https://www.heise.de/").as_deref(),
+        Some("https://www.heise.de/")
+    );
+    assert_eq!(pasted_address("Ein ganzer Satz."), None);
+    assert_eq!(pasted_address("wort"), None);
+    assert_eq!(pasted_address(""), None);
+}

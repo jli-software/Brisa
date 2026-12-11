@@ -186,7 +186,7 @@ pub fn after_open(
                     })?;
                     // The check fetches in the background.
                     if std::env::var_os("BRISA_SHOT_ADD").is_some() {
-                        cx.background_executor().timer(Duration::from_secs(4)).await;
+                        cx.background_executor().timer(Duration::from_secs(6)).await;
                     }
                 }
                 _ => {}

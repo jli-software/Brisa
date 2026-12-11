@@ -15,6 +15,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -203,31 +204,6 @@ impl Brisa {
 
     /// „Hinzufügen“: the found source with its entries, then the list shows
     /// it and the AI and the images start.
-    pub(crate) fn add_found_source(
-        &mut self,
-        category_id: i64,
-        name: &str,
-        found: &Found,
-        cx: &mut Context<Self>,
-    ) -> Result<i64, String> {
-        let now = brisa_core::now();
-        let rules = self.settings.feeds.rules(now);
-        let (id, added) = discover::add(self.db_mut()?, category_id, name, found, rules, now)?;
-        let title = self
-            .db
-            .as_ref()
-            .and_then(|db| db.sources().ok())
-            .and_then(|s| s.into_iter().find(|s| s.id == id))
-            .map(|s| s.title)
-            .unwrap_or_default();
-        self.status = tn!("manage.source_added", added, title = title).into();
-        self.filter = Filter::Source(id);
-        self.sources_changed(cx);
-        self.load_images(cx);
-        self.run_ai(cx);
-        Ok(id)
-    }
-
     /// The read OPML file: new sources in, known ones skipped.
     pub(crate) fn finish_import(
         &mut self,
@@ -317,7 +293,7 @@ impl Brisa {
     }
 
     /// The category a new source goes to: the one looked at, else the first.
-    fn default_category(&self) -> Option<i64> {
+    pub(crate) fn default_category(&self) -> Option<i64> {
         match self.filter {
             Filter::Category(id) => Some(id),
             Filter::Source(id) => self
@@ -333,19 +309,29 @@ impl Brisa {
 
 // ---- „Quelle hinzufügen“ ----------------------------------------------------
 
-/// Where the check of the typed address stands.
+/// Where the search of the typed address stands.
 enum Probe {
     Idle,
     Checking,
-    Found(Box<Found>),
+    Found(Box<discover::Site>),
     Failed(String),
 }
+
+/// One found feed in the sheet: ticked, its category, already a source.
+#[derive(Clone)]
+struct Choice {
+    on: bool,
+    category: Option<i64>,
+    known: bool,
+}
+
+/// Entries per day from which a feed counts as a flood („viel“).
+const FLOOD_PER_DAY: f64 = 40.0;
 
 pub struct AddSourceView {
     brisa: WeakEntity<Brisa>,
     pub(crate) address: Entity<InputState>,
-    name: Entity<InputState>,
-    category: Option<i64>,
+    choices: Vec<Choice>,
     probe: Probe,
     error: Option<SharedString>,
     _task: Option<Task<()>>,
@@ -357,7 +343,7 @@ impl Brisa {
         self.open_add_source_with(None, window, cx);
     }
 
-    /// „Quelle hinzufügen“; with `address`: typed in and checked.
+    /// „Quelle hinzufügen“; with `address`: typed in and searched.
     pub(crate) fn open_add_source_with(
         &mut self,
         address: Option<&str>,
@@ -368,12 +354,11 @@ impl Brisa {
             return;
         }
         let brisa = cx.entity().downgrade();
-        let category = self.default_category();
-        let view = cx.new(|cx| AddSourceView::new(brisa, category, window, cx));
+        let view = cx.new(|cx| AddSourceView::new(brisa, window, cx));
         if let Some(address) = address {
             let address = address.to_string();
             let view = view.clone();
-            // After this update: the check reads Brisa.
+            // After this update: the search reads Brisa.
             window.defer(cx, move |window, cx| {
                 view.update(cx, |v, cx| {
                     v.address
@@ -389,8 +374,14 @@ impl Brisa {
                 address.update(cx, |s, cx| s.focus(window, cx));
             }
             let add = view.clone();
+            let chosen = view.read(cx).chosen();
+            let label = if chosen > 1 {
+                t!("manage.add_n", n = chosen).to_string()
+            } else {
+                t!("manage.add").to_string()
+            };
             dialog
-                .w(px(560.))
+                .w(px(600.))
                 .title(
                     div()
                         .flex()
@@ -406,35 +397,137 @@ impl Brisa {
                         .child(DialogClose::new().trigger(|b| b.ghost().label(t!("manage.cancel"))))
                         .child(
                             DialogAction::new().child(
-                                div().debug_selector(|| "add-source-ok".into()).child(
-                                    Button::new("add-source-ok")
-                                        .primary()
-                                        .label(t!("manage.add")),
-                                ),
+                                div()
+                                    .debug_selector(|| "add-source-ok".into())
+                                    .child(Button::new("add-source-ok").primary().label(label)),
                             ),
                         ),
                 )
         });
     }
+
+    /// Adds the chosen feeds; the window then shows the new source (one)
+    /// or its category (several).
+    pub(crate) fn add_found_sources(
+        &mut self,
+        feeds: &[(i64, &Found)],
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let now = brisa_core::now();
+        let rules = self.settings.feeds.rules(now);
+        let mut ids = Vec::new();
+        let mut articles = 0;
+        let mut failed = None;
+        for (category_id, found) in feeds {
+            match discover::add(
+                self.db_mut()?,
+                *category_id,
+                &found.title,
+                found,
+                rules,
+                now,
+            ) {
+                Ok((id, added)) => {
+                    ids.push((id, *category_id));
+                    articles += added;
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        if ids.is_empty() {
+            return Err(failed.unwrap_or_default());
+        }
+        match ids.as_slice() {
+            [(id, _)] => {
+                let title = feeds
+                    .first()
+                    .map(|(_, f)| f.title.clone())
+                    .unwrap_or_default();
+                self.status = tn!("manage.source_added", articles, title = title).into();
+                self.filter = Filter::Source(*id);
+            }
+            [(_, category), rest @ ..] => {
+                self.status = t!("manage.sources_added", n = ids.len(), articles = articles).into();
+                if rest.iter().all(|(_, c)| c == category) {
+                    self.filter = Filter::Category(*category);
+                }
+            }
+            [] => {}
+        }
+        self.sources_changed(cx);
+        self.load_images(cx);
+        self.run_ai(cx);
+        Ok(ids.len())
+    }
+
+    /// Cmd/Ctrl+V outside a text field: an address from the clipboard opens
+    /// „Quelle hinzufügen“ and searches it.
+    pub(crate) fn on_paste_address(
+        &mut self,
+        _: &crate::PasteAddress,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        match pasted_address(&text) {
+            Some(address) => self.open_add_source_with(Some(&address), window, cx),
+            None => self.open_add_source(window, cx),
+        }
+    }
+
+    /// A file dropped on the window: an OPML file is imported.
+    pub(crate) fn on_drop_files(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = paths.paths().iter().find(|p| is_opml(p)).cloned() else {
+            self.status = t!("manage.drop_opml_only").into();
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let folders = cx
+                .background_executor()
+                .spawn(async move { opml::read_file(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.finish_import(folders, cx));
+        })
+        .detach();
+    }
+}
+
+/// The clipboard text as an address: one line, no spaces, a dot or a
+/// scheme. Else `None` (a sentence, nothing).
+pub(crate) fn pasted_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    let one_word = !text.is_empty() && text.len() <= 2000 && !text.contains(char::is_whitespace);
+    (one_word && (text.contains('.') || text.contains("://"))).then(|| text.to_string())
+}
+
+/// An OPML file by its name (`.opml`, also `.xml` as some readers save it).
+fn is_opml(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("opml") || e.eq_ignore_ascii_case("xml"))
 }
 
 impl AddSourceView {
-    fn new(
-        brisa: WeakEntity<Brisa>,
-        category: Option<i64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(brisa: WeakEntity<Brisa>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(t!("manage.address")));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("manage.list_name")));
         let subscriptions = vec![cx.subscribe_in(
             &address,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                // Another address: check again.
+                // Another address: search again.
                 InputEvent::Change => {
                     if !matches!(this.probe, Probe::Idle | Probe::Checking) {
                         this.probe = Probe::Idle;
+                        this.choices.clear();
                         cx.notify();
                     }
                 }
@@ -447,8 +540,7 @@ impl AddSourceView {
         Self {
             brisa,
             address,
-            name,
-            category,
+            choices: Vec::new(),
             probe: Probe::Idle,
             error: None,
             _task: None,
@@ -456,7 +548,12 @@ impl AddSourceView {
         }
     }
 
-    /// Checks the typed address in the background.
+    /// How many feeds are ticked.
+    fn chosen(&self) -> usize {
+        self.choices.iter().filter(|c| c.on && !c.known).count()
+    }
+
+    /// Searches the typed address in the background.
     pub(crate) fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.address.read(cx).value().trim().to_string();
         if input.is_empty() {
@@ -468,52 +565,90 @@ impl AddSourceView {
             return;
         };
         self.probe = Probe::Checking;
+        self.choices.clear();
         self.error = None;
         cx.notify();
         let job = cx
             .background_executor()
-            .spawn(async move { discover::probe(&input, &*fetch) });
+            .spawn(async move { discover::discover(&input, &*fetch, brisa_core::now()) });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
-            let _ = this.update_in(cx, |this, window, cx| this.checked(result, window, cx));
+            let _ = this.update(cx, |this, cx| this.checked(result, cx));
         }));
     }
 
-    fn checked(
-        &mut self,
-        result: Result<Found, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn checked(&mut self, result: Result<discover::Site, String>, cx: &mut Context<Self>) {
         self.probe = match result {
-            Ok(found) => {
-                let title = found.title.clone();
-                self.name.update(cx, |n, cx| n.set_value(title, window, cx));
-                Probe::Found(Box::new(found))
+            Ok(site) => {
+                let (categories, fallback, known) = self
+                    .brisa
+                    .read_with(cx, |b, _| {
+                        let categories: Vec<(i64, String)> = b
+                            .categories
+                            .iter()
+                            .map(|c| (c.id, c.name.clone()))
+                            .collect();
+                        let known: Vec<String> =
+                            b.sources.iter().map(|s| same_feed(&s.url)).collect();
+                        (categories, b.default_category(), known)
+                    })
+                    .unwrap_or_default();
+                self.choices = site
+                    .feeds
+                    .iter()
+                    .map(|found| Choice {
+                        on: false,
+                        category: discover::suggest_category(found, &categories, fallback),
+                        known: known.contains(&same_feed(&found.url)),
+                    })
+                    .collect();
+                // The best new feed is ticked, the others wait; a flood
+                // only when there is nothing else.
+                let new = |flood: bool| {
+                    site.feeds.iter().zip(&self.choices).position(|(f, c)| {
+                        !c.known && flood == f.per_day.is_some_and(|d| d >= FLOOD_PER_DAY)
+                    })
+                };
+                if let Some(ix) = new(false).or_else(|| new(true)) {
+                    self.choices[ix].on = true;
+                }
+                Probe::Found(Box::new(site))
             }
             Err(e) => Probe::Failed(e),
         };
         cx.notify();
     }
 
-    /// Enter or „Hinzufügen“: checks first, adds once found; `true` closes.
+    /// Enter or „Hinzufügen“: searches first, adds the ticked feeds once
+    /// found; `true` closes.
     pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Probe::Found(found) = &self.probe else {
+        let Probe::Found(site) = &self.probe else {
             if !matches!(self.probe, Probe::Checking) {
                 self.check(window, cx);
             }
             return false;
         };
-        let Some(category) = self.category else {
-            self.error = Some(t!("manage.category_first").into());
+        let mut chosen = Vec::new();
+        for (found, choice) in site.feeds.iter().zip(&self.choices) {
+            if !choice.on || choice.known {
+                continue;
+            }
+            let Some(category) = choice.category else {
+                self.error = Some(t!("manage.category_first").into());
+                cx.notify();
+                return false;
+            };
+            chosen.push((category, found.clone()));
+        }
+        if chosen.is_empty() {
+            self.error = Some(t!("manage.choose_feed").into());
             cx.notify();
             return false;
-        };
-        let name = self.name.read(cx).value().to_string();
-        let found = found.clone();
+        }
+        let feeds: Vec<(i64, &Found)> = chosen.iter().map(|(c, f)| (*c, f)).collect();
         let added = self
             .brisa
-            .update(cx, |b, cx| b.add_found_source(category, &name, &found, cx));
+            .update(cx, |b, cx| b.add_found_sources(&feeds, cx));
         match added {
             Ok(Ok(_)) | Err(_) => true,
             Ok(Err(e)) => {
@@ -522,6 +657,45 @@ impl AddSourceView {
                 false
             }
         }
+    }
+
+    fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(choice) = self.choices.get_mut(ix).filter(|c| !c.known) {
+            choice.on = !choice.on;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn set_category(&mut self, ix: usize, category: i64, cx: &mut Context<Self>) {
+        if let Some(choice) = self.choices.get_mut(ix) {
+            choice.category = Some(category);
+            choice.on = !choice.known;
+            cx.notify();
+        }
+    }
+}
+
+/// A feed address without scheme, `www.` and closing slash: `http://x/feed/`
+/// and `https://www.x/feed` are the same source.
+fn same_feed(url: &str) -> String {
+    let url = url.trim();
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    url.strip_prefix("www.")
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// „≈ 3 pro Tag“, „1 pro Woche“, „ruhig“.
+fn rate_label(per_day: Option<f64>) -> String {
+    match per_day {
+        Some(d) if d >= 1.0 => t!("manage.per_day", n = d.round() as i64).to_string(),
+        Some(d) if d * 7.0 >= 1.0 => {
+            t!("manage.per_week", n = (d * 7.0).round() as i64).to_string()
+        }
+        Some(_) => t!("manage.rare").to_string(),
+        None => String::new(),
     }
 }
 
@@ -545,111 +719,103 @@ impl Render for AddSourceView {
             .child(
                 div().debug_selector(|| "add-source-check".into()).child(
                     Button::new("add-source-check")
-                        .label(t!("manage.check"))
+                        .icon(Lucide::Search)
+                        .label(t!("manage.search"))
                         .loading(checking)
                         .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
                 ),
             );
-        let result =
-            match &self.probe {
-                Probe::Idle => div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("manage.check_hint"))
-                    .into_any_element(),
-                Probe::Checking => div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("manage.checking"))
-                    .into_any_element(),
-                Probe::Failed(e) => div()
-                    .debug_selector(|| "add-source-failed".into())
-                    .flex()
-                    .gap_2()
-                    .p_2()
-                    .rounded_md()
-                    .bg(theme.danger.opacity(0.10))
-                    .text_color(theme.danger)
-                    .text_xs()
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(Icon::new(Lucide::CircleAlert).size(px(13.))),
-                    )
-                    .child(div().flex_1().min_w_0().child(e.clone()))
-                    .into_any_element(),
-                Probe::Found(found) => {
-                    let newest = found
-                        .feed
-                        .items
-                        .iter()
-                        .filter_map(|i| i.published)
-                        .max()
-                        .map(|t| t!("manage.newest", date = brisa_core::time::date_time(t)))
-                        .unwrap_or_default();
-                    let n = found.feed.items.len();
+        let note = |icon: Lucide, color: Hsla, text: SharedString, selector: &'static str| {
+            div()
+                .debug_selector(move || selector.into())
+                .flex()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(color.opacity(0.10))
+                .text_color(color)
+                .text_xs()
+                .child(div().flex_none().child(Icon::new(icon).size(px(14.))))
+                .child(div().flex_1().min_w_0().child(text))
+                .into_any_element()
+        };
+        let result = match &self.probe {
+            Probe::Idle => div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t!("manage.search_hint"))
+                .into_any_element(),
+            Probe::Checking => div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t!("manage.searching"))
+                .into_any_element(),
+            Probe::Failed(e) => note(
+                Lucide::CircleAlert,
+                theme.danger,
+                e.clone().into(),
+                "add-source-failed",
+            ),
+            Probe::Found(site) => {
+                let rows =
+                    site.feeds.iter().zip(&self.choices).enumerate().map(
+                        |(ix, (found, choice))| self.feed_row(ix, found, choice, &categories, cx),
+                    );
+                let login = site.login.iter().map(|name| {
                     div()
-                        .debug_selector(|| "add-source-found".into())
                         .flex()
+                        .items_center()
                         .gap_2()
-                        .p_2()
+                        .px_2()
+                        .py_1p5()
                         .rounded_md()
-                        .bg(theme.success.opacity(0.10))
-                        .text_xs()
+                        .text_color(theme.muted_foreground)
                         .child(
                             div()
                                 .flex_none()
-                                .text_color(theme.success)
-                                .child(Icon::new(Lucide::ShieldCheck).size(px(13.))),
+                                .child(Icon::new(Lucide::KeyRound).size(px(14.))),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(div().text_color(theme.foreground).child(
-                                    if found.from_page() {
-                                        t!("manage.found_on_page")
-                                    } else {
-                                        t!("manage.found")
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .text_color(theme.muted_foreground)
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(found.url.clone()),
-                                )
-                                .child(div().text_color(theme.muted_foreground).child(tn!(
-                                    "manage.entries",
-                                    n,
-                                    newest = newest
-                                ))),
-                        )
-                        .into_any_element()
-                }
-            };
-        let found = matches!(self.probe, Probe::Found(_));
-        let category_buttons = categories.iter().map(|(id, name)| {
-            let id = *id;
-            let active = self.category == Some(id);
-            div()
-                .debug_selector(move || format!("add-source-category-{id}"))
-                .child(
-                    Button::new(SharedString::from(format!("add-source-category-{id}")))
-                        .small()
-                        .label(name.clone())
-                        .map(|b| if active { b.primary() } else { b.outline() })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.category = Some(id);
-                            cx.notify();
-                        })),
-                )
-        });
+                        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                        .child(div().flex_none().text_xs().child(t!("manage.login_soon")))
+                });
+                div()
+                    .debug_selector(|| "add-source-found".into())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .pb_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(site.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tn!("manage.feeds_found", site.feeds.len())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("add-source-feeds")
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .children(rows)
+                            .children(login),
+                    )
+                    .into_any_element()
+            }
+        };
         div()
             .debug_selector(|| "add-source".into())
             .flex()
@@ -658,49 +824,171 @@ impl Render for AddSourceView {
             .text_sm()
             .child(address_row)
             .child(result)
-            .when(found, |d| {
+            .when_some(self.error.clone(), |d, e| {
+                d.child(note(
+                    Lucide::CircleAlert,
+                    theme.danger,
+                    e,
+                    "add-source-error",
+                ))
+            })
+    }
+}
+
+impl AddSourceView {
+    /// A found feed: tick, title and address, rate, category.
+    fn feed_row(
+        &self,
+        ix: usize,
+        found: &Found,
+        choice: &Choice,
+        categories: &[(i64, String)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let flood = found.per_day.is_some_and(|d| d >= FLOOD_PER_DAY);
+        let rate = rate_label(found.per_day);
+        let position = choice
+            .category
+            .and_then(|id| categories.iter().position(|(c, _)| *c == id));
+        let category_name = position
+            .map(|p| categories[p].1.clone())
+            .unwrap_or_else(|| t!("manage.category").to_string());
+        let color = crate::theme::category_color(position.unwrap_or(0), cx);
+        let view = cx.entity().downgrade();
+        let menu_categories = categories.to_vec();
+        let current = choice.category;
+        let host = found
+            .url
+            .split_once("://")
+            .map_or(found.url.as_str(), |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_string();
+        let check = if choice.known {
+            Icon::new(Lucide::Check)
+                .size(px(16.))
+                .text_color(theme.muted_foreground)
+                .into_any_element()
+        } else {
+            div()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if choice.on {
+                    theme.primary
+                } else {
+                    theme.border
+                })
+                .when(choice.on, |d| {
+                    d.bg(theme.primary).child(
+                        Icon::new(Lucide::Check)
+                            .size(px(12.))
+                            .text_color(theme.primary_foreground),
+                    )
+                })
+                .into_any_element()
+        };
+        div()
+            .id(SharedString::from(format!("add-source-feed-{ix}")))
+            .debug_selector(move || format!("add-source-feed-{ix}"))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .py_1p5()
+            .rounded_md()
+            .when(choice.on && !choice.known, |d| {
+                d.bg(theme.accent.opacity(0.5))
+            })
+            .when(!choice.known, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
+            })
+            .child(div().flex_none().child(check))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .when(choice.known, |d| d.text_color(theme.muted_foreground))
+                            .child(found.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(host),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(if flood {
+                        theme.warning
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .when(flood, |d| {
+                        d.child(Icon::new(Lucide::TriangleAlert).size(px(12.)))
+                    })
+                    .child(if choice.known {
+                        t!("manage.already_there").to_string()
+                    } else {
+                        rate
+                    }),
+            )
+            .when(!choice.known, |d| {
                 d.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
+                        .flex_none()
+                        .debug_selector(move || format!("add-source-category-{ix}"))
                         .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t!("manage.name")),
-                        )
-                        .child(Input::new(&self.name)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t!("manage.category")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1p5()
-                                .children(category_buttons),
+                            Button::new(SharedString::from(format!("add-source-category-{ix}")))
+                                .xsmall()
+                                .outline()
+                                .text_color(color)
+                                .label(category_name)
+                                .dropdown_caret(true)
+                                .dropdown_menu(move |menu, _, _| {
+                                    let mut menu = menu;
+                                    for (id, name) in &menu_categories {
+                                        let id = *id;
+                                        let view = view.clone();
+                                        let name = name.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::element(move |_, _| {
+                                                div()
+                                                    .debug_selector(move || {
+                                                        format!("add-source-pick-{ix}-{id}")
+                                                    })
+                                                    .child(name.clone())
+                                            })
+                                            .checked(current == Some(id))
+                                            .on_click(move |_, _, cx| {
+                                                let _ = view
+                                                    .update(cx, |v, cx| v.set_category(ix, id, cx));
+                                            }),
+                                        );
+                                    }
+                                    menu
+                                }),
                         ),
                 )
             })
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .debug_selector(|| "add-source-error".into())
-                        .p_2()
-                        .rounded_md()
-                        .bg(theme.danger.opacity(0.12))
-                        .text_color(theme.danger)
-                        .child(e),
-                )
-            })
+            .into_any_element()
     }
 }
 

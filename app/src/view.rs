@@ -3344,6 +3344,8 @@ impl Render for Brisa {
             .on_action(cx.listener(Self::on_export_opml))
             .on_action(cx.listener(Self::on_rerate))
             .on_action(cx.listener(Self::on_ask_ai))
+            .on_action(cx.listener(Self::on_paste_address))
+            .on_drop(cx.listener(Self::on_drop_files))
             .when(self.title_bar, |d| d.child(self.render_title_bar(cx)))
             .child(
                 div()

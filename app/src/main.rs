@@ -40,6 +40,7 @@ actions!(
         OpenPalette,
         FocusSearch,
         AddSource,
+        PasteAddress,
         ManageSources,
         AddCategory,
         ToggleTheme,
@@ -90,6 +91,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(primary!("k"), OpenPalette, ctx),
         KeyBinding::new(primary!("f"), FocusSearch, ctx),
         KeyBinding::new(primary!("n"), AddSource, ctx),
+        // In a text field Cmd/Ctrl+V pastes there.
+        KeyBinding::new(primary!("v"), PasteAddress, keys),
     ]);
 }
 
