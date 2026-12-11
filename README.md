@@ -455,5 +455,5 @@ answers. A file Brisa cannot use is left alone and named in the settings.
 ## License
 
 MIT, see `LICENSE`. Third-party components (GPUI and gpui-kit under
-Apache-2.0, Lucide icons under ISC, the fonts Inter and Noto Sans under the
+Apache-2.0, Phosphor icons under MIT, Lucide icons under ISC, the fonts Inter and Noto Sans under the
 SIL Open Font License) are listed in `THIRD-PARTY-LICENSES.md`.
