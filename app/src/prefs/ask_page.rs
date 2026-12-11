@@ -2,9 +2,9 @@
 //! mitgeben“, the question templates and own targets (name + address
 //! template; add, change, delete).
 
+use crate::icons::Ph;
 use brisa_core::ask::{self, AskSettings, CustomTarget};
 use brisa_core::t;
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
@@ -209,7 +209,7 @@ impl SettingsView {
                             Button::new(SharedString::from(format!("settings-ask-remove-{ix}")))
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(Lucide::Trash))
+                                .icon(Icon::new(Ph::Trash))
                                 .tooltip(t!("ask_page.remove"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if ix < this.ask.rows.len() {
@@ -278,7 +278,7 @@ impl SettingsView {
                         Button::new("settings-ask-add")
                             .small()
                             .outline()
-                            .icon(Icon::new(Lucide::Plus))
+                            .icon(Icon::new(Ph::Plus))
                             .label(t!("ask_page.add"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let new = row("", "", window, cx);
@@ -301,7 +301,7 @@ impl SettingsView {
             )
             .child(note(
                 "settings-ask-privacy",
-                Lucide::ShieldAlert,
+                Ph::ShieldWarning,
                 theme.warning,
                 t!("ask_page.privacy"),
             ))

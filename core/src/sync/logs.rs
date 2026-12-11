@@ -95,6 +95,9 @@ pub struct AiLine {
     /// The sentence for the card (stage 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gist_de: Option<String>,
+    /// The short title for tiles (stage 18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_de: Option<String>,
     /// Actively exploited, by the AI or the words (stage 9).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exploited: bool,
@@ -159,6 +162,10 @@ impl AiLine {
             rating: rating.map(|r| r.key().into()),
             reason_de: limit(self.reason_de, 2_000),
             gist_de: limit(self.gist_de, crate::ai::check::MAX_GIST_CHARS),
+            short_de: self
+                .short_de
+                .as_deref()
+                .and_then(crate::ai::check::short_line),
             exploited: self.exploited,
             topic: self.topic.map(|t| Topic::from_key(&t).key().into()),
             importance: match (style, self.importance.as_deref()) {
@@ -462,7 +469,7 @@ impl Logs {
                                 topic = COALESCE(?5, topic), importance = ?6, marks = ?7,
                                 ai_style = ?8, overview_state = 'done', overview_at = ?9,
                                 overview_tries = 0, gist_de = ?10,
-                                exploited = exploited OR ?11
+                                exploited = exploited OR ?11, short_de = ?12
                          WHERE id = ?1",
                         params![
                             id,
@@ -475,7 +482,8 @@ impl Logs {
                             line.style,
                             line.t,
                             line.gist_de,
-                            line.exploited
+                            line.exploited,
+                            line.short_de
                         ],
                     )
                     .map_err(fail)?;
@@ -521,7 +529,7 @@ impl Logs {
                 "SELECT s.url, a.guid, a.ai_style, a.title_de, a.rating, a.reason_de, a.topic,
                         a.importance, a.marks, a.overview_at, a.summary_state, a.summary_at,
                         a.assessment_de, a.glossary, a.reading_de, a.technical_de,
-                        a.gist_de, a.exploited
+                        a.gist_de, a.exploited, a.short_de
                  FROM articles a JOIN sources s ON s.id = a.source_id
                  WHERE a.overview_state = 'done' AND a.ai_style IS NOT NULL
                    AND (a.overview_at > ?1 OR (a.summary_state = 'done' AND a.summary_at > ?1))",
@@ -548,6 +556,7 @@ impl Logs {
                     marks: r.get(8)?,
                     gist_de: r.get(16)?,
                     exploited: r.get(17)?,
+                    short_de: r.get(18)?,
                     reading: summary_done
                         .then(|| -> rusqlite::Result<ReadingLine> {
                             Ok(ReadingLine {

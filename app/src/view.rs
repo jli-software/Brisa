@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::icons::Ph;
 use brisa_core::ai::check::Term;
 use brisa_core::ai::codex::LoginProblem;
 use brisa_core::ai::work::{self, Restyle, Stop};
@@ -19,13 +20,13 @@ use brisa_core::db::{Article, ArticleRow, Category, Db, Filter, ImageState, LIST
 use brisa_core::fetch::{Fetched, Kind};
 use brisa_core::html::Block;
 use brisa_core::images::{self, Cache};
+use brisa_core::mix::{self, Space};
 use brisa_core::refresh::{Plan, Summary};
 use brisa_core::secret::KeyStore;
 use brisa_core::settings::{AiSettings, Settings, StartView};
 use brisa_core::start::{self as bands, BundleKey, Entry};
 use brisa_core::topic::Topic;
 use brisa_core::{t, tn};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -123,15 +124,52 @@ struct Snapshot {
     articles: Vec<ArticleRow>,
     folded: Vec<ai::Folded>,
     entries: Vec<Entry>,
+    /// „Dringend“: cards with something unread (the number on its button).
+    urgent: usize,
+    info: SpaceInfo,
 }
 
-/// What the list shows: the filter, the search words, the folded
-/// categories and the bands and bundles the user opened or closed.
+/// What a space knows beyond its articles.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpaceInfo {
+    /// „Das Wichtigste“: articles of the last 7 days („15 von 212“).
+    pub of: usize,
+    /// Article id → the sources of the same message (its own first), if
+    /// more than one reports it.
+    pub sources: HashMap<i64, Vec<String>>,
+    /// „Dringend“: exploited vulnerabilities that do not concern the user,
+    /// and the category most of them are in.
+    pub elsewhere: usize,
+    pub elsewhere_category: Option<i64>,
+}
+
+impl SpaceInfo {
+    fn note(&mut self, rows: &[ArticleRow], picks: &[mix::Pick]) {
+        for p in picks {
+            if p.sources(rows) < 2 {
+                continue;
+            }
+            let mut names: Vec<String> = Vec::new();
+            for r in std::iter::once(p.row).chain(p.also.iter().copied()) {
+                let name = &rows[r].source_title;
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            self.sources.insert(rows[p.row].id, names);
+        }
+    }
+}
+
+/// What the list shows: the space (or the sidebar's filter), the search
+/// words, the folded categories, the bundles the user opened and the mix.
 struct View<'a> {
+    space: Option<Space>,
     filter: Filter,
     query: &'a str,
     open: &'a [i64],
     start: &'a bands::Open,
+    mix: &'a mix::MixSettings,
 }
 
 /// The search field's placeholder, in the interface language.
@@ -142,28 +180,75 @@ pub(crate) fn search_placeholder() -> String {
 fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
     let fail = |e: brisa_core::db::DbError| t!("error.database", error = e);
     let now = brisa_core::now();
-    let filter = view.filter;
-    let mut articles = db.search(filter, view.query, LIST_LIMIT).map_err(fail)?;
-    let keep = match filter {
-        Filter::Mine => Keep::Mine,
-        Filter::Important => Keep::Important,
-        Filter::Mark(mark) => Keep::Mark(mark),
-        Filter::All | Filter::Category(_) | Filter::Source(_) => Keep::All,
+    let searching = !view.query.trim().is_empty();
+    // Everything of late: „Dringend“ counts on every space, and the three
+    // spaces across all categories mix from it.
+    let mut all = db.search(Filter::All, "", LIST_LIMIT).map_err(fail)?;
+    ai::arrange(&mut all, Keep::All, ai, now);
+    let urgent = mix::urgent(&all, now);
+    let mut info = SpaceInfo::default();
+    let mut folded = Vec::new();
+    let picked = |picks: &[mix::Pick]| -> Vec<ArticleRow> {
+        picks.iter().map(|p| all[p.row].clone()).collect()
     };
-    ai::arrange(&mut articles, keep, ai, now);
-    // Searching or looking at one source: everything found shows, in
-    // order, without bands and bundles.
-    let whole = !view.query.trim().is_empty() || matches!(filter, Filter::Source(_));
-    let folded = if whole {
-        Vec::new()
-    } else {
-        ai::fold(&mut articles, ai, view.open)
-    };
-    let rules = bands::Rules::default();
-    let entries = if whole {
-        bands::flat(&articles, now, &rules)
-    } else {
-        bands::arrange(&articles, now, view.start, &rules)
+    let (articles, entries) = match (view.space, searching) {
+        (Some(Space::Top), false) => {
+            let top = mix::top(&all, now, view.mix);
+            info.of = top.of;
+            info.note(&all, &top.picks);
+            let rows = picked(&top.picks);
+            let entries = bands::flat(&rows);
+            (rows, entries)
+        }
+        (Some(Space::Urgent), false) => {
+            info.note(&all, &urgent.cards);
+            info.elsewhere = urgent.elsewhere;
+            info.elsewhere_category = urgent.elsewhere_category;
+            let rows = picked(&urgent.cards);
+            let entries = bands::flat(&rows);
+            (rows, entries)
+        }
+        (Some(Space::Light), false) => {
+            let rows: Vec<ArticleRow> = mix::light(&all, now, ai)
+                .into_iter()
+                .map(|ix| all[ix].clone())
+                .collect();
+            let order: Vec<usize> = (0..rows.len()).collect();
+            let entries = bands::by_day(&rows, &order, now);
+            (rows, entries)
+        }
+        (space, _) => {
+            let filter = match space {
+                Some(Space::Category(id)) => Filter::Category(id),
+                Some(_) => Filter::All,
+                None => view.filter,
+            };
+            let keep = match filter {
+                Filter::Mine => Keep::Mine,
+                Filter::Important => Keep::Important,
+                Filter::Mark(mark) => Keep::Mark(mark),
+                Filter::All | Filter::Category(_) | Filter::Source(_) => Keep::All,
+            };
+            let mut rows = if !searching && filter == Filter::All {
+                all
+            } else {
+                let mut rows = db.search(filter, view.query, LIST_LIMIT).map_err(fail)?;
+                ai::arrange(&mut rows, keep, ai, now);
+                rows
+            };
+            // Searching or looking at one source: everything found shows,
+            // in order, nothing bundled.
+            let whole = searching || matches!(filter, Filter::Source(_));
+            if !whole {
+                folded = ai::fold(&mut rows, ai, view.open);
+            }
+            let entries = if whole {
+                bands::flat(&rows)
+            } else {
+                bands::arrange(&rows, now, view.start, &bands::Rules::default())
+            };
+            (rows, entries)
+        }
     };
     let (articles, entries) = bands::in_display_order(articles, entries);
     Ok(Snapshot {
@@ -175,6 +260,8 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
         articles,
         folded,
         entries,
+        urgent: urgent.unread,
+        info,
     })
 }
 
@@ -195,6 +282,18 @@ pub struct Brisa {
     /// „Nicht jetzt“: no question until the next start or style change.
     pub(crate) restyle_later: bool,
     pub(crate) filter: Filter,
+    /// With the filter „Alle“: the space across all categories
+    /// (Wichtigste, Leicht, Dringend); `None`: the sidebar's „Alle“. See
+    /// [`Brisa::space`].
+    pub(crate) cross: Option<Space>,
+    /// „Dringend“: the number on its button.
+    pub(crate) urgent: usize,
+    /// What the space knows beyond its articles.
+    pub(crate) info: SpaceInfo,
+    /// „Mischung“ is open (see `crate::spaces`).
+    pub(crate) mix_panel: Option<crate::spaces::MixPanel>,
+    /// The focus went past its last card: „Du bist durch“.
+    pub(crate) focus_done: bool,
     /// The search field above the list (Ctrl+F) and what is in it.
     pub(crate) search: Entity<InputState>,
     pub(crate) query: String,
@@ -375,6 +474,11 @@ impl Brisa {
             restyles: Vec::new(),
             restyle_later: false,
             filter: Filter::All,
+            cross: Some(Space::Top),
+            urgent: 0,
+            info: SpaceInfo::default(),
+            mix_panel: None,
+            focus_done: false,
             search,
             query: String::new(),
             open_folds: Vec::new(),
@@ -459,10 +563,12 @@ impl Brisa {
             return;
         };
         let view = View {
+            space: self.space(),
             filter: self.filter,
             query: &self.query,
             open: &self.open_folds,
             start: &self.start_open,
+            mix: &self.settings.mix,
         };
         match load(db, view, &self.settings.ai) {
             Ok(s) => {
@@ -474,6 +580,8 @@ impl Brisa {
                 self.articles = s.articles;
                 self.folded = s.folded;
                 self.entries = s.entries;
+                self.urgent = s.urgent;
+                self.info = s.info;
             }
             Err(e) => self.status = e.into(),
         }
@@ -964,6 +1072,10 @@ impl Brisa {
 
     pub(crate) fn select_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
+        if filter == Filter::All {
+            self.cross = None;
+        }
+        self.focus_done = false;
         self.reload();
         self.list_state.scroll_to(ListOffset::default());
         cx.notify();
@@ -1070,9 +1182,10 @@ impl Brisa {
         }
         self.selected = Some(ix);
         self.bundle_cursor = None;
-        // On the wall a click opens the reader beside it; the focus
-        // pages without it.
-        if self.view_mode == StartView::Wall {
+        self.focus_done = false;
+        // On the wall (and in „Leicht“, „Dringend“) a click opens the
+        // reader beside it; the focus pages without it.
+        if self.layout().reader_beside() {
             self.reader_open = true;
         }
         self.show_original = false;
@@ -1254,7 +1367,11 @@ impl Brisa {
         if TextSelection::has_selection(window, cx) {
             TextSelection::clear(window, cx);
             cx.notify();
-        } else if self.reader_open && self.view_mode != StartView::List {
+        } else if self.mix_panel.is_some() {
+            self.mix_panel = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else if self.reader_open && self.layout() != crate::start::Layout::List {
             self.reader_open = false;
             cx.notify();
         } else {
@@ -1337,7 +1454,7 @@ impl Brisa {
 
     // ---- Rendering ----------------------------------------------------------
 
-    fn filter_title(&self) -> String {
+    pub(crate) fn filter_title(&self) -> String {
         match self.filter {
             Filter::All => t!("nav.all_articles").into(),
             Filter::Mine => t!("nav.mine").into(),
@@ -1497,7 +1614,7 @@ impl Brisa {
                     source: false,
                     warning: None,
                     lead: Some(
-                        Icon::new(Lucide::Flame)
+                        Icon::new(Ph::Flame)
                             .xsmall()
                             .text_color(cx.theme().danger)
                             .into_any_element(),
@@ -1518,7 +1635,7 @@ impl Brisa {
                         source: false,
                         warning: None,
                         lead: Some(
-                            Icon::new(Lucide::Star)
+                            Icon::new(Ph::Star)
                                 .xsmall()
                                 .text_color(cx.theme().warning)
                                 .into_any_element(),
@@ -1614,7 +1731,7 @@ impl Brisa {
                     Button::new("open-manage")
                         .ghost()
                         .small()
-                        .icon(Icon::new(Lucide::Rss).text_color(cx.theme().muted_foreground))
+                        .icon(Icon::new(Ph::Rss).text_color(cx.theme().muted_foreground))
                         .label(t!("nav.manage_sources"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.open_manage(false, window, cx)),
@@ -1644,7 +1761,7 @@ impl Brisa {
                             Button::new("hide-sidebar")
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(Lucide::PanelLeftClose))
+                                .icon(Icon::new(Ph::SidebarSimple))
                                 .tooltip(t!("start.sidebar_hide"))
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                         ),
@@ -1661,7 +1778,7 @@ impl Brisa {
                             Button::new("add-source")
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(Lucide::Plus))
+                                .icon(Icon::new(Ph::Plus))
                                 .tooltip(t!("nav.add_source", key = crate::shortcut("n")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_add_source(window, cx)
@@ -1673,7 +1790,7 @@ impl Brisa {
                             Button::new("open-settings")
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(Lucide::Settings))
+                                .icon(Icon::new(Ph::GearSix))
                                 .tooltip(t!("nav.settings", key = crate::shortcut(",")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_settings(window, cx)
@@ -1820,7 +1937,7 @@ impl Brisa {
                     div()
                         .flex_none()
                         .pt(px(2.))
-                        .child(Icon::new(Lucide::Sparkles).size(px(12.))),
+                        .child(Icon::new(Ph::Sparkle).size(px(12.))),
                 )
                 .child(div().flex_1().min_w_0().child(text)),
         )
@@ -1848,7 +1965,7 @@ impl Brisa {
                     div()
                         .flex_none()
                         .pt(px(2.))
-                        .child(Icon::new(Lucide::FolderSync).size(px(12.))),
+                        .child(Icon::new(Ph::CloudCheck).size(px(12.))),
                 )
                 .child(div().flex_1().min_w_0().child(t!("sync_status.problem"))),
         )
@@ -1884,13 +2001,39 @@ impl Brisa {
 
     /// Above the start view: what it shows, how many unread, the search
     /// and the switch Wand · Liste · Fokus.
+    /// On top: the row of spaces, how many, the search, the view switch,
+    /// „Mischung“.
     fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let unread = self.filter_unread();
-        let searching = !self.query.trim().is_empty();
-        let switch = self.render_view_switch(cx);
+        let searching = self.searching();
+        let switch = (!matches!(
+            self.layout(),
+            crate::start::Layout::Light | crate::start::Layout::Urgent
+        ))
+        .then(|| self.render_view_switch(cx));
+        let spaces = self.render_spaces(cx);
+        let mix = self.render_mix_button(cx);
+        let note = if searching {
+            let n = self.articles.len();
+            if n >= LIST_LIMIT {
+                t!("list.over_hits", n = LIST_LIMIT)
+            } else {
+                tn!("list.hits", n)
+            }
+        } else if let Some(note) = self.top_note() {
+            note
+        } else if unread > 0
+            && self
+                .space()
+                .is_some_and(|s| matches!(s, Space::Category(_)))
+        {
+            t!("list.unread", n = unread)
+        } else {
+            String::new()
+        };
         let theme = cx.theme();
         div()
-            .h(px(52.))
+            .h(px(56.))
             .flex_none()
             .flex()
             .items_center()
@@ -1898,42 +2041,20 @@ impl Brisa {
             .px_4()
             .border_b_1()
             .border_color(theme.border)
+            .child(spaces)
             .child(
                 div()
                     .flex_none()
-                    .max_w(px(260.))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .debug_selector(|| "list-title".into())
-                    .child(self.filter_title()),
-            )
-            .child(
-                div()
-                    .flex_none()
+                    .debug_selector(|| "list-note".into())
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(if searching {
-                        let n = self.articles.len();
-                        if n >= LIST_LIMIT {
-                            t!("list.over_hits", n = LIST_LIMIT)
-                        } else {
-                            tn!("list.hits", n)
-                        }
-                    } else if unread > 0 {
-                        t!("list.unread", n = unread)
-                    } else {
-                        String::new()
-                    }),
+                    .child(note),
             )
-            .child(div().flex_1())
             .child(
                 div()
                     .debug_selector(|| "search".into())
                     .flex_none()
-                    .w(px(280.))
+                    .w(px(220.))
                     .child(
                         Input::new(&self.search).small().cleanable(true).prefix(
                             Icon::new(IconName::Search)
@@ -1942,7 +2063,8 @@ impl Brisa {
                         ),
                     ),
             )
-            .child(switch)
+            .children(switch)
+            .children(mix)
             .into_any_element()
     }
 
@@ -1960,18 +2082,21 @@ impl Brisa {
             } else {
                 (t!("list.empty"), t!("list.empty_hint"))
             };
-            empty_state(title, hint, cx).into_any_element()
-        } else if self.view_mode == StartView::Focus {
+            self.render_space_empty(cx)
+                .unwrap_or_else(|| empty_state(title, hint, cx).into_any_element())
+        } else if self.layout() == crate::start::Layout::Focus {
             self.render_focus(cx)
         } else {
             self.render_entries(cx)
         };
         let folds = self.render_folds(cx);
         let question = self.restyle_question().map(|q| self.render_restyle(q, cx));
-        let wall = self.view_mode != StartView::List;
+        let wall = self.layout() != crate::start::Layout::List;
+        let mix = self.render_mix_panel(cx);
         let theme = cx.theme();
         div()
             .debug_selector(|| "content".into())
+            .relative()
             .when_some(width, |d, w| d.w(px(w)).flex_none())
             .when(width.is_none(), |d| d.flex_1().min_w_0())
             .h_full()
@@ -1991,6 +2116,7 @@ impl Brisa {
             .children(question)
             .children(folds)
             .child(body)
+            .children(mix)
             .into_any_element()
     }
 
@@ -2101,7 +2227,7 @@ impl Brisa {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .child(
-                        Icon::new(Lucide::Sparkles)
+                        Icon::new(Ph::Sparkle)
                             .size(px(14.))
                             .text_color(theme.primary),
                     )
@@ -2268,7 +2394,7 @@ impl Brisa {
             .font_weight(FontWeight::BOLD)
             .map(|d| {
                 if info.star {
-                    d.child(Icon::new(Lucide::Star).size(px(12.)))
+                    d.child(Icon::new(Ph::Star).size(px(12.)))
                 } else {
                     d.child(div().size(px(7.)).rounded_full().bg(info.color))
                 }
@@ -2340,7 +2466,7 @@ impl Brisa {
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.muted_foreground)
-                        .child(Icon::new(Lucide::Cpu).size(px(12.)))
+                        .child(Icon::new(Ph::Cpu).size(px(12.)))
                         .child(t!("reader.technical")),
                 )
                 .child(
@@ -2378,7 +2504,7 @@ impl Brisa {
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.muted_foreground)
-                        .child(Icon::new(Lucide::BookOpen).size(px(12.)))
+                        .child(Icon::new(Ph::BookOpen).size(px(12.)))
                         .child(t!("reader.glossary")),
                 )
                 .children(info.glossary.iter().enumerate().map(|(i, t)| {
@@ -2425,7 +2551,7 @@ impl Brisa {
                         div()
                             .flex_none()
                             .pt(px(3.))
-                            .child(Icon::new(Lucide::Flame).size(px(13.))),
+                            .child(Icon::new(Ph::Flame).size(px(13.))),
                     )
                 })
                 .child(
@@ -2575,7 +2701,7 @@ impl Brisa {
                     .text_sm()
                     .italic()
                     .text_color(theme.muted_foreground)
-                    .child(Icon::new(Lucide::Languages).size(px(14.)))
+                    .child(Icon::new(Ph::Translate).size(px(14.)))
                     .child(if own {
                         t!("reader.version_pending_own")
                     } else {
@@ -2649,7 +2775,7 @@ impl Brisa {
                 Button::new("reading-toggle")
                     .outline()
                     .small()
-                    .icon(Icon::new(Lucide::Languages))
+                    .icon(Icon::new(Ph::Translate))
                     .label(match (self.show_original, own) {
                         (true, true) => t!("reader.toggle_own"),
                         (true, false) => t!("reader.toggle_version"),
@@ -3062,14 +3188,14 @@ fn render_blocks(sel: &Sel, content: &str, color: Hsla, cx: &App) -> Vec<AnyElem
 }
 
 /// The icon of a news mark.
-pub(crate) fn mark_icon(mark: Mark) -> Lucide {
+pub(crate) fn mark_icon(mark: Mark) -> Ph {
     match mark {
-        Mark::NewModel => Lucide::BrainCircuit,
-        Mark::Feature => Lucide::Puzzle,
-        Mark::Research => Lucide::FlaskConical,
-        Mark::Security => Lucide::ShieldAlert,
-        Mark::Business => Lucide::Coins,
-        Mark::Law => Lucide::Scale,
+        Mark::NewModel => Ph::Brain,
+        Mark::Feature => Ph::PuzzlePiece,
+        Mark::Research => Ph::Flask,
+        Mark::Security => Ph::ShieldWarning,
+        Mark::Business => Ph::Coins,
+        Mark::Law => Ph::Scales,
     }
 }
 
@@ -3114,7 +3240,7 @@ pub(crate) fn news_marks(ix: usize, row: &ArticleRow, cx: &App) -> Vec<AnyElemen
                 .gap_1()
                 .text_color(color)
                 .font_weight(FontWeight::BOLD)
-                .child(Icon::new(Lucide::Star).size(px(12.)))
+                .child(Icon::new(Ph::Star).size(px(12.)))
                 .when(row.marks.len() < 2, |d| d.child(t!("nav.important")))
                 .into_any_element(),
         );
@@ -3126,20 +3252,20 @@ pub(crate) fn news_marks(ix: usize, row: &ArticleRow, cx: &App) -> Vec<AnyElemen
     out
 }
 
-/// The Lucide symbol of a topic.
-pub(crate) fn topic_icon(topic: Topic) -> Lucide {
+/// The symbol of a topic.
+pub(crate) fn topic_icon(topic: Topic) -> Ph {
     match topic {
-        Topic::Ransomware => Lucide::LockKeyhole,
-        Topic::Phishing => Lucide::MailWarning,
-        Topic::Malware => Lucide::Bug,
-        Topic::Leak => Lucide::DatabaseZap,
-        Topic::Outage => Lucide::CloudOff,
-        Topic::Vulnerability => Lucide::ShieldAlert,
-        Topic::Ai => Lucide::Sparkles,
-        Topic::Hardware => Lucide::Cpu,
-        Topic::Security => Lucide::Shield,
-        Topic::Microsoft => Lucide::Cloud,
-        Topic::News => Lucide::Newspaper,
+        Topic::Ransomware => Ph::LockKey,
+        Topic::Phishing => Ph::EnvelopeSimple,
+        Topic::Malware => Ph::Bug,
+        Topic::Leak => Ph::Database,
+        Topic::Outage => Ph::CloudSlash,
+        Topic::Vulnerability => Ph::ShieldWarning,
+        Topic::Ai => Ph::Sparkle,
+        Topic::Hardware => Ph::Cpu,
+        Topic::Security => Ph::Shield,
+        Topic::Microsoft => Ph::Cloud,
+        Topic::News => Ph::Newspaper,
     }
 }
 
@@ -3299,12 +3425,12 @@ impl Render for Brisa {
             self.render_rail(cx)
         };
         let top = self.render_top_bar(cx);
-        let main: Vec<AnyElement> = match self.view_mode {
-            StartView::List => vec![
+        let main: Vec<AnyElement> = match self.layout() {
+            crate::start::Layout::List => vec![
                 self.render_content(Some(crate::start::LIST_WIDTH), cx),
                 self.render_reader(cx),
             ],
-            StartView::Wall | StartView::Focus => {
+            _ => {
                 let mut main = vec![self.render_content(None, cx)];
                 if self.reader_open && self.current.is_some() {
                     main.push(self.render_reader_panel(cx));

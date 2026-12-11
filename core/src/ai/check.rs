@@ -16,6 +16,10 @@ use crate::topic::Topic;
 
 /// Longest title Brisa keeps.
 pub const MAX_TITLE_CHARS: usize = 300;
+/// Longest short title for a tile (the prompt asks for at most 8 words).
+pub const MAX_SHORT_CHARS: usize = 120;
+/// Words of a short title at most; longer ones are not used.
+pub const MAX_SHORT_WORDS: usize = 12;
 /// Longest reason (one sentence).
 pub const MAX_REASON_CHARS: usize = 400;
 /// Longest gist for a card (the prompt asks for at most 20 words).
@@ -39,6 +43,9 @@ pub const MAX_READING_CHARS: usize = 30_000;
 pub struct Overview {
     pub id: i64,
     pub title: String,
+    /// The short title for tiles and „Leicht“ (stage 18); `None` if missing
+    /// or too long – the interface shortens the title then.
+    pub short: Option<String>,
     /// How the article was graded – depends on the style of its category.
     pub grade: Grade,
     pub reason: String,
@@ -97,6 +104,8 @@ pub struct Reading {
 struct RawItem {
     id: i64,
     title_de: String,
+    #[serde(default)]
+    short_de: Option<String>,
     #[serde(default)]
     rating: Option<String>,
     #[serde(default)]
@@ -340,6 +349,7 @@ fn entry(item: &RawItem, style: Style) -> Option<Overview> {
     Some(Overview {
         id: item.id,
         title: line(&item.title_de, MAX_TITLE_CHARS, false)?,
+        short: item.short_de.as_deref().and_then(short_line),
         grade,
         reason: line(&item.reason_de, MAX_REASON_CHARS, false)?,
         topic: Topic::ALL
@@ -352,6 +362,11 @@ fn entry(item: &RawItem, style: Style) -> Option<Overview> {
             .and_then(|g| line(g, MAX_GIST_CHARS, false)),
         exploited: style == Style::Security && item.exploited == Some(true),
     })
+}
+
+/// A short title: one line, at most [`MAX_SHORT_WORDS`] words.
+pub fn short_line(text: &str) -> Option<String> {
+    line(text, MAX_SHORT_CHARS, false).filter(|s| s.split_whitespace().count() <= MAX_SHORT_WORDS)
 }
 
 /// Text without control characters and doubled spaces; `None` if it is
@@ -457,6 +472,26 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Grosse Strasse");
         assert_eq!(items[0].reason, "Gross");
+    }
+
+    #[test]
+    fn kurztitel_wird_geprueft() {
+        let long = "ein ".repeat(MAX_SHORT_WORDS + 1);
+        let json = format!(
+            r#"{{"articles":[
+              {{"id":1,"title_de":"t","short_de":"  OpenAI zeigt\n GPT-6.3 Astra ","rating":"info","reason_de":"r","topic":"ai"}},
+              {{"id":2,"title_de":"t","short_de":"{long}","rating":"info","reason_de":"r","topic":"ai"}},
+              {{"id":3,"title_de":"t","short_de":"","rating":"info","reason_de":"r","topic":"ai"}},
+              {{"id":4,"title_de":"t","rating":"info","reason_de":"r","topic":"ai"}}
+            ]}}"#
+        );
+        let items = overview(&json, &[1, 2, 3, 4], Style::Security).unwrap();
+        assert_eq!(items.len(), 4, "ohne Kurztitel bleibt der Eintrag gültig");
+        assert_eq!(
+            items[0].short.as_deref(),
+            Some("OpenAI zeigt GPT-6.3 Astra")
+        );
+        assert!(items[1..].iter().all(|i| i.short.is_none()));
     }
 
     #[test]

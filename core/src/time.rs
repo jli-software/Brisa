@@ -40,6 +40,38 @@ pub fn clock(ts: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Calendar days between `ts` and `now` in local time: `0` today, `1`
+/// yesterday (never negative).
+pub fn days_ago(ts: i64, now: i64) -> i64 {
+    match (local(ts), local(now)) {
+        (Some(a), Some(b)) => (b.date_naive() - a.date_naive()).num_days().max(0),
+        _ => ((now - ts) / 86_400).max(0),
+    }
+}
+
+/// The heading of a day in „Leicht“: `Heute`, `Gestern`, else the weekday
+/// and date (`Dienstag, 08.12.`).
+pub fn day_label(days: i64, now: i64) -> String {
+    match days {
+        0 => crate::t!("time.today").into(),
+        1 => crate::t!("time.yesterday").into(),
+        _ => local(now - days * 86_400)
+            .map(|d| {
+                let weekday = match d.weekday() {
+                    chrono::Weekday::Mon => crate::t!("time.monday"),
+                    chrono::Weekday::Tue => crate::t!("time.tuesday"),
+                    chrono::Weekday::Wed => crate::t!("time.wednesday"),
+                    chrono::Weekday::Thu => crate::t!("time.thursday"),
+                    chrono::Weekday::Fri => crate::t!("time.friday"),
+                    chrono::Weekday::Sat => crate::t!("time.saturday"),
+                    chrono::Weekday::Sun => crate::t!("time.sunday"),
+                };
+                format!("{weekday}, {}", d.format(crate::t!("time.format_day")))
+            })
+            .unwrap_or_default(),
+    }
+}
+
 fn local(ts: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_opt(ts, 0).single()
 }
@@ -75,6 +107,17 @@ mod tests {
         assert!(old.ends_with("Jun"), "{old}");
         let text = date_time(1_800_000_000);
         assert!(text.contains("Jan 2027, "), "{text}");
+    }
+
+    #[test]
+    fn tage_zurueck() {
+        let now = 1_784_000_000;
+        assert_eq!(days_ago(now, now), 0);
+        assert_eq!(days_ago(now + 999, now), 0);
+        assert_eq!(days_ago(now - 3 * 86_400, now), 3);
+        assert_eq!(day_label(0, now), "Heute");
+        assert_eq!(day_label(1, now), "Gestern");
+        assert!(day_label(3, now).contains(", "), "{}", day_label(3, now));
     }
 
     #[test]

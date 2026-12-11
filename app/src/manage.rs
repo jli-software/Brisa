@@ -6,13 +6,13 @@
 //! change goes to the database and the window reloads. Deleting asks first
 //! and takes the articles with their AI results and images along.
 
+use crate::icons::Ph;
 use brisa_core::db::{Db, Filter};
 use brisa_core::discover::{self, Found};
 use brisa_core::opml;
 use brisa_core::settings::Settings;
 use brisa_core::sources::Priority;
 use brisa_core::{t, tn};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -132,7 +132,10 @@ impl Brisa {
         let new = brisa_core::db::clean_name(name)?;
         let old = self.db_mut()?.rename_category(id, &new)?;
         if old != new {
-            self.change_settings(|s| s.ai.rename_category(&old, &new))?;
+            self.change_settings(|s| {
+                s.ai.rename_category(&old, &new);
+                s.mix.rename(&old, &new);
+            })?;
         }
         self.sources_changed(cx);
         Ok(())
@@ -388,7 +391,7 @@ impl Brisa {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(Icon::new(Lucide::Rss).size(px(18.)))
+                        .child(Icon::new(Ph::Rss).size(px(18.)))
                         .child(t!("manage.add_source")),
                 )
                 .child(view.clone())
@@ -720,13 +723,13 @@ impl Render for AddSourceView {
             .child(
                 div().debug_selector(|| "add-source-check".into()).child(
                     Button::new("add-source-check")
-                        .icon(Lucide::Search)
+                        .icon(Ph::MagnifyingGlass)
                         .label(t!("manage.search"))
                         .loading(checking)
                         .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
                 ),
             );
-        let note = |icon: Lucide, color: Hsla, text: SharedString, selector: &'static str| {
+        let note = |icon: Ph, color: Hsla, text: SharedString, selector: &'static str| {
             div()
                 .debug_selector(move || selector.into())
                 .flex()
@@ -753,7 +756,7 @@ impl Render for AddSourceView {
                 .child(t!("manage.searching"))
                 .into_any_element(),
             Probe::Failed(e) => note(
-                Lucide::CircleAlert,
+                Ph::WarningCircle,
                 theme.danger,
                 e.clone().into(),
                 "add-source-failed",
@@ -772,11 +775,7 @@ impl Render for AddSourceView {
                         .py_1p5()
                         .rounded_md()
                         .text_color(theme.muted_foreground)
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(Icon::new(Lucide::KeyRound).size(px(14.))),
-                        )
+                        .child(div().flex_none().child(Icon::new(Ph::Key).size(px(14.))))
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                         .child(div().flex_none().text_xs().child(t!("manage.login_soon")))
                 });
@@ -826,12 +825,7 @@ impl Render for AddSourceView {
             .child(address_row)
             .child(result)
             .when_some(self.error.clone(), |d, e| {
-                d.child(note(
-                    Lucide::CircleAlert,
-                    theme.danger,
-                    e,
-                    "add-source-error",
-                ))
+                d.child(note(Ph::WarningCircle, theme.danger, e, "add-source-error"))
             })
     }
 }
@@ -866,7 +860,7 @@ impl AddSourceView {
             .trim_end_matches('/')
             .to_string();
         let check = if choice.known {
-            Icon::new(Lucide::Check)
+            Icon::new(Ph::Check)
                 .size(px(16.))
                 .text_color(theme.muted_foreground)
                 .into_any_element()
@@ -885,7 +879,7 @@ impl AddSourceView {
                 })
                 .when(choice.on, |d| {
                     d.bg(theme.primary).child(
-                        Icon::new(Lucide::Check)
+                        Icon::new(Ph::Check)
                             .size(px(12.))
                             .text_color(theme.primary_foreground),
                     )
@@ -942,9 +936,7 @@ impl AddSourceView {
                     } else {
                         theme.muted_foreground
                     })
-                    .when(flood, |d| {
-                        d.child(Icon::new(Lucide::TriangleAlert).size(px(12.)))
-                    })
+                    .when(flood, |d| d.child(Icon::new(Ph::Warning).size(px(12.))))
                     .child(if choice.known {
                         t!("manage.already_there").to_string()
                     } else {
@@ -1069,7 +1061,7 @@ impl Brisa {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(Icon::new(Lucide::Rss).size(px(18.)))
+                        .child(Icon::new(Ph::Rss).size(px(18.)))
                         .child(t!("manage.title")),
                 )
                 .child(view.clone())
@@ -1376,7 +1368,7 @@ impl ManageView {
 /// A small icon button.
 fn icon_button(
     id: String,
-    icon: Lucide,
+    icon: Ph,
     tooltip: &'static str,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -1512,7 +1504,7 @@ impl ManageView {
                 .text_color(theme.muted_foreground)
                 .hover(|s| s.bg(theme.secondary))
                 .on_click(cx.listener(|this, _, window, cx| this.start_new_category(window, cx)))
-                .child(Icon::new(Lucide::Plus).size(px(14.)))
+                .child(Icon::new(Ph::Plus).size(px(14.)))
                 .child(t!("manage.add_category"))
                 .into_any_element(),
         };
@@ -1552,7 +1544,7 @@ impl ManageView {
                     )
                     .child(icon_button(
                         "manage-import".into(),
-                        Lucide::FileUp,
+                        Ph::FileArrowUp,
                         t!("manage.import_opml"),
                         true,
                         cx.listener(|this, _, window, cx| {
@@ -1561,7 +1553,7 @@ impl ManageView {
                     ))
                     .child(icon_button(
                         "manage-export".into(),
-                        Lucide::FileDown,
+                        Ph::FileArrowDown,
                         t!("manage.export_opml"),
                         true,
                         cx.listener(|this, _, _, cx| {
@@ -1589,7 +1581,7 @@ impl ManageView {
             .flex_none()
             .child(
                 Input::new(&self.address)
-                    .prefix(Icon::new(Lucide::Plus).size(px(14.)))
+                    .prefix(Icon::new(Ph::Plus).size(px(14.)))
                     .cleanable(false),
             );
         let Some((position, category)) = categories
@@ -1640,21 +1632,21 @@ impl ManageView {
                 )
                 .child(icon_button(
                     format!("manage-up-{id}"),
-                    Lucide::ArrowUp,
+                    Ph::ArrowUp,
                     t!("manage.up"),
                     position > 0,
                     cx.listener(move |this, _, _, cx| this.move_category(id, true, cx)),
                 ))
                 .child(icon_button(
                     format!("manage-down-{id}"),
-                    Lucide::ArrowDown,
+                    Ph::ArrowDown,
                     t!("manage.down"),
                     position < last,
                     cx.listener(move |this, _, _, cx| this.move_category(id, false, cx)),
                 ))
                 .child(icon_button(
                     format!("manage-rename-{id}"),
-                    Lucide::Pencil,
+                    Ph::PencilSimple,
                     t!("manage.rename"),
                     true,
                     cx.listener(move |this, _, window, cx| {
@@ -1663,7 +1655,7 @@ impl ManageView {
                 ))
                 .child(icon_button(
                     format!("manage-delete-{id}"),
-                    Lucide::Trash,
+                    Ph::Trash,
                     t!("manage.delete_ask"),
                     true,
                     cx.listener(move |this, _, _, cx| this.ask_delete_category(id, cx)),
@@ -1761,8 +1753,8 @@ impl ManageView {
             line = format!("{line} · {}", interval_label(m));
         }
         let priority = match source.priority {
-            Priority::High => Some((Lucide::ArrowUp, theme.warning)),
-            Priority::Low => Some((Lucide::ArrowDown, theme.muted_foreground)),
+            Priority::High => Some((Ph::ArrowUp, theme.warning)),
+            Priority::Low => Some((Ph::ArrowDown, theme.muted_foreground)),
             Priority::Normal => None,
         };
         let group = SharedString::from(format!("manage-tile-{sid}"));
@@ -1836,7 +1828,7 @@ impl ManageView {
                     .group_hover(group, |s| s.opacity(1.))
                     .child(icon_button(
                         format!("manage-edit-{sid}"),
-                        Lucide::Pencil,
+                        Ph::PencilSimple,
                         t!("manage.edit"),
                         true,
                         cx.listener(move |this, _, window, cx| {
@@ -1851,7 +1843,7 @@ impl ManageView {
                                 Button::new(SharedString::from(format!("manage-prio-{sid}")))
                                     .ghost()
                                     .xsmall()
-                                    .icon(Icon::new(Lucide::ArrowUpDown).size(px(14.)))
+                                    .icon(Icon::new(Ph::ArrowsDownUp).size(px(14.)))
                                     .tooltip(t!("priority.menu"))
                                     .dropdown_menu(move |menu, _, cx| match menu_brisa.upgrade() {
                                         Some(b) => b.read(cx).priority_menu(sid, menu),
@@ -1861,7 +1853,7 @@ impl ManageView {
                     )
                     .child(icon_button(
                         format!("manage-remove-{sid}"),
-                        Lucide::Trash,
+                        Ph::Trash,
                         t!("manage.delete_ask"),
                         true,
                         cx.listener(move |this, _, _, cx| this.ask_delete_source(sid, cx)),
@@ -2091,7 +2083,7 @@ fn confirm_box(text: String, theme: &gpui_kit::component::Theme) -> Div {
             div()
                 .flex_none()
                 .text_color(theme.danger)
-                .child(Icon::new(Lucide::TriangleAlert).size(px(14.))),
+                .child(Icon::new(Ph::Warning).size(px(14.))),
         )
         .child(div().flex_1().min_w_0().child(text))
 }

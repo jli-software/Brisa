@@ -7,9 +7,9 @@
 //! `Brisa::open` (in tests a fake that only writes down). Nothing is sent:
 //! the app fills its prompt field, the user sends it there.
 
+use crate::icons::Ph;
 use brisa_core::ask::{self as core_ask, Request, Target};
 use brisa_core::t;
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
@@ -127,7 +127,7 @@ impl Brisa {
         let main = Button::new("ask-ai")
             .outline()
             .small()
-            .icon(Icon::new(Lucide::MessageCircleQuestionMark))
+            .icon(Icon::new(Ph::ChatCircleDots))
             .label(t!("asking.button"))
             .tooltip(t!(
                 "asking.button_tip",

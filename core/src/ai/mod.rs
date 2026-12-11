@@ -740,6 +740,8 @@ mod tests {
             exploited: false,
             gist: None,
             teaser: String::new(),
+            short: None,
+            reason: None,
         };
         let news = |id: i64, title: &str, age: i64, important: bool, marks: Vec<Mark>| ArticleRow {
             category: "KI".into(),

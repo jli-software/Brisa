@@ -497,6 +497,29 @@ fn kein_schluessel_im_ordner() {
 }
 
 #[test]
+fn mischung_reist_mit() {
+    use crate::mix::Amount;
+    let (_tmp, root) = folder();
+    let mut a = Device::new("mac", A_SOURCES);
+    a.settings.mix.tiles = 22;
+    a.settings.mix.two_per_source = false;
+    a.settings.mix.set_amount("KI", Amount::Much);
+    let r = a.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let mut b = Device::new("laptop", &[]);
+    let r = b.sync(&root, Mode::Adopt);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(b.settings.mix.tiles, 22);
+    assert!(!b.settings.mix.two_per_source);
+    assert_eq!(b.settings.mix.amount("KI"), Amount::Much);
+    // Zurück auf „mittel“ kommt auch an.
+    b.settings.mix.set_amount("KI", Amount::Medium);
+    b.sync(&root, Mode::Normal);
+    a.sync(&root, Mode::Normal);
+    assert_eq!(a.settings.mix.amount("KI"), Amount::Medium);
+}
+
+#[test]
 fn sprache_bleibt_auf_dem_geraet() {
     use crate::i18n::Lang;
     use crate::settings::LanguageChoice;
@@ -629,6 +652,7 @@ fn ki_ergebnisse_kosten_auf_dem_zweiten_geraet_nichts() {
     a.db.conn()
         .execute(
             "UPDATE articles SET title_de = 'Titel', rating = 'critical', reason_de = 'Grund',
+                    short_de = 'Kurz und klar',
                     ai_style = 'security', overview_state = 'done', overview_at = ?2,
                     assessment_de = 'Für dich', reading_de = 'Lesefassung',
                     summary_state = 'done', summary_at = ?2
@@ -647,6 +671,12 @@ fn ki_ergebnisse_kosten_auf_dem_zweiten_geraet_nichts() {
     let article = b.db.article(bx).unwrap().unwrap();
     assert_eq!(article.title_de.as_deref(), Some("Titel"));
     assert_eq!(article.reading_de.as_deref(), Some("Lesefassung"));
+    let rows = b.db.articles(crate::db::Filter::All, 10).unwrap();
+    assert_eq!(
+        rows[0].short.as_deref(),
+        Some("Kurz und klar"),
+        "Kurztitel reist mit"
+    );
     assert_eq!(article.overview, crate::ai::JobState::Done);
     assert_eq!(b.db.month_usage("2026-12").unwrap().requests, 0);
     // Wieder bei A: nichts doppelt.

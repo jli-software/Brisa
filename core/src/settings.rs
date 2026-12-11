@@ -180,6 +180,9 @@ pub struct Settings {
     pub feeds: FeedSettings,
     /// „Weiterfragen“ (0.6): targets, questions, „Text mitgeben“.
     pub ask: crate::ask::AskSettings,
+    /// „Mischung“ of „Das Wichtigste“ (stage 18); goes through the sync
+    /// folder.
+    pub mix: crate::mix::MixSettings,
     /// The sync folder of this device (0.7.0): never synced itself.
     pub sync: SyncSettings,
 }
@@ -835,6 +838,9 @@ pub fn to_toml(settings: &Settings) -> String {
     if let Some(ask) = settings.ask.to_toml() {
         root.insert("ask".into(), ask);
     }
+    if let Some(mix) = settings.mix.to_toml() {
+        root.insert("mix".into(), mix);
+    }
     let mut sync = toml::Table::new();
     if !settings.sync.folder.is_empty() {
         sync.insert("folder".into(), settings.sync.folder.clone().into());
@@ -885,6 +891,7 @@ impl Settings {
         for (name, style, focus, fold) in entries {
             ai.set_category_all(&name, style, &focus, fold);
         }
+        self.mix = std::mem::take(&mut self.mix).sanitized();
         let view = Appearance::from_key(&self.view.theme);
         self.view.set_appearance(view);
         let language = LanguageChoice::from_key(&self.view.language);

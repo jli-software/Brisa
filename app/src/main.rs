@@ -4,13 +4,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod ask;
-mod assets;
 mod fonts;
+mod icons;
 mod manage;
 mod palette;
 mod prefs;
 #[cfg(feature = "screenshot")]
 mod screenshot;
+mod spaces;
 mod start;
 mod sync;
 mod theme;
@@ -183,7 +184,7 @@ fn main() {
     let images = brisa_core::images::Cache::in_data_dir(&data_dir);
     let settings_path = brisa_core::settings::settings_file(&data_dir);
     init_language(&settings_path);
-    let app = gpui_kit::application().with_assets(assets::BrisaAssets);
+    let app = gpui_kit::application().with_assets(icons::BrisaAssets);
     app.run(move |cx| {
         fonts::init(cx);
         gpui_kit::init(cx);

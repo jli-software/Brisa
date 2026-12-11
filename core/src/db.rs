@@ -172,6 +172,8 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE articles ADD COLUMN exploited INTEGER NOT NULL DEFAULT 0;
     -- The AI's gist: one sentence for the cards.
     ALTER TABLE articles ADD COLUMN gist_de TEXT;",
+    // 8 (stage 18): the AI's short title for tiles and „Leicht“.
+    "ALTER TABLE articles ADD COLUMN short_de TEXT;",
 ];
 
 /// Overview answers an article may be missing from before it fails.
@@ -318,9 +320,36 @@ pub struct ArticleRow {
     pub exploited: bool,
     /// The AI's one sentence for the card, if it wrote one.
     pub gist: Option<String>,
+    /// The AI's short title (at most ~8 words), if it wrote one; see
+    /// [`ArticleRow::short_title`].
+    pub short: Option<String>,
+    /// The AI's reason („Betrifft dich: …“), if rated.
+    pub reason: Option<String>,
     /// The start of the text (for a card without gist), at most
     /// [`TEASER_CHARS`] characters.
     pub teaser: String,
+}
+
+/// Words of a title cut for a tile when the AI wrote no short title.
+pub const SHORT_WORDS: usize = 8;
+
+impl ArticleRow {
+    /// The title for tiles and „Leicht“: the AI's short title, else the
+    /// shown title cut after [`SHORT_WORDS`] words (never empty).
+    pub fn short_title(&self) -> String {
+        if let Some(short) = self.short.as_deref().filter(|s| !s.trim().is_empty()) {
+            return short.to_string();
+        }
+        let words: Vec<&str> = self.title.split_whitespace().collect();
+        if words.len() <= SHORT_WORDS {
+            return words.join(" ");
+        }
+        let cut = words[..SHORT_WORDS]
+            .join(" ")
+            .trim_end_matches([',', ':', ';', '-', '–', '—'])
+            .to_string();
+        format!("{cut} …")
+    }
 }
 
 /// Characters of the text a list row carries for its card.
@@ -730,7 +759,7 @@ impl Db {
                     a.published, a.read, a.image_url, a.image_state, a.topic,
                     a.title, a.title_de, a.rating, c.name, a.importance, a.marks,
                     a.overview_state = 'done', s.priority, a.revised, a.exploited, a.gist_de,
-                    substr(a.content, 1, {TEASER_CHARS})
+                    substr(a.content, 1, {TEASER_CHARS}), a.short_de, a.reason_de
              FROM articles a JOIN sources s ON s.id = a.source_id
              JOIN categories c ON c.id = s.category_id
              WHERE {condition} {matching}
@@ -762,6 +791,8 @@ impl Db {
                 exploited: r.get(19)?,
                 gist: r.get(20)?,
                 teaser: r.get(21)?,
+                short: r.get(22)?,
+                reason: r.get(23)?,
             })
         })?
         .collect()
@@ -1168,7 +1199,7 @@ impl Db {
             "UPDATE articles SET title_de = CASE WHEN ?6 THEN NULL ELSE ?2 END,
                     rating = ?3, reason_de = ?4, topic = ?5,
                     overview_state = 'done', overview_at = ?7,
-                    gist_de = ?11, exploited = exploited OR ?12,
+                    gist_de = ?11, exploited = exploited OR ?12, short_de = ?13,
                     assessment_de = CASE WHEN ai_style IS ?8 THEN assessment_de END,
                     technical_de = CASE WHEN ai_style IS ?8 THEN technical_de END,
                     ai_style = ?8, importance = ?9, marks = ?10
@@ -1185,7 +1216,8 @@ impl Db {
                 importance,
                 marks,
                 o.gist,
-                o.exploited
+                o.exploited,
+                o.short
             ],
         )?;
         Ok(())
@@ -2050,6 +2082,7 @@ mod tests {
             grade: Grade::Security(Rating::Critical),
             reason: "Betrifft dich: Exchange.".into(),
             topic: Topic::Vulnerability,
+            short: Some("Kurztitel Exchange".into()),
             gist: Some("Kernsatz.".into()),
             exploited: true,
         };
@@ -2064,6 +2097,10 @@ mod tests {
         assert_eq!(list[0].rating, Some(Rating::Critical));
         assert_eq!(list[1].title, "Titel b");
         assert_eq!(list[1].title_de, None);
+        // Kurztitel und Grund kommen mit der Liste, auch bei gleicher Sprache.
+        assert_eq!(list[0].short.as_deref(), Some("Kurztitel Exchange"));
+        assert_eq!(list[1].short.as_deref(), Some("Kurztitel Exchange"));
+        assert_eq!(list[0].reason.as_deref(), Some("Betrifft dich: Exchange."));
         let article = db.article(a).unwrap().unwrap();
         assert_eq!(article.overview, JobState::Done);
         assert_eq!(
@@ -2128,6 +2165,7 @@ mod tests {
         let security = Overview {
             id: n,
             title: "Neues Modell".into(),
+            short: None,
             grade: Grade::Security(Rating::Info),
             reason: "Allgemein.".into(),
             topic: Topic::Ai,
@@ -2473,6 +2511,7 @@ mod tests {
         let mut o = crate::ai::check::Overview {
             id,
             title: "T".into(),
+            short: None,
             grade: Grade::Security(Rating::Info),
             reason: "r".into(),
             topic: Topic::Vulnerability,
@@ -2846,5 +2885,45 @@ mod tests {
         assert_eq!(out[0].feeds.len(), 3);
         let back = crate::opml::parse(&crate::opml::write(&out)).unwrap();
         assert_eq!(back, out);
+    }
+
+    #[test]
+    fn kurztitel_oder_gekuerzter_titel() {
+        let mut row = ArticleRow {
+            id: 1,
+            source_id: 1,
+            category_id: 1,
+            category: "KI".into(),
+            source_title: "Q".into(),
+            title: "OpenAI stellt heute in San Francisco das neue Modell GPT-6.3 Astra vor".into(),
+            original_title: String::new(),
+            title_de: None,
+            ai_rating: None,
+            rating: None,
+            published: 0,
+            read: false,
+            image_url: None,
+            image_state: ImageState::None,
+            topic: Topic::Ai,
+            important: false,
+            marks: Vec::new(),
+            rated: false,
+            priority: Priority::Normal,
+            revised: false,
+            exploited: false,
+            gist: None,
+            short: None,
+            reason: None,
+            teaser: String::new(),
+        };
+        assert_eq!(
+            row.short_title(),
+            "OpenAI stellt heute in San Francisco das neue …"
+        );
+        row.short = Some("OpenAI zeigt GPT-6.3 Astra".into());
+        assert_eq!(row.short_title(), "OpenAI zeigt GPT-6.3 Astra");
+        row.short = Some("  ".into());
+        row.title = "Kurz: genug".into();
+        assert_eq!(row.short_title(), "Kurz: genug");
     }
 }

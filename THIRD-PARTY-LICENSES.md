@@ -9,7 +9,8 @@ the following third-party work.
 |---|---|---|
 | [Inter](https://github.com/rsms/inter) (Inter Variable) | SIL Open Font License 1.1 | `app/assets/fonts/InterVariable.ttf`, license text in `app/assets/fonts/Inter-LICENSE.txt` |
 | [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic) | SIL Open Font License 1.1 | `app/assets/fonts/NotoSans-Regular.ttf`, license text in `app/assets/fonts/NotoSans-LICENSE.txt` |
-| [Lucide](https://lucide.dev) icons (via gpui-kit-assets) | ISC | compiled in |
+| [Phosphor](https://phosphoricons.com) icons 2.1 (Regular, a few Fill) | MIT | `app/assets/icons/ph/`, license text in `app/assets/icons/ph/LICENSE`, compiled in |
+| [Lucide](https://lucide.dev) icons (via gpui-kit-assets; Brisa shows Phosphor in their place, one corner symbol stays) | ISC | compiled in |
 
 ## Libraries
 

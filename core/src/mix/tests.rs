@@ -1,0 +1,297 @@
+use super::*;
+
+const NOW: i64 = 1_800_000_000;
+const HOUR: i64 = 3600;
+
+fn row(id: i64, source: i64, category: (i64, &str), age: i64) -> ArticleRow {
+    ArticleRow {
+        id,
+        source_id: source,
+        category_id: category.0,
+        category: category.1.into(),
+        source_title: format!("Quelle {source}"),
+        title: format!("Artikel {id}"),
+        original_title: format!("Artikel {id}"),
+        title_de: None,
+        ai_rating: None,
+        rating: None,
+        important: false,
+        marks: Vec::new(),
+        published: NOW - age,
+        read: false,
+        image_url: Some(format!("https://bild.test/{id}.jpg")),
+        image_state: ImageState::Ok,
+        topic: Topic::News,
+        rated: true,
+        priority: Priority::Normal,
+        revised: false,
+        exploited: false,
+        gist: None,
+        short: None,
+        reason: None,
+        teaser: String::new(),
+    }
+}
+
+const SEC: (i64, &str) = (1, "Security");
+const KI: (i64, &str) = (2, "KI");
+const TECH: (i64, &str) = (3, "Technik");
+
+/// 30 articles per category, each from its own source, getting older.
+fn many() -> Vec<ArticleRow> {
+    let mut rows = Vec::new();
+    for (c, cat) in [SEC, KI, TECH].into_iter().enumerate() {
+        for i in 0..30 {
+            let id = (c as i64) * 100 + i;
+            rows.push(row(id, id, cat, i * HOUR));
+        }
+    }
+    rows
+}
+
+fn per_category(rows: &[ArticleRow], top: &Top) -> HashMap<&'static str, usize> {
+    let mut out = HashMap::new();
+    for p in &top.picks {
+        let name = match rows[p.row].category_id {
+            1 => "Security",
+            2 => "KI",
+            _ => "Technik",
+        };
+        *out.entry(name).or_default() += 1;
+    }
+    out
+}
+
+#[test]
+fn anzahl_und_gewichte() {
+    let rows = many();
+    let mut mix = MixSettings::default();
+    let top = top(&rows, NOW, &mix);
+    assert_eq!(top.picks.len(), 15, "Vorgabe 15");
+    assert_eq!(top.of, 90);
+    // Alle mittel: gleich verteilt.
+    assert_eq!(per_category(&rows, &top).values().copied().max(), Some(5));
+    // KI viel, Technik kaum: 7 : 4 : 1 von 12.
+    mix.tiles = 12;
+    mix.set_amount("KI", Amount::Much);
+    mix.set_amount("Technik", Amount::Barely);
+    let t = super::top(&rows, NOW, &mix);
+    let n = per_category(&rows, &t);
+    assert_eq!((n["KI"], n["Security"], n["Technik"]), (7, 4, 1), "{n:?}");
+    // Regler ausserhalb: begrenzt.
+    mix.tiles = 999;
+    assert_eq!(super::top(&rows, NOW, &mix).picks.len(), 40);
+    mix.tiles = 0;
+    assert_eq!(super::top(&rows, NOW, &mix).picks.len(), MIN_TILES as usize);
+}
+
+#[test]
+fn zu_wenig_in_einer_kategorie_fuellen_die_anderen() {
+    let mut rows = many();
+    rows.retain(|r| r.category_id != 3 || r.id < 202); // Technik: nur 2
+    let top = top(&rows, NOW, &MixSettings::default());
+    assert_eq!(top.picks.len(), 15);
+    assert_eq!(per_category(&rows, &top)["Technik"], 2);
+}
+
+#[test]
+fn das_groesste_zuerst() {
+    let mut rows = many();
+    // Ein ⭐ Neues Modell von gestern und ein 🔴, sonst nur Frische.
+    rows[40].important = true;
+    rows[40].marks = vec![Mark::NewModel];
+    rows[10].rating = Some(Rating::Critical);
+    let top = top(&rows, NOW, &MixSettings::default());
+    assert_eq!(
+        rows[top.picks[0].row].id, rows[40].id,
+        "⭐ Neues Modell gross"
+    );
+    assert_eq!(rows[top.picks[1].row].id, rows[10].id);
+    // Gelesenes sinkt.
+    let mut read = many();
+    read[0].read = true;
+    let t = super::top(&read, NOW, &MixSettings::default());
+    assert_ne!(read[t.picks[0].row].id, read[0].id);
+}
+
+#[test]
+fn nur_mit_bild() {
+    let mut rows = many();
+    for r in rows.iter_mut().filter(|r| r.id % 2 == 0) {
+        r.image_url = None;
+        r.image_state = ImageState::None;
+    }
+    rows[1].image_state = ImageState::Failed;
+    let mut mix = MixSettings::default();
+    let top = top(&rows, NOW, &mix);
+    assert!(top.picks.iter().all(|p| has_image(&rows[p.row])));
+    assert!(top.picks.iter().all(|p| rows[p.row].id != 1));
+    mix.only_images = false;
+    let all = super::top(&rows, NOW, &mix);
+    assert!(all.picks.iter().any(|p| !has_image(&rows[p.row])));
+}
+
+#[test]
+fn hoechstens_zwei_pro_quelle() {
+    // Eine Quelle mit 20 frischen, wichtigen Artikeln.
+    let mut rows = many();
+    for i in 0..20 {
+        let mut r = row(1000 + i, 77, KI, i * 60);
+        r.important = true;
+        rows.push(r);
+    }
+    let mut mix = MixSettings::default();
+    let top = top(&rows, NOW, &mix);
+    let flood = top
+        .picks
+        .iter()
+        .filter(|p| rows[p.row].source_id == 77)
+        .count();
+    assert_eq!(flood, 2);
+    assert_eq!(top.picks.len(), 15);
+    mix.two_per_source = false;
+    let t = super::top(&rows, NOW, &mix);
+    assert!(
+        t.picks
+            .iter()
+            .filter(|p| rows[p.row].source_id == 77)
+            .count()
+            > 2
+    );
+}
+
+#[test]
+fn gleiche_meldung_nur_einmal() {
+    let mut rows = many();
+    for (k, ix) in [0usize, 1, 2].into_iter().enumerate() {
+        rows[ix].rating = Some(Rating::Critical);
+        rows[ix].title = format!("IIS: Lücke CVE-2026-21{k}00 wird ausgenutzt");
+    }
+    // Zwei Quellen nennen dieselbe Nummer (eine nur im Text).
+    rows[1].title = "Microsoft IIS: Notfall-Patch".into();
+    rows[1].teaser = "Betrifft cve-2026-21000 in IIS 10.".into();
+    rows[2].title = "Auch CVE-2026-21000 und CVE-2026-29999".into();
+    let mut mix = MixSettings::default();
+    let top = top(&rows, NOW, &mix);
+    let iis: Vec<&Pick> = top
+        .picks
+        .iter()
+        .filter(|p| [0, 1, 2].contains(&p.row))
+        .collect();
+    assert_eq!(iis.len(), 1, "eine Karte");
+    assert_eq!(iis[0].also.len(), 2);
+    assert_eq!(iis[0].sources(&rows), 3);
+    mix.same_once = false;
+    let t = super::top(&rows, NOW, &mix);
+    assert_eq!(t.picks.iter().filter(|p| p.row <= 2).count(), 3);
+}
+
+#[test]
+fn cve_nummern() {
+    let mut r = row(1, 1, SEC, 0);
+    r.title = "CVE-2026-1234, cve-2026-1234567 und XCVE-2026-9999, CVE-26-1".into();
+    r.teaser = "siehe CVE-2026-12345678 (zu lang) und CVE-2026-0001.".into();
+    assert_eq!(
+        cves(&r),
+        ["CVE-2026-1234", "CVE-2026-1234567", "CVE-2026-0001"]
+    );
+}
+
+#[test]
+fn dringend_nur_was_dich_betrifft() {
+    let mut rows = many();
+    // Zwei 🔴: IIS aus drei Quellen, Fortinet aus einer.
+    for ix in [0usize, 5, 31] {
+        rows[ix].rating = Some(Rating::Critical);
+        rows[ix].title = "IIS CVE-2026-21000".into();
+        rows[ix].reason = Some("Betrifft dich: IIS.".into());
+    }
+    rows[7].rating = Some(Rating::Critical);
+    rows[7].read = true;
+    // Ausgenutzt, betrifft dich nicht: 4 Meldungen, zwei davon gleich.
+    for ix in [10usize, 11, 12, 13] {
+        rows[ix].exploited = true;
+    }
+    rows[12].title = "F5 CVE-2026-5000".into();
+    rows[13].title = "F5 CVE-2026-5000 auch".into();
+    // 🔴, aber zu alt.
+    rows[20].rating = Some(Rating::Critical);
+    rows[20].published = NOW - 9 * 86_400;
+    let u = urgent(&rows, NOW);
+    assert_eq!(u.cards.len(), 2);
+    assert_eq!(u.cards[0].sources(&rows), 3, "IIS zusammengefasst");
+    assert_eq!(rows[u.cards[1].row].id, rows[7].id, "gelesen zuletzt");
+    assert_eq!(u.unread, 1, "Zahl am Knopf");
+    assert_eq!(u.elsewhere, 3);
+    assert_eq!(u.elsewhere_category, Some(1));
+    // Nichts: alles leer.
+    let none = urgent(&many(), NOW);
+    assert!(none.cards.is_empty() && none.unread == 0 && none.elsewhere == 0);
+}
+
+#[test]
+fn leicht_ohne_rot_und_luecken() {
+    let mut ai = AiSettings::default();
+    ai.set_category("Security", Style::Security, "");
+    ai.set_category("KI", Style::News, "");
+    ai.set_category("Technik", Style::News, "");
+    let mut rows = many();
+    rows[30].topic = Topic::Vulnerability;
+    rows[31].marks = vec![Mark::Security];
+    rows[32].rating = Some(Rating::Relevant);
+    rows[33].exploited = true;
+    rows[34].published = NOW - 8 * 86_400;
+    let light = light(&rows, NOW, &ai);
+    assert_eq!(light.len(), 60 - 5);
+    assert!(light.iter().all(|&ix| rows[ix].category_id != 1));
+    assert!(
+        light
+            .windows(2)
+            .all(|w| rows[w[0]].published >= rows[w[1]].published)
+    );
+}
+
+#[test]
+fn einstellungen_als_toml() {
+    let mut mix = MixSettings::default();
+    assert!(mix.to_toml().is_none(), "Vorgaben schreibt Brisa nicht");
+    mix.tiles = 20;
+    mix.only_images = false;
+    mix.set_amount("KI", Amount::Much);
+    mix.set_amount("Technik", Amount::Medium);
+    let text = toml::to_string(&mix.to_toml().unwrap()).unwrap();
+    assert!(text.contains("tiles = 20"), "{text}");
+    assert!(text.contains("only_images = false"), "{text}");
+    assert!(text.contains("KI = \"much\""), "{text}");
+    assert!(!text.contains("Technik"), "{text}");
+    mix.rename("KI", "AI");
+    assert_eq!(mix.amount("AI"), Amount::Much);
+    assert_eq!(mix.amount("KI"), Amount::Medium);
+    let wild: MixSettings =
+        toml::from_str("tiles = 3\n[amounts]\nKI = \"riesig\"\nNews = \"barely\"\n").unwrap();
+    let wild = wild.sanitized();
+    assert_eq!(wild.tiles, MIN_TILES);
+    assert_eq!(wild.amounts.len(), 1);
+    assert_eq!(wild.amount("News"), Amount::Barely);
+}
+
+#[test]
+fn dreitausend_artikel_live_am_regler() {
+    let rows: Vec<ArticleRow> = (0..3000)
+        .map(|i| {
+            let cat = [SEC, KI, TECH][i as usize % 3];
+            let mut r = row(i, i % 40, cat, (i * 337) % (7 * 86_400));
+            r.rating = (i % 50 == 0).then_some(Rating::Critical);
+            r.title = format!("Meldung CVE-2026-{:04}", i % 700);
+            r
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    for _ in 0..10 {
+        let _ = top(&rows, NOW, &MixSettings::default());
+        let _ = urgent(&rows, NOW);
+    }
+    let each = start.elapsed() / 10;
+    println!("Mischung + Dringend, 3000 Artikel: {each:?}");
+    assert!(each.as_millis() < 200, "{each:?}");
+}

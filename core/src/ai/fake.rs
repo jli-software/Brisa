@@ -315,6 +315,7 @@ impl Fake {
             return json!({
                 "id": a.id,
                 "title_de": a.title,
+                "short_de": short_of(&a.title),
                 "importance": if important { "high" } else { "normal" },
                 "reason_de": reason,
                 "gist_de": gist_of(a, de),
@@ -326,6 +327,7 @@ impl Fake {
         json!({
             "id": a.id,
             "title_de": a.title,
+            "short_de": short_of(&a.title),
             "rating": rating.key(),
             "reason_de": reason,
             "gist_de": gist_of(a, de),
@@ -473,6 +475,16 @@ fn glossary_of(text: &str, de: bool) -> Vec<serde_json::Value> {
 
 /// „Kurz gesagt“: the title and the first sentence of the text (the fake
 /// cannot translate).
+/// The short title: the first six words of the title (the fake cannot
+/// shorten by meaning).
+fn short_of(title: &str) -> String {
+    title
+        .split_whitespace()
+        .take(6)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The gist for a card: the first sentence of the text, at most 20 words;
 /// without text a fixed sentence.
 fn gist_of(a: &Seen, de: bool) -> String {

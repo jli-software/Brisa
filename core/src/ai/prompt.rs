@@ -149,6 +149,9 @@ FÜR BEIDE ARTEN, AUFGABE „Überblick“: für jeden Artikel genau ein Eintrag
 - title_de: der Titel in der Zielsprache, sinngemäss, knapp und sachlich, ohne \
 Übertreibung. Produkt- und Firmennamen, Modellnamen, Versionen und CVE-Nummern bleiben \
 unverändert. Hat ein Artikel same_language=\"yes\", gib den Originaltitel unverändert zurück.
+- short_de: Kurztitel in der Zielsprache, höchstens 8 Wörter, für eine Kachel: das \
+Wesentliche ohne Füllwörter, Produkt- und Modellnamen bleiben (z. B. „OpenAI zeigt GPT-6.3 \
+Astra“). Auch bei same_language=\"yes\" kürzen.
 - gist_de: ein Satz in der Zielsprache, höchstens 20 Wörter: das Wichtigste für eine Karte \
 unter dem Titel – was passiert ist oder was neu ist, ohne den Titel zu wiederholen, ohne \
 „du“, ohne Wertung.
@@ -262,6 +265,9 @@ FOR BOTH STYLES, TASK \"overview\": exactly one entry per article, with its id.
 - title_de: the title in the target language, true to its meaning, short and factual, without \
 exaggeration. Product and company names, model names, versions and CVE numbers stay \
 unchanged. If an article has same_language=\"yes\", return the original title unchanged.
+- short_de: a short title in the target language, at most 8 words, for a tile: the essence \
+without filler words, product and model names stay (e.g. \"OpenAI shows GPT-6.3 Astra\"). \
+Shorten it even if same_language=\"yes\".
 - gist_de: one sentence in the target language, at most 20 words: the essence for a card \
 below the title – what happened or what is new, without repeating the title, without \
 \"you\", without judgement.
@@ -512,13 +518,14 @@ pub fn schema(kind: TaskKind, style: Style, translate: bool) -> Option<Value> {
             "properties": {
                 "id": { "type": "integer" },
                 "title_de": { "type": "string" },
+                "short_de": { "type": "string" },
                 "rating": { "type": "string", "enum": ["critical", "relevant", "info"] },
                 "reason_de": { "type": "string" },
                 "gist_de": { "type": "string" },
                 "exploited": { "type": "boolean" },
                 "topic": { "type": "string", "enum": topics }
             },
-            "required": ["id", "title_de", "rating", "reason_de", "gist_de", "exploited", "topic"],
+            "required": ["id", "title_de", "short_de", "rating", "reason_de", "gist_de", "exploited", "topic"],
             "additionalProperties": false
         }),
         Style::News => {
@@ -528,13 +535,14 @@ pub fn schema(kind: TaskKind, style: Style, translate: bool) -> Option<Value> {
                 "properties": {
                     "id": { "type": "integer" },
                     "title_de": { "type": "string" },
+                    "short_de": { "type": "string" },
                     "importance": { "type": "string", "enum": ["high", "normal"] },
                     "reason_de": { "type": "string" },
                     "gist_de": { "type": "string" },
                     "marks": { "type": "array", "items": { "type": "string", "enum": marks } },
                     "topic": { "type": "string", "enum": topics }
                 },
-                "required": ["id", "title_de", "importance", "reason_de", "gist_de", "marks", "topic"],
+                "required": ["id", "title_de", "short_de", "importance", "reason_de", "gist_de", "marks", "topic"],
                 "additionalProperties": false
             })
         }
@@ -842,6 +850,7 @@ und BSD",
             [
                 "id",
                 "title_de",
+                "short_de",
                 "importance",
                 "reason_de",
                 "gist_de",

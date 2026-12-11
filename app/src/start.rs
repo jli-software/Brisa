@@ -1,17 +1,20 @@
-//! The start view (stage 9): the articles in bands – as a wall of tiles,
-//! a list of cards with the reader beside it, or one at a time (focus).
-//! Which bands, what is bundled: `brisa_core::start`; here only drawing.
+//! The articles of a space (stage 9, spaces since stage 18) – as a wall of
+//! tiles, a list of cards with the reader beside it, or one at a time
+//! (focus). What is mixed and bundled: `brisa_core::mix` and
+//! `brisa_core::start`; here only drawing. The spaces' own pieces (row of
+//! buttons, „Leicht“, „Dringend“, „Mischung“): `crate::spaces`.
 //!
 //! Next to it the slim rail (the sidebar is hidden by default, one click
 //! brings it in) and the priority of a source by right click.
 
+use crate::icons::Ph;
 use brisa_core::ai::Rating;
 use brisa_core::db::{ArticleRow, Filter, ImageState};
+use brisa_core::mix::Space;
 use brisa_core::settings::StartView;
 use brisa_core::sources::Priority;
-use brisa_core::start::{Band, Bundle, BundleKey, Entry};
+use brisa_core::start::{Bundle, BundleKey, Entry};
 use brisa_core::{t, tn};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _};
@@ -35,41 +38,83 @@ const PAD: f32 = 24.;
 /// What a button of the rail does.
 type RailAction = Box<dyn Fn(&mut Brisa, &mut Window, &mut Context<Brisa>)>;
 
-/// One line of the virtual list: an entry (header, card, bundle) or, on
-/// the wall, a line of tiles (articles and bundles).
+/// One line of the virtual list: an entry (day, card, bundle), on the
+/// wall a line of tiles (articles and bundles) or the biggest tile with
+/// its neighbors, and at the end „Jetzt abrufen“.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Entry(usize),
     Tiles(Vec<usize>),
+    /// „Das Wichtigste“: the first tile big, beside it two lines of small
+    /// ones.
+    Hero(usize, Vec<usize>),
+    End,
 }
 
-/// The lines for `view`: on the wall the tiles of a band side by side,
-/// `columns` per line; else one entry per line.
-pub fn items_for(entries: &[Entry], view: StartView, columns: usize) -> Vec<Item> {
-    if view != StartView::Wall {
-        return (0..entries.len()).map(Item::Entry).collect();
+/// How the content is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Wall,
+    List,
+    Focus,
+    /// „Leicht“: one line per article.
+    Light,
+    /// „Dringend“: a card per message.
+    Urgent,
+}
+
+impl Layout {
+    /// A click opens the reader beside the content (not in the list, not
+    /// in the focus).
+    pub fn reader_beside(self) -> bool {
+        matches!(self, Layout::Wall | Layout::Light | Layout::Urgent)
     }
-    let columns = columns.max(1);
+}
+
+/// The lines for `layout`: on the wall `columns` tiles side by side (with
+/// `hero` the first one big), else one entry per line; `end` adds the
+/// closing line.
+pub fn items_for(
+    entries: &[Entry],
+    layout: Layout,
+    columns: usize,
+    hero: bool,
+    end: bool,
+) -> Vec<Item> {
     let mut out = Vec::new();
-    let mut line: Vec<usize> = Vec::new();
-    for (ix, e) in entries.iter().enumerate() {
-        match e {
-            Entry::Header { .. } => {
-                if !line.is_empty() {
-                    out.push(Item::Tiles(std::mem::take(&mut line)));
+    if layout != Layout::Wall {
+        out.extend((0..entries.len()).map(Item::Entry));
+    } else {
+        let columns = columns.max(1);
+        let mut rest = 0;
+        if hero && columns >= 3 && matches!(entries.first(), Some(Entry::Article { .. })) {
+            let side = (2 * (columns - 2)).min(entries.len() - 1);
+            out.push(Item::Hero(0, (1..=side).collect()));
+            rest = side + 1;
+        }
+        let mut line: Vec<usize> = Vec::new();
+        for (ix, e) in entries.iter().enumerate().skip(rest) {
+            match e {
+                Entry::Day(_) => {
+                    if !line.is_empty() {
+                        out.push(Item::Tiles(std::mem::take(&mut line)));
+                    }
+                    out.push(Item::Entry(ix));
                 }
-                out.push(Item::Entry(ix));
-            }
-            _ => {
-                line.push(ix);
-                if line.len() == columns {
-                    out.push(Item::Tiles(std::mem::take(&mut line)));
+                _ => {
+                    line.push(ix);
+                    if line.len() == columns {
+                        out.push(Item::Tiles(std::mem::take(&mut line)));
+                    }
                 }
             }
         }
+        if !line.is_empty() {
+            out.push(Item::Tiles(line));
+        }
     }
-    if !line.is_empty() {
-        out.push(Item::Tiles(line));
+    if end && !entries.is_empty() {
+        out.push(Item::End);
     }
     out
 }
@@ -108,11 +153,17 @@ fn kind_of(row: &ArticleRow, category: Hsla, cx: &App) -> Kind {
         color,
         strong: true,
     };
+    // A vulnerability stays calm (stage 18): red word, no red block.
+    let quiet = |label: &str, color| Kind {
+        label: SharedString::from(label.to_string()),
+        color,
+        strong: false,
+    };
     if row.exploited {
-        return strong(t!("start.exploited"), theme.danger);
+        return quiet(t!("start.exploited"), theme.danger);
     }
     match row.rating {
-        Some(Rating::Critical) => return strong(Rating::Critical.label(), theme.danger),
+        Some(Rating::Critical) => return quiet(Rating::Critical.label(), theme.danger),
         Some(Rating::Relevant) => return strong(Rating::Relevant.label(), theme.warning),
         _ => {}
     }
@@ -164,23 +215,47 @@ fn kind_pill(kind: &Kind, on_image: bool, cx: &App) -> Div {
     }
 }
 
-/// The color of a band's dot.
-fn band_color(band: Band, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match band {
-        Band::Urgent => theme.danger,
-        Band::Fresh => theme.primary,
-        Band::Important => theme.warning,
-        Band::Rest | Band::Older => theme.muted_foreground,
-    }
-}
-
 impl Brisa {
     // ---- State --------------------------------------------------------------
 
+    /// The space looked at: a category, a space across all, or `None`
+    /// (the sidebar's other filters).
+    pub(crate) fn space(&self) -> Option<Space> {
+        match self.filter {
+            Filter::Category(id) => Some(Space::Category(id)),
+            Filter::All => self.cross,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn searching(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    /// How the content is drawn: „Leicht“ and „Dringend“ their own way,
+    /// else as the view switch says.
+    pub(crate) fn layout(&self) -> Layout {
+        match self.space() {
+            Some(Space::Light) if !self.searching() => Layout::Light,
+            Some(Space::Urgent) if !self.searching() => Layout::Urgent,
+            _ => match self.view_mode {
+                StartView::Wall => Layout::Wall,
+                StartView::List => Layout::List,
+                StartView::Focus => Layout::Focus,
+            },
+        }
+    }
+
+    fn make_items(&self) -> Vec<Item> {
+        let top = self.space() == Some(Space::Top) && !self.searching();
+        let end =
+            !self.searching() && (top || matches!(self.layout(), Layout::Light | Layout::Urgent));
+        items_for(&self.entries, self.layout(), self.wall_columns, top, end)
+    }
+
     /// The lines of the list again (entries, view or width changed).
     pub(crate) fn rebuild_items(&mut self) {
-        let items = items_for(&self.entries, self.view_mode, self.wall_columns);
+        let items = self.make_items();
         if items != self.items {
             let old = self.items.len();
             self.items = items;
@@ -202,10 +277,8 @@ impl Brisa {
             self.status = e.into();
         }
         self.settings = settings;
-        let old = self.items.len();
-        self.items = items_for(&self.entries, view, self.wall_columns);
+        self.items = self.make_items();
         self.list_state.reset(self.items.len());
-        let _ = old;
         self.fill_medium(cx);
         if view == StartView::Focus && self.current.is_none() {
             self.step(1, cx);
@@ -259,12 +332,6 @@ impl Brisa {
             self.status = e.into();
         }
         self.settings = settings;
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_band(&mut self, band: Band, cx: &mut Context<Self>) {
-        self.start_open.toggle_band(band);
-        self.reload();
         cx.notify();
     }
 
@@ -331,12 +398,20 @@ impl Brisa {
         let row = self.selected?;
         self.entries
             .iter()
-            .position(|e| matches!(e, Entry::Article { row: r, .. } if *r == row))
+            .position(|e| matches!(e, Entry::Article { row: r } if *r == row))
     }
 
-    /// j/k, ←/→: the next article or bundle (headers are skipped).
+    /// j/k, ←/→: the next article or bundle (days are skipped). Past the
+    /// last card the focus says „Du bist durch“.
     pub(crate) fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let movable = |e: &Entry| !matches!(e, Entry::Header { .. });
+        if self.focus_done {
+            self.focus_done = false;
+            if delta < 0 {
+                cx.notify();
+                return;
+            }
+        }
+        let movable = |e: &Entry| !matches!(e, Entry::Day(_));
         let next = match self.cursor_entry() {
             None => self.entries.iter().position(movable),
             Some(at) if delta > 0 => self.entries[at + 1..]
@@ -346,10 +421,14 @@ impl Brisa {
             Some(at) => self.entries[..at].iter().rposition(movable),
         };
         let Some(next) = next else {
+            if delta > 0 && self.layout() == Layout::Focus && self.cursor_entry().is_some() {
+                self.focus_done = true;
+                cx.notify();
+            }
             return;
         };
         match &self.entries[next] {
-            Entry::Article { row, .. } => {
+            Entry::Article { row } => {
                 let row = *row;
                 self.open_index(row, cx);
             }
@@ -358,7 +437,7 @@ impl Brisa {
                 self.reveal_cursor();
                 cx.notify();
             }
-            Entry::Header { .. } => {}
+            Entry::Day(_) => {}
         }
     }
 
@@ -367,11 +446,7 @@ impl Brisa {
         let Some(entry) = self.cursor_entry() else {
             return;
         };
-        let line = self.items.iter().position(|item| match item {
-            Item::Entry(ix) => *ix == entry,
-            Item::Tiles(ixs) => ixs.contains(&entry),
-        });
-        if let Some(line) = line {
+        if let Some(line) = self.line_of(entry) {
             self.list_state.scroll_to_reveal_item(line);
         }
     }
@@ -383,12 +458,8 @@ impl Brisa {
         let Some(entry) = self.cursor_entry() else {
             return;
         };
-        let line = self.items.iter().position(|item| match item {
-            Item::Entry(ix) => *ix == entry,
-            Item::Tiles(ixs) => ixs.contains(&entry),
-        });
-        if let Some(line) = line {
-            // One line earlier: the band's last articles above the bundle.
+        if let Some(line) = self.line_of(entry) {
+            // One line earlier: the last articles above the bundle.
             self.list_state.scroll_to(ListOffset {
                 item_ix: line.saturating_sub(1),
                 offset_in_item: px(0.),
@@ -396,12 +467,22 @@ impl Brisa {
         }
     }
 
+    /// The line of the list that shows `entry`.
+    fn line_of(&self, entry: usize) -> Option<usize> {
+        self.items.iter().position(|item| match item {
+            Item::Entry(ix) => *ix == entry,
+            Item::Tiles(ixs) => ixs.contains(&entry),
+            Item::Hero(hero, side) => *hero == entry || side.contains(&entry),
+            Item::End => false,
+        })
+    }
+
     /// The article cards in the focus: its articles and bundles, in order.
     fn focus_cards(&self) -> Vec<usize> {
         self.entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| !matches!(e, Entry::Header { .. }))
+            .filter(|(_, e)| !matches!(e, Entry::Day(_)))
             .map(|(ix, _)| ix)
             .collect()
     }
@@ -531,62 +612,6 @@ impl Brisa {
             })
     }
 
-    /// A band's header: dot, name, how many; a click closes or opens it.
-    fn band_header(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
-        let Entry::Header {
-            band,
-            articles,
-            unread,
-            open,
-        } = *entry
-        else {
-            return div().into_any_element();
-        };
-        let wall = self.view_mode == StartView::Wall;
-        let color = band_color(band, cx);
-        let theme = cx.theme();
-        div()
-            .id(SharedString::from(format!("band-{}", band.key())))
-            .debug_selector(move || format!("band-{}", band.key()))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px(px(if wall { PAD } else { 16. }))
-            .pt(px(if wall { 22. } else { 14. }))
-            .pb(px(if wall { 10. } else { 6. }))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_band(band, cx)))
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
-            .child(
-                div()
-                    .text_size(px(if wall { 17. } else { 14. }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child(band.label()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(if unread > 0 {
-                        t!("list.unread", n = unread)
-                    } else {
-                        articles.to_string()
-                    }),
-            )
-            .child(div().flex_1())
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall()
-                .text_color(theme.muted_foreground),
-            )
-            .into_any_element()
-    }
-
     /// „+197 weitere von Cisco · davon 12 dringend“ as a line (list).
     fn bundle_line(&self, bundle: &Bundle, cx: &mut Context<Self>) -> AnyElement {
         let key = bundle.key();
@@ -606,14 +631,10 @@ impl Brisa {
         let source_id = bundle.source_id;
         let theme = cx.theme();
         div()
-            .id(SharedString::from(format!(
-                "bundle-{}-{}",
-                bundle.band.key(),
-                bundle.source_id
-            )))
+            .id(SharedString::from(format!("bundle-{}", bundle.source_id)))
             .debug_selector({
-                let (band, source) = (bundle.band.key(), bundle.source_id);
-                move || format!("bundle-{band}-{source}")
+                let source = bundle.source_id;
+                move || format!("bundle-{source}")
             })
             .flex()
             .items_center()
@@ -781,77 +802,109 @@ impl Brisa {
             .into_any_element()
     }
 
-    /// A tile of the wall: picture with its kind, title, source.
-    fn tile(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// A tile of the wall: picture, a small caption, the short title,
+    /// source and age. A vulnerability that is exploited or concerns the
+    /// user: a fine, soft red frame and „● ausgenutzt“ below – no banner
+    /// on the picture (stage 18, variant A). `hero`: the biggest of „Das
+    /// Wichtigste“, as wide as two tiles, its picture filling the height.
+    pub(crate) fn tile(&self, ix: usize, hero: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.articles.get(ix) else {
             return div().flex_1().into_any_element();
         };
         let selected = self.selected == Some(ix) && self.bundle_cursor.is_none();
         let color = crate::theme::category_color(self.category_position(row.category_id), cx);
-        let kind = kind_of(row, color, cx);
         let picture = self.picture(row, color, true, cx);
-        let meta = self.meta_line(row, color, cx);
+        let meta = self.tile_meta(row, color, cx);
+        let caption = caption(row, cx);
+        let alarm = alarm(row);
         let source_id = row.source_id;
         let read = row.read;
+        let width = if hero {
+            2. * self.tile_width + GAP
+        } else {
+            self.tile_width
+        };
+        let sentence = hero
+            .then(|| row.gist.clone().unwrap_or_else(|| row.teaser.clone()))
+            .filter(|s| !s.is_empty());
         let theme = cx.theme();
+        let edge = if selected {
+            theme.primary
+        } else if alarm {
+            theme.danger.opacity(0.55)
+        } else {
+            theme.border.opacity(0.)
+        };
         div()
             .id(("tile", row.id as u64))
             .debug_selector(move || format!("article-{ix}"))
+            .when(alarm, |d| d.debug_selector(move || format!("alarm-{ix}")))
             .flex_none()
-            .w(px(self.tile_width))
+            .w(px(width))
             .flex()
             .flex_col()
             .rounded_xl()
             .overflow_hidden()
             .bg(theme.secondary)
             .border_2()
-            .border_color(if selected {
-                theme.primary
-            } else {
-                theme.border.opacity(0.)
+            .border_color(edge)
+            .when(alarm && !selected, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: theme.danger.opacity(0.18),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(10.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
             })
             .cursor_pointer()
             .when(read && !selected, |d| d.opacity(0.62))
-            .hover(|s| s.border_color(theme.border))
+            .when(!alarm, |d| d.hover(|s| s.border_color(theme.border)))
             .on_click(cx.listener(move |this, _, _, cx| this.open_index(ix, cx)))
             .child(
                 div()
                     .relative()
-                    .flex_none()
                     .w_full()
-                    .h(px((self.tile_width - 4.) * 9. / 16.))
                     .overflow_hidden()
-                    .child(picture)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_2()
-                            .left_2()
-                            .child(kind_pill(&kind, true, cx)),
-                    ),
+                    .when(hero, |d| d.flex_1().min_h(px(160.)))
+                    .when(!hero, |d| d.flex_none().h(px((width - 4.) * 9. / 16.)))
+                    .child(picture),
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .px_3()
-                    .pt_2p5()
-                    .pb_3()
+                    .gap(px(if hero { 8. } else { 5. }))
+                    .px(px(if hero { 20. } else { 12. }))
+                    .pt(px(if hero { 16. } else { 10. }))
+                    .pb(px(if hero { 18. } else { 12. }))
+                    .child(caption)
                     .child(
                         div()
-                            .h(px(63.))
-                            .text_size(px(15.))
-                            .line_height(px(21.))
-                            .line_clamp(3)
+                            .debug_selector(move || format!("tile-title-{ix}"))
+                            .when(!hero, |d| d.h(px(42.)))
+                            .text_size(px(if hero { 24. } else { 15. }))
+                            .line_height(px(if hero { 30. } else { 21. }))
+                            .line_clamp(2)
                             .font_weight(if read {
                                 FontWeight::MEDIUM
+                            } else if hero {
+                                FontWeight::BOLD
                             } else {
                                 FontWeight::SEMIBOLD
                             })
                             .text_color(theme.foreground)
-                            .child(row.title.clone()),
+                            .child(row.short_title()),
                     )
+                    .children(sentence.map(|s| {
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .line_clamp(2)
+                            .text_color(theme.foreground.opacity(0.78))
+                            .child(s)
+                    }))
                     .child(meta),
             )
             .context_menu({
@@ -862,6 +915,54 @@ impl Brisa {
                 }
             })
             .into_any_element()
+    }
+
+    /// Below a tile: „● ausgenutzt“ / „● betrifft dich“ / „★ wichtig“, then
+    /// source, „3 Quellen“, age.
+    fn tile_meta(&self, row: &ArticleRow, color: Hsla, cx: &App) -> Div {
+        let theme = cx.theme();
+        let badge = self
+            .sources
+            .iter()
+            .find(|s| s.id == row.source_id)
+            .map(|s| self.source_badge(s, color, 14.));
+        let others = self.info.sources.get(&row.id).map(|names| names.len());
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .children(alert(row, cx))
+            .when(alert_kind(row).is_some(), |d| {
+                d.child(div().flex_none().child("·"))
+            })
+            .children(badge)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(match others {
+                        Some(n) => tn!("space.sources", n),
+                        None => row.source_title.clone(),
+                    }),
+            )
+            .child("·")
+            .child(div().flex_none().child(brisa_core::time::age_label(
+                row.published,
+                brisa_core::now(),
+            )))
+            .when(!row.read, |d| {
+                d.child(div().flex_1()).child(
+                    div()
+                        .flex_none()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(theme.primary),
+                )
+            })
     }
 
     /// A bundle as a tile: big number, source, how many are urgent.
@@ -877,14 +978,10 @@ impl Brisa {
         let source_id = bundle.source_id;
         let theme = cx.theme();
         div()
-            .id(SharedString::from(format!(
-                "bundle-{}-{}",
-                bundle.band.key(),
-                bundle.source_id
-            )))
+            .id(SharedString::from(format!("bundle-{}", bundle.source_id)))
             .debug_selector({
-                let (band, source) = (bundle.band.key(), bundle.source_id);
-                move || format!("bundle-{band}-{source}")
+                let source = bundle.source_id;
+                move || format!("bundle-{source}")
             })
             .flex_none()
             .w(px(self.tile_width))
@@ -954,25 +1051,26 @@ impl Brisa {
 
     /// One line of the virtual list.
     pub(crate) fn render_item(&self, line: usize, cx: &mut Context<Self>) -> AnyElement {
+        let layout = self.layout();
+        let tile_of = |this: &Self, ix: usize, cx: &mut Context<Self>| match &this.entries[ix] {
+            Entry::Article { row } => this.tile(*row, false, cx),
+            Entry::Bundle(b) => this.bundle_tile(b, cx),
+            Entry::Day(_) => div().into_any_element(),
+        };
         match self.items.get(line) {
             Some(Item::Entry(ix)) => match self.entries.get(*ix) {
-                Some(e @ Entry::Header { .. }) => self.band_header(e, cx),
-                Some(Entry::Article { row, .. }) if self.view_mode == StartView::Wall => {
-                    self.tile(*row, cx)
-                }
-                Some(Entry::Article { row, .. }) => self.card(*row, cx),
+                Some(Entry::Day(days)) => self.day_header(*days, cx),
+                Some(Entry::Article { row }) => match layout {
+                    Layout::Wall => self.tile(*row, false, cx),
+                    Layout::Light => self.light_line(*row, cx),
+                    Layout::Urgent => self.urgent_card(*row, cx),
+                    Layout::List | Layout::Focus => self.card(*row, cx),
+                },
                 Some(Entry::Bundle(b)) => self.bundle_line(b, cx),
                 None => div().into_any_element(),
             },
             Some(Item::Tiles(ixs)) => {
-                let tiles: Vec<AnyElement> = ixs
-                    .iter()
-                    .map(|ix| match &self.entries[*ix] {
-                        Entry::Article { row, .. } => self.tile(*row, cx),
-                        Entry::Bundle(b) => self.bundle_tile(b, cx),
-                        Entry::Header { .. } => div().into_any_element(),
-                    })
-                    .collect();
+                let tiles: Vec<AnyElement> = ixs.iter().map(|ix| tile_of(self, *ix, cx)).collect();
                 div()
                     .flex()
                     .items_stretch()
@@ -982,6 +1080,38 @@ impl Brisa {
                     .children(tiles)
                     .into_any_element()
             }
+            Some(Item::Hero(hero, side)) => {
+                let big = match &self.entries[*hero] {
+                    Entry::Article { row } => self.tile(*row, true, cx),
+                    _ => div().into_any_element(),
+                };
+                let per_line = self.wall_columns.saturating_sub(2).max(1);
+                let lines: Vec<AnyElement> = side
+                    .chunks(per_line)
+                    .map(|chunk| {
+                        let tiles: Vec<AnyElement> =
+                            chunk.iter().map(|ix| tile_of(self, *ix, cx)).collect();
+                        div()
+                            .flex()
+                            .items_stretch()
+                            .gap(px(GAP))
+                            .children(tiles)
+                            .into_any_element()
+                    })
+                    .collect();
+                div()
+                    .debug_selector(|| "hero".into())
+                    .flex()
+                    .items_stretch()
+                    .gap(px(GAP))
+                    .px(px(PAD))
+                    .pt(px(8.))
+                    .pb(px(GAP))
+                    .child(big)
+                    .child(div().flex().flex_col().gap(px(GAP)).children(lines))
+                    .into_any_element()
+            }
+            Some(Item::End) => self.end_line(cx),
             None => div().into_any_element(),
         }
     }
@@ -1004,10 +1134,13 @@ impl Brisa {
         let cards = self.focus_cards();
         let at = self
             .cursor_entry()
-            .and_then(|e| cards.iter().position(|c| *c == e));
+            .and_then(|e| cards.iter().position(|c| *c == e))
+            .filter(|_| !self.focus_done);
         let theme = cx.theme();
         let Some(at) = at else {
+            // „Du bist durch“ – and right there: fetch what is new.
             return div()
+                .debug_selector(|| "focus-done".into())
                 .flex_1()
                 .min_w_0()
                 .size_full()
@@ -1017,7 +1150,7 @@ impl Brisa {
                 .justify_center()
                 .gap_2()
                 .text_color(theme.muted_foreground)
-                .child(Icon::new(Lucide::Sparkles).large())
+                .child(Icon::new(Ph::Sparkle).large())
                 .child(
                     div()
                         .text_size(px(20.))
@@ -1026,30 +1159,15 @@ impl Brisa {
                         .child(t!("start.done")),
                 )
                 .child(div().text_sm().child(t!("start.done_hint")))
+                .child(div().mt_3().child(self.fetch_now_button("focus-fetch", cx)))
                 .into_any_element();
         };
         let entry = cards[at];
-        // The band: its cards decide the progress.
-        let band = match &self.entries[entry] {
-            Entry::Article { band, .. } => *band,
-            Entry::Bundle(b) => b.band,
-            Entry::Header { band, .. } => *band,
-        };
-        let in_band: Vec<usize> = cards
-            .iter()
-            .copied()
-            .filter(|&e| match &self.entries[e] {
-                Entry::Article { band: b, .. } => *b == band,
-                Entry::Bundle(b) => b.band == band,
-                _ => false,
-            })
-            .collect();
-        let pos = in_band.iter().position(|e| *e == entry).unwrap_or(0);
-        let progress = focus_progress(band, pos, in_band.len(), self.focus_width, cx);
+        let progress = focus_progress(self.space_title(), at, cards.len(), self.focus_width, cx);
         let neighbor = |e: Option<&usize>| -> Option<AnyElement> {
             let e = *e?;
             match &self.entries[e] {
-                Entry::Article { row, .. } => {
+                Entry::Article { row } => {
                     let row = self.articles.get(*row)?;
                     let color =
                         crate::theme::category_color(self.category_position(row.category_id), cx);
@@ -1061,12 +1179,12 @@ impl Brisa {
         let prev = neighbor(at.checked_sub(1).and_then(|p| cards.get(p)));
         let next = neighbor(cards.get(at + 1));
         let card = match &self.entries[entry] {
-            Entry::Article { row, .. } => self.focus_card(*row, cx),
+            Entry::Article { row } => self.focus_card(*row, cx),
             Entry::Bundle(b) => self.bundle_tile(b, cx),
-            Entry::Header { .. } => div().into_any_element(),
+            Entry::Day(_) => div().into_any_element(),
         };
         let background = match &self.entries[entry] {
-            Entry::Article { row, .. } => self.articles.get(*row).and_then(|r| {
+            Entry::Article { row } => self.articles.get(*row).and_then(|r| {
                 (r.image_state == ImageState::Ok)
                     .then_some(r.image_url.as_ref())
                     .flatten()
@@ -1167,9 +1285,10 @@ impl Brisa {
             return div().into_any_element();
         };
         let color = crate::theme::category_color(self.category_position(row.category_id), cx);
-        let kind = kind_of(row, color, cx);
         let picture = self.picture(row, color, true, cx);
-        let meta = self.meta_line(row, color, cx);
+        let meta = self.tile_meta(row, color, cx);
+        let caption = caption(row, cx);
+        let alarm = alarm(row);
         let sentence = row.gist.clone().unwrap_or_else(|| row.teaser.clone());
         let source_id = row.source_id;
         let ask = (!self.reader_open).then(|| self.render_ask(cx));
@@ -1184,7 +1303,11 @@ impl Brisa {
             .overflow_hidden()
             .bg(theme.secondary)
             .border_1()
-            .border_color(theme.border)
+            .border_color(if alarm {
+                theme.danger.opacity(0.55)
+            } else {
+                theme.border
+            })
             .shadow_lg()
             .child(
                 div()
@@ -1193,14 +1316,7 @@ impl Brisa {
                     .w_full()
                     .h(px(self.focus_width * 9. / 16.))
                     .overflow_hidden()
-                    .child(picture)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_3()
-                            .left_3()
-                            .child(kind_pill(&kind, true, cx).h(px(26.)).px_3()),
-                    ),
+                    .child(picture),
             )
             .child(
                 div()
@@ -1210,6 +1326,7 @@ impl Brisa {
                     .px_6()
                     .pt_5()
                     .pb_6()
+                    .child(caption)
                     .child(
                         div()
                             .debug_selector(|| "focus-title".into())
@@ -1242,7 +1359,7 @@ impl Brisa {
                                     Button::new("read-full")
                                         .primary()
                                         .small()
-                                        .icon(Icon::new(Lucide::BookOpen))
+                                        .icon(Ph::BookOpen)
                                         .label(t!("start.read_full"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.reader_open = true;
@@ -1303,9 +1420,9 @@ impl Brisa {
         let views = StartView::ALL.into_iter().map(|view| {
             let active = view == self.view_mode;
             let icon = match view {
-                StartView::Wall => Lucide::LayoutGrid,
-                StartView::List => Lucide::List,
-                StartView::Focus => Lucide::GalleryHorizontalEnd,
+                StartView::Wall => Ph::SquaresFour,
+                StartView::List => Ph::Rows,
+                StartView::Focus => Ph::Cards,
             };
             div()
                 .debug_selector(move || format!("view-{}", view.key()))
@@ -1358,7 +1475,7 @@ impl Brisa {
         let mut top: Vec<AnyElement> = vec![
             button(
                 "show-sidebar",
-                Icon::new(Lucide::PanelLeftOpen),
+                Icon::new(Ph::SidebarSimple),
                 t!("start.sidebar_show").into(),
                 false,
                 Box::new(|this, _, cx| this.toggle_sidebar(cx)),
@@ -1367,17 +1484,8 @@ impl Brisa {
             .into_any_element(),
             div().h(px(10.)).into_any_element(),
             button(
-                "nav-all",
-                Icon::new(IconName::Inbox),
-                t!("nav.all").into(),
-                filter == Filter::All,
-                Box::new(|this, _, cx| this.select_filter(Filter::All, cx)),
-                cx,
-            )
-            .into_any_element(),
-            button(
                 "nav-mine",
-                Icon::new(Lucide::Flame).text_color(danger),
+                Icon::new(Ph::Flame).text_color(danger),
                 t!("nav.mine").into(),
                 filter == Filter::Mine,
                 Box::new(|this, _, cx| this.select_filter(Filter::Mine, cx)),
@@ -1389,7 +1497,7 @@ impl Brisa {
             top.push(
                 button(
                     "nav-important",
-                    Icon::new(Lucide::Star).text_color(warning),
+                    Icon::new(Ph::Star).text_color(warning),
                     t!("nav.important").into(),
                     filter == Filter::Important,
                     Box::new(|this, _, cx| this.select_filter(Filter::Important, cx)),
@@ -1401,7 +1509,7 @@ impl Brisa {
         let bottom: Vec<AnyElement> = vec![
             button(
                 "add-source",
-                Icon::new(Lucide::Plus),
+                Icon::new(Ph::Plus),
                 t!("nav.add_source", key = crate::shortcut("n")),
                 false,
                 Box::new(|this, window, cx| this.open_add_source(window, cx)),
@@ -1410,7 +1518,7 @@ impl Brisa {
             .into_any_element(),
             button(
                 "open-manage",
-                Icon::new(Lucide::Rss),
+                Icon::new(Ph::Rss),
                 t!("nav.manage_sources").into(),
                 false,
                 Box::new(|this, window, cx| this.open_manage(false, window, cx)),
@@ -1430,7 +1538,7 @@ impl Brisa {
                 .into_any_element(),
             button(
                 "open-settings",
-                Icon::new(Lucide::Settings).when(alarm, |i| i.text_color(warning)),
+                Icon::new(Ph::GearSix).when(alarm, |i| i.text_color(warning)),
                 if alarm {
                     self.ai_status_text().0.to_string()
                 } else {
@@ -1542,6 +1650,98 @@ fn topic_fill(topic: brisa_core::topic::Topic, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// A vulnerability that is exploited or concerns the user: the tile gets
+/// its fine red frame.
+pub(crate) fn alarm(row: &ArticleRow) -> bool {
+    row.exploited || row.rating == Some(Rating::Critical)
+}
+
+/// What the line below a tile starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlertKind {
+    ConcernsYou,
+    Exploited,
+    Relevant,
+    Important,
+}
+
+fn alert_kind(row: &ArticleRow) -> Option<AlertKind> {
+    if row.rating == Some(Rating::Critical) {
+        Some(AlertKind::ConcernsYou)
+    } else if row.exploited {
+        Some(AlertKind::Exploited)
+    } else if row.rating == Some(Rating::Relevant) {
+        Some(AlertKind::Relevant)
+    } else if row.important {
+        Some(AlertKind::Important)
+    } else {
+        None
+    }
+}
+
+/// „● ausgenutzt“, „● betrifft dich“, „● relevant“, „☆ wichtig“: small, in
+/// color, before the source.
+pub(crate) fn alert(row: &ArticleRow, cx: &App) -> Option<AnyElement> {
+    let theme = cx.theme();
+    let kind = alert_kind(row)?;
+    let (label, color) = match kind {
+        AlertKind::ConcernsYou => (t!("space.concerns_you"), theme.danger),
+        AlertKind::Exploited => (t!("space.exploited"), theme.danger),
+        AlertKind::Relevant => (t!("space.relevant"), theme.warning),
+        AlertKind::Important => (t!("space.important"), theme.warning),
+    };
+    let sign = if kind == AlertKind::Important {
+        Icon::new(Ph::Star.fill())
+            .size(px(11.))
+            .text_color(color)
+            .into_any_element()
+    } else {
+        div()
+            .size(px(7.))
+            .rounded_full()
+            .bg(color)
+            .into_any_element()
+    };
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_color(color)
+            .font_weight(FontWeight::MEDIUM)
+            .child(sign)
+            .child(label)
+            .into_any_element(),
+    )
+}
+
+/// Above a tile's title, small: the category, a news mark after it
+/// („KI · NEUES MODELL“, the new model in the accent color).
+pub(crate) fn caption(row: &ArticleRow, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mark = row.marks.first().copied();
+    let color = if mark == Some(brisa_core::ai::Mark::NewModel) {
+        theme.primary
+    } else {
+        theme.muted_foreground
+    };
+    let text = match mark {
+        Some(m) => format!("{} · {}", row.category, m.label()),
+        None => row.category.clone(),
+    };
+    div()
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(text.to_uppercase())
+        .into_any_element()
+}
+
 /// The row has an image to show.
 fn row_image(row: &ArticleRow) -> bool {
     row.image_state == ImageState::Ok && row.image_url.is_some()
@@ -1565,11 +1765,11 @@ fn super_marks(ix: usize, row: &ArticleRow, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// Story bars on top of the focus: one per card of the band (many: one
-/// bar filled in part), with the band's name and the position.
-fn focus_progress(band: Band, pos: usize, total: usize, width: f32, cx: &App) -> AnyElement {
+/// Story bars on top of the focus: one per card (many: one bar filled in
+/// part), with the space's name and the position.
+fn focus_progress(label: String, pos: usize, total: usize, width: f32, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let color = band_color(band, cx);
+    let color = theme.primary;
     let bars: Vec<AnyElement> = if total <= 24 {
         (0..total)
             .map(|i| {
@@ -1611,12 +1811,11 @@ fn focus_progress(band: Band, pos: usize, total: usize, width: f32, cx: &App) ->
                 .gap_2()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(div().size(px(7.)).rounded_full().bg(color))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
-                        .child(band.label()),
+                        .child(label),
                 )
                 .child(t!("start.position", n = pos + 1, total = total)),
         )
@@ -1625,33 +1824,23 @@ fn focus_progress(band: Band, pos: usize, total: usize, width: f32, cx: &App) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, columns_for, items_for};
-    use brisa_core::settings::StartView;
-    use brisa_core::start::{Band, Entry};
+    use super::{Item, Layout, columns_for, items_for};
+    use brisa_core::start::Entry;
 
     #[test]
     fn wand_zeilen_und_spalten() {
-        let header = |band| Entry::Header {
-            band,
-            articles: 1,
-            unread: 1,
-            open: true,
-        };
-        let article = |row| Entry::Article {
-            row,
-            band: Band::Rest,
-        };
+        let article = |row| Entry::Article { row };
         let entries = vec![
-            header(Band::Fresh),
+            Entry::Day(0),
             article(0),
-            header(Band::Rest),
+            Entry::Day(1),
             article(1),
             article(2),
             article(3),
             article(4),
         ];
         assert_eq!(
-            items_for(&entries, StartView::Wall, 3),
+            items_for(&entries, Layout::Wall, 3, false, false),
             [
                 Item::Entry(0),
                 Item::Tiles(vec![1]),
@@ -1660,8 +1849,23 @@ mod tests {
                 Item::Tiles(vec![6]),
             ]
         );
-        assert_eq!(items_for(&entries, StartView::List, 3).len(), 7);
+        assert_eq!(items_for(&entries, Layout::List, 3, false, false).len(), 7);
         assert_eq!(columns_for(1000.), 3);
         assert_eq!(columns_for(100.), 1);
+    }
+
+    #[test]
+    fn das_wichtigste_gross_und_am_ende_abrufen() {
+        let entries: Vec<Entry> = (0..15).map(|row| Entry::Article { row }).collect();
+        // 4 Spalten: gross + 2 × 2 daneben, dann Zeilen zu 4, am Ende „Jetzt abrufen“.
+        let items = items_for(&entries, Layout::Wall, 4, true, true);
+        assert_eq!(items[0], Item::Hero(0, vec![1, 2, 3, 4]));
+        assert_eq!(items[1], Item::Tiles(vec![5, 6, 7, 8]));
+        assert_eq!(items.last(), Some(&Item::End));
+        // Schmal: kein Grosses.
+        let narrow = items_for(&entries, Layout::Wall, 2, true, false);
+        assert_eq!(narrow[0], Item::Tiles(vec![0, 1]));
+        // Leer: auch kein Ende.
+        assert!(items_for(&[], Layout::Light, 3, false, true).is_empty());
     }
 }

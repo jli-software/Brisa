@@ -1,5 +1,6 @@
-//! The start view of stage 9: wall with the rail, bands and bundles, j/k
-//! over bundles, Enter opens one, priority per source, the focus, English.
+//! The start view of stage 9 (without bands since stage 18): wall with the
+//! rail, bundles, j/k over bundles, Enter opens one, priority per source,
+//! the focus, English.
 //! No network: a fake serves a flood of one source.
 
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use brisa_core::fetch::{Fetched, Kind};
 use brisa_core::i18n::{self, Lang};
 use brisa_core::settings::StartView;
 use brisa_core::sources::Priority;
-use brisa_core::start::{Band, Entry};
+use brisa_core::start::Entry;
 use gpui_kit::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::{click, refresh, selector, window_with};
@@ -79,15 +80,15 @@ fn heise(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) -> i64 {
     })
 }
 
-/// The bundles as (band, source, hidden, open).
-fn bundles(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) -> Vec<(Band, i64, usize, bool)> {
+/// The bundles as (source, hidden, open).
+fn bundles(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) -> Vec<(i64, usize, bool)> {
     cx.update(|_, cx| {
         brisa
             .read(cx)
             .entries
             .iter()
             .filter_map(|e| match e {
-                Entry::Bundle(b) => Some((b.band, b.source_id, b.rows.len(), b.open)),
+                Entry::Bundle(b) => Some((b.source_id, b.rows.len(), b.open)),
                 _ => None,
             })
             .collect()
@@ -101,10 +102,7 @@ fn wand_mit_leiste_und_seitenleiste_zum_hereinholen(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert_eq!(brisa.read(cx).view_mode, StartView::Wall));
     assert!(cx.debug_bounds("rail").is_some(), "schmale Leiste");
     assert!(cx.debug_bounds("hide-sidebar").is_none());
-    assert!(
-        cx.debug_bounds("band-fresh").is_some(),
-        "Band „Gerade eben“"
-    );
+    assert!(cx.debug_bounds("spaces").is_some(), "Knopfreihe");
     assert!(cx.debug_bounds("article-0").is_some(), "Kachel");
     assert!(cx.debug_bounds("reader").is_none(), "Wand ohne Leser");
     // Klick auf eine Kachel: der Leser kommt daneben, Esc schliesst ihn.
@@ -134,9 +132,9 @@ fn buendel_jk_und_enter(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (brisa, cx) = wall_window(dir.path(), cx);
     let heise = heise(&brisa, cx);
-    // Acht von heise in „Gerade eben“: drei gezeigt, fünf gebündelt.
-    assert_eq!(bundles(&brisa, cx), [(Band::Fresh, heise, 5, false)]);
-    let bundle = selector(format!("bundle-fresh-{heise}"));
+    // Acht von heise: drei gezeigt, fünf gebündelt.
+    assert_eq!(bundles(&brisa, cx), [(heise, 5, false)]);
+    let bundle = selector(format!("bundle-{heise}"));
     assert!(cx.debug_bounds(bundle).is_some());
     // j über die Kacheln bis aufs Bündel; Enter öffnet es.
     let heise_rows = |brisa: &Entity<Brisa>, cx: &mut VisualTestContext| {
@@ -159,12 +157,12 @@ fn buendel_jk_und_enter(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         assert_eq!(
             brisa.read(cx).bundle_cursor,
-            Some((Band::Fresh, heise)),
+            Some(heise),
             "j steht auf dem Bündel"
         )
     });
     cx.simulate_keystrokes("enter");
-    assert_eq!(bundles(&brisa, cx), [(Band::Fresh, heise, 5, true)]);
+    assert_eq!(bundles(&brisa, cx), [(heise, 5, true)]);
     // Weiter mit j: das erste Gebündelte öffnet sich.
     cx.simulate_keystrokes("j");
     cx.update(|_, cx| {
@@ -176,10 +174,10 @@ fn buendel_jk_und_enter(cx: &mut TestAppContext) {
     // k zurück aufs Bündel, Enter klappt es wieder zu.
     cx.simulate_keystrokes("k");
     cx.simulate_keystrokes("enter");
-    assert_eq!(bundles(&brisa, cx), [(Band::Fresh, heise, 5, false)]);
+    assert_eq!(bundles(&brisa, cx), [(heise, 5, false)]);
     // Klick aufs Bündel öffnet es ebenso.
     click(cx, bundle);
-    assert_eq!(bundles(&brisa, cx), [(Band::Fresh, heise, 5, true)]);
+    assert_eq!(bundles(&brisa, cx), [(heise, 5, true)]);
 }
 
 #[gpui_kit::test]
@@ -214,7 +212,7 @@ fn prio_per_rechtsklick_und_palette(cx: &mut TestAppContext) {
     // Tief: nur noch eine.
     cx.update(|_, cx| brisa.update(cx, |b, cx| b.set_priority(heise, Priority::Low, cx)));
     cx.run_until_parked();
-    assert_eq!(bundles(&brisa, cx), [(Band::Fresh, heise, 7, false)]);
+    assert_eq!(bundles(&brisa, cx), [(heise, 7, false)]);
     // Die Palette kennt die Prio der offenen Quelle.
     click(cx, "article-0");
     let source = cx.update(|_, cx| brisa.read(cx).current.as_ref().unwrap().source_id);
@@ -256,8 +254,7 @@ fn startansicht_englisch(cx: &mut TestAppContext) {
     let (brisa, cx) = wall_window(dir.path(), cx);
     let heise = heise(&brisa, cx);
     i18n::pin_thread(Lang::En);
-    assert_eq!(Band::Fresh.label(), "Just in");
-    assert_eq!(Band::Older.label(), "Older");
+    assert_eq!(brisa_core::t!("space.urgent"), "Urgent");
     assert_eq!(StartView::Focus.label(), "Focus");
     assert_eq!(Priority::Low.label(), "Low");
     assert_eq!(
@@ -271,6 +268,6 @@ fn startansicht_englisch(cx: &mut TestAppContext) {
     });
     // Drawn in English without trouble.
     cx.run_until_parked();
-    assert!(cx.debug_bounds("band-fresh").is_some());
+    assert!(cx.debug_bounds("space-light").is_some());
     i18n::pin_thread(Lang::De);
 }

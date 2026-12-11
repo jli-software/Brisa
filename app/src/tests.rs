@@ -231,7 +231,17 @@ fn window_ai<'a>(
         brisa = Some(view.clone());
         gpui_kit::base::Root::new(view, window, cx)
     });
-    (brisa.unwrap(), vcx)
+    let brisa = brisa.unwrap();
+    // The tests before stage 18 look at everything („Alle“ in the
+    // sidebar); the spaces have their own (`tests/spaces.rs`).
+    vcx.update(|_, cx| {
+        brisa.update(cx, |b, cx| {
+            b.cross = None;
+            b.reload();
+            cx.notify();
+        })
+    });
+    (brisa, vcx)
 }
 
 fn primary(key: &str) -> String {
@@ -868,12 +878,10 @@ fn news_mit_markierungen_und_filtern(cx: &mut TestAppContext) {
         assert!(row.important);
         assert_eq!(row.marks, [Mark::NewModel]);
         assert_eq!(row.rating, None, "News: keine Einstufung");
-        // Unter dem 🔴 (Band „Dringend“), bei „Gerade eben“.
-        assert!(ix > 0);
+        // Einzeln gezeigt, nicht gebündelt.
         assert!(b.entries.iter().any(|e| matches!(
             e,
-            brisa_core::start::Entry::Article { row, band: brisa_core::start::Band::Fresh }
-                if *row == ix
+            brisa_core::start::Entry::Article { row } if *row == ix
         )));
         assert_eq!(b.counts.important, 1);
         assert!(b.has_news());
@@ -1577,6 +1585,7 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
 mod ask;
 mod codex;
 mod language;
+mod spaces;
 mod start;
 mod sync;
 

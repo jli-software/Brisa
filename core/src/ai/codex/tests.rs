@@ -317,6 +317,22 @@ fn schemas_sind_strict_tauglich() {
         }
     }
     assert_eq!(checked, 12);
+    // Kurztitel (Etappe 18): in beiden Arten Pflichtfeld, für Claude und Codex.
+    for style in [Style::Security, Style::News] {
+        let overview = prompt::schema(TaskKind::Overview, style, false).unwrap();
+        let item = &overview["properties"]["articles"]["items"];
+        assert_eq!(
+            item["properties"]["short_de"]["type"], "string",
+            "{style:?}"
+        );
+        assert!(
+            item["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("short_de")),
+            "{style:?}"
+        );
+    }
 }
 
 #[test]

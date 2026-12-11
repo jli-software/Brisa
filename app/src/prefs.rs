@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use crate::icons::Ph;
 use brisa_core::ai::codex::{self as codex, LoginProblem};
 use brisa_core::ai::{self, Access, AiProvider, work};
 use brisa_core::db::Db;
@@ -23,7 +24,6 @@ use brisa_core::settings::{
     MIN_INTERVAL_MIN, Settings, StartView, Style, UpdateSettings,
 };
 use brisa_core::{t, tn};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -235,7 +235,7 @@ impl Brisa {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(Icon::new(Lucide::Settings).size(px(18.)))
+                        .child(Icon::new(Ph::GearSix).size(px(18.)))
                         .child(t!("prefs.title")),
                 )
                 .child(view.clone())
@@ -902,7 +902,7 @@ fn on_brisa(
 }
 
 /// A note with an icon on a tinted ground.
-fn note(selector: &'static str, icon: Lucide, color: Hsla, text: impl IntoElement) -> Div {
+fn note(selector: &'static str, icon: Ph, color: Hsla, text: impl IntoElement) -> Div {
     div()
         .debug_selector(move || selector.into())
         .flex()
@@ -1249,7 +1249,7 @@ impl SettingsView {
             .when(!problems.is_empty(), |d| {
                 d.child(note(
                     "settings-sync-problem",
-                    Lucide::CircleAlert,
+                    Ph::WarningCircle,
                     theme.danger,
                     problems.join("\n"),
                 ))
@@ -1257,7 +1257,7 @@ impl SettingsView {
             .when(!notes.is_empty(), |d| {
                 d.child(note(
                     "settings-sync-notes",
-                    Lucide::GitMerge,
+                    Ph::GitMerge,
                     theme.warning,
                     t!("prefs.sync_notes", notes = notes.join("\n")),
                 ))
@@ -1306,7 +1306,7 @@ impl SettingsView {
             ))
             .child(note(
                 "settings-privacy",
-                Lucide::ShieldAlert,
+                Ph::ShieldWarning,
                 theme.warning,
                 t!("prefs.privacy"),
             ))
@@ -1447,7 +1447,7 @@ impl SettingsView {
     ) -> Vec<Div> {
         let (key_icon, key_text, key_color) = match (&self.test, self.has_key) {
             _ if self.no_keyring.is_some() => (
-                Lucide::CircleAlert,
+                Ph::WarningCircle,
                 self.no_keyring
                     .as_ref()
                     .map(|s| s.to_string())
@@ -1455,26 +1455,22 @@ impl SettingsView {
                 theme.danger,
             ),
             (Test::Running, _) => (
-                Lucide::KeyRound,
+                Ph::Key,
                 t!("prefs.testing").to_string(),
                 theme.muted_foreground,
             ),
             (Test::Ok, _) => (
-                Lucide::ShieldCheck,
+                Ph::ShieldCheck,
                 t!("prefs.test_ok").to_string(),
                 theme.success,
             ),
-            (Test::Failed(e), _) => (Lucide::CircleAlert, e.clone(), theme.danger),
+            (Test::Failed(e), _) => (Ph::WarningCircle, e.clone(), theme.danger),
             (Test::None, true) => (
-                Lucide::KeyRound,
+                Ph::Key,
                 t!("prefs.key_in_keyring").to_string(),
                 theme.success,
             ),
-            (Test::None, false) => (
-                Lucide::KeyRound,
-                t!("prefs.no_key").to_string(),
-                theme.warning,
-            ),
+            (Test::None, false) => (Ph::Key, t!("prefs.no_key").to_string(), theme.warning),
         };
         let key_row = div()
             .flex()
@@ -1552,23 +1548,23 @@ impl SettingsView {
     ) -> Vec<Div> {
         let (icon, text, color) = match (&self.test, &self.codex_login) {
             (Test::Running, _) => (
-                Lucide::KeyRound,
+                Ph::Key,
                 t!("prefs.testing").to_string(),
                 theme.muted_foreground,
             ),
             (Test::Ok, _) => (
-                Lucide::ShieldCheck,
+                Ph::ShieldCheck,
                 t!("prefs.test_ok").to_string(),
                 theme.success,
             ),
-            (Test::Failed(e), _) => (Lucide::CircleAlert, e.clone(), theme.danger),
+            (Test::Failed(e), _) => (Ph::WarningCircle, e.clone(), theme.danger),
             (Test::None, Ok(())) => (
-                Lucide::ShieldCheck,
+                Ph::ShieldCheck,
                 t!("prefs.codex_signed_in").to_string(),
                 theme.success,
             ),
             (Test::None, Err(problem)) => (
-                Lucide::CircleAlert,
+                Ph::WarningCircle,
                 capitalized(&problem.describe()),
                 theme.warning,
             ),
@@ -1666,7 +1662,7 @@ impl SettingsView {
             .when(!changed.is_empty(), |d| {
                 d.child(note(
                     "settings-style-hint",
-                    Lucide::Sparkles,
+                    Ph::Sparkle,
                     theme.primary,
                     t!("prefs.style_hint", names = changed, days = work::DAYS),
                 ))
