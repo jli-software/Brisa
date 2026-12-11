@@ -7,6 +7,8 @@
 //! `bilder/` next to it, like the app does (`--no-images`: without).
 //! `… --example probe -- --find <adresse> …` looks for the feed like
 //! „Quelle hinzufügen“ does (feed directly or announced by the page).
+//! `… --into <brisa.db> --opml <datei>` also imports the feeds of an OPML
+//! file before the refresh (like „OPML importieren“).
 
 fn main() {
     let fetcher = brisa_core::fetch::Fetcher::new().expect("HTTP-Client");
@@ -35,6 +37,13 @@ fn main() {
         let path = std::path::PathBuf::from(args.get(1).expect("--into <brisa.db>"));
         let mut db = brisa_core::db::Db::open(&path).expect("Datenbank");
         db.seed(brisa_core::sources::START).expect("Startquellen");
+        if let Some(at) = args.iter().position(|a| a == "--opml") {
+            let file = args.get(at + 1).expect("--opml <datei>");
+            let text = std::fs::read_to_string(file).expect("OPML lesbar");
+            let folders = brisa_core::opml::parse(&text).expect("OPML");
+            let (new, known) = db.import(&folders).expect("OPML importieren");
+            println!("OPML: {new} neu, {known} schon da");
+        }
         let fetch = |u: &str, k| fetcher.fetch(u, k);
         let summary = brisa_core::refresh::refresh(
             &mut db,
