@@ -70,11 +70,39 @@ portable program; put it in a folder of your own (e.g.
 **Updates** – Brisa looks for a new release shortly after the start and
 every 24 hours, downloads it in the background and replaces itself; the new
 version runs after the next start (or „Jetzt neu starten“). Every package is
-signed (minisign, Ed25519); Brisa and `install.sh` install nothing without a
-valid signature, and never a lower version. Settings → „Nach Updates
+signed (see below); Brisa and `install.sh` install nothing without a valid
+signature, and never a lower version. Settings → „Nach Updates
 suchen“ looks right away; „Automatisch aktualisieren“ turns the automatic
 look off; a Brisa built from source or in a folder it
 cannot write to never updates itself.
+
+## Updates and signatures
+
+Each release file comes with up to two minisign signatures, both over the
+file and the trusted comment `brisa <version> <file>` (so an older signed
+package cannot pass as a newer one, nor a Linux package as `brisa.exe`):
+
+| File | Scheme | Public key |
+|---|---|---|
+| `<file>.minisig` | Ed25519 (classic) | `RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4Oq5Mar9` |
+| `<file>.minisig2` | SLH-DSA-SHA2-128s (post-quantum, hash-based, FIPS 205) | `PUBLIC_KEY_PQ` in [`core/src/update.rs`](core/src/update.rs) – being introduced; until it is set, releases carry `.minisig` only |
+
+Every Brisa checks `.minisig`; a Brisa that knows the post-quantum key
+requires `.minisig2` as well, so forging the classic signature alone (one
+day with a quantum computer) is not enough to ship code to it. Older
+versions ignore `.minisig2` and keep updating. `install.sh` checks
+`.minisig` with `minisign` or OpenSSL 3, and `.minisig2` with minisign 2 or
+OpenSSL 3.5 – on a machine with neither it says so and relies on the
+classic one; the installed Brisa checks both from then on.
+
+Check a file yourself:
+
+```bash
+minisign -Vm brisa-linux-x86_64.tar.gz -P RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4Oq5Mar9
+minisign -Vm brisa-linux-x86_64.tar.gz -x brisa-linux-x86_64.tar.gz.minisig2 -P <PUBLIC_KEY_PQ>   # minisign 2
+sha256sum -c SHA256SUMS.txt --ignore-missing
+gh attestation verify brisa-linux-x86_64.tar.gz --repo jli-software/Brisa   # built by this repository's CI
+```
 
 ## Build
 
@@ -103,7 +131,13 @@ self-built Brisa does not update itself from releases.
 
 Releases: pushing a tag `v<version>` (matching `Cargo.toml`) builds, tests
 and packages every platform in GitHub Actions, signs each file with the
-secret `MINISIGN_KEY` and publishes the release with `SHA256SUMS.txt`.
+secrets `MINISIGN_KEY` (Ed25519) and – once set up with
+`scripts/make-pq-signing-key.sh` – `MINISIGN_KEY_PQ` (SLH-DSA, through
+`cargo run -p brisa-core --example sign`), checks the signatures with the
+updater's own code and publishes the release with `SHA256SUMS.txt` and a
+build provenance attestation. Every action is pinned to a commit, and
+`cargo deny --all-features check` (`deny.toml`) guards advisories, licenses
+and sources on every build.
 
 ## Layout
 
@@ -373,6 +407,14 @@ On macOS Cmd replaces Ctrl.
   (the window opens off screen).
 
 ## Security
+
+Connections use TLS through rustls with aws-lc-rs and offer the hybrid
+post-quantum key exchange X25519MLKEM768 first (with classic X25519 next to
+it): AI keys and tokens sent to Anthropic or OpenAI, and the update
+downloads from GitHub, stay closed even if recorded now and attacked with a
+quantum computer later. Servers that do not know it answer classically.
+Certificates are checked by the operating system (Keychain, Windows
+certificate store, the system CA bundle on Linux).
 
 Feed content is untrusted: HTML is converted to text and never rendered,
 only `http`/`https` links open (in the system browser), every request has a

@@ -153,10 +153,7 @@ impl std::fmt::Debug for Claude {
 
 impl Claude {
     pub fn new(key: &str) -> Result<Self, String> {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(crate::user_agent())
-            .timeout(TIMEOUT)
-            .connect_timeout(crate::fetch::CONNECT_TIMEOUT)
+        let client = crate::net::builder(TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
             .build()

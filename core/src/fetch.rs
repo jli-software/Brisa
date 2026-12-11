@@ -27,7 +27,6 @@ pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(20);
 pub const CANDIDATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most redirects Brisa follows.
 pub const MAX_REDIRECTS: usize = 5;
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a request is for: decides the accepted types and the limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,10 +94,7 @@ pub struct Fetcher {
 
 impl Fetcher {
     pub fn new() -> Result<Self, String> {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(crate::user_agent())
-            .timeout(TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+        let client = crate::net::builder(TIMEOUT)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 let first = attempt.previous().first().map(|u| u.as_str());
                 match redirect_check(first, attempt.url(), attempt.previous().len()) {

@@ -16,6 +16,7 @@ pub mod html;
 pub mod i18n;
 pub mod images;
 pub mod links;
+pub mod net;
 pub mod opml;
 pub mod paths;
 pub mod refresh;

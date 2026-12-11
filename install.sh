@@ -8,7 +8,11 @@
 #
 # Every download is checked against Brisa's signing key (minisign, Ed25519)
 # before anything is installed: with `minisign` if present, else with
-# OpenSSL 3. No root needed.
+# OpenSSL 3. Once Brisa has its second, post-quantum key (SLH-DSA, minisign
+# 2), the `.minisig2` signature must be there too and is checked with
+# minisign 2 or OpenSSL 3.5; a machine with neither gets a note and the
+# classic check only – the installed Brisa then requires both on every
+# update. No root needed.
 #
 # Linux:
 #   ~/.local/bin/brisa                                the program
@@ -25,6 +29,8 @@ set -euo pipefail
 repo="jli-software/Brisa"
 # Brisa's public signing key – the same as PUBLIC_KEY in core/src/update.rs.
 public_key="RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4Oq5Mar9"
+# The post-quantum key – the same as PUBLIC_KEY_PQ in core/src/update.rs.
+public_key_pq="PQ_PUBLIC_KEY_NOT_SET_YET"
 
 version=""      # empty = latest release
 source_dir=""   # set = install from this folder (an extracted package), no download
@@ -125,6 +131,39 @@ verify_openssl() {
     "$openssl_bin" pkeyutl -verify -pubin -inkey "$d/pk.pem" -rawin -in "$d/global.msg" -sigfile "$d/global.bin" >/dev/null 2>&1
 }
 
+# The post-quantum signature (minisign 2, SLH-DSA-SHA2-128s): over SHA-256
+# of the file followed by the trusted comment, context "minisign".
+# verify_pq FILE SIGFILE → 0 ok, 1 bad, 2 no tool here.
+verify_pq() {
+    local file="$1" sig="$2" trusted ossl="" candidate d="$tmp/sig2"
+    trusted="$(sed -n 's/^trusted comment: //p' "$sig" | head -n1)"
+    if command -v minisign >/dev/null && minisign -v 2>/dev/null | grep -Eq '^minisign ([2-9]|[1-9][0-9])\.'; then
+        minisign -Vq -P "$public_key_pq" -m "$file" -x "$sig" >/dev/null && return 0
+        return 1
+    fi
+    for candidate in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+        command -v "$candidate" >/dev/null || continue
+        if "$candidate" version 2>/dev/null | grep -Eq '^OpenSSL (3\.([5-9]|[1-9][0-9])|[4-9]\.|[1-9][0-9]\.)'; then
+            ossl="$(command -v "$candidate")"
+            break
+        fi
+    done
+    [[ -n "$ossl" ]] || return 2
+    mkdir -p "$d"
+    printf '%s' "$public_key_pq" | b64d > "$d/pk.bin"
+    sed -n 2p "$sig" | tr -d '\r' | b64d > "$d/sig.bin"
+    [[ "$(wc -c < "$d/pk.bin" | tr -d ' ')" == 42 && "$(wc -c < "$d/sig.bin" | tr -d ' ')" == 7866 ]] || return 1
+    [[ "$(head -c 2 "$d/pk.bin")" == "SL" && "$(head -c 2 "$d/sig.bin")" == "SL" ]] || return 1
+    [[ "$(head -c 10 "$d/pk.bin" | tail -c 8 | od -An -tx1)" == "$(head -c 10 "$d/sig.bin" | tail -c 8 | od -An -tx1)" ]] || return 1
+    # SubjectPublicKeyInfo for SLH-DSA-SHA2-128s (OID 2.16.840.1.101.3.4.3.20).
+    { printf '\x30\x30\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x14\x03\x21\x00'; tail -c 32 "$d/pk.bin"; } > "$d/pk.der"
+    "$ossl" pkey -pubin -inform DER -in "$d/pk.der" -out "$d/pk.pem" 2>/dev/null || return 1
+    tail -c 7856 "$d/sig.bin" > "$d/slh.bin"
+    { "$ossl" dgst -sha256 -binary "$file"; printf '%s' "$trusted"; } > "$d/msg.bin"
+    "$ossl" pkeyutl -verify -pubin -inkey "$d/pk.pem" -rawin -in "$d/msg.bin" -sigfile "$d/slh.bin" \
+        -pkeyopt context-string:minisign >/dev/null 2>&1 || return 1
+}
+
 download() {
     command -v curl >/dev/null || { echo "curl is required." >&2; exit 1; }
     local base
@@ -148,6 +187,21 @@ download() {
     if [[ -n "$version" && "$trusted" != "brisa ${version#v} $asset" ]]; then
         echo "Signature belongs to another version ($trusted) – nothing installed." >&2
         exit 1
+    fi
+    if [[ "$public_key_pq" != *NOT_SET* ]]; then
+        curl -fsSL "$base/$asset.minisig2" -o "$tmp/$asset.minisig2" \
+            || { echo "Post-quantum signature missing for $asset – nothing installed." >&2; exit 1; }
+        local trusted_pq status=0
+        trusted_pq="$(sed -n 's/^trusted comment: //p' "$tmp/$asset.minisig2" | head -n1)"
+        [[ "$trusted_pq" == "$trusted" ]] \
+            || { echo "Post-quantum signature belongs to another file or version – nothing installed." >&2; exit 1; }
+        verify_pq "$tmp/$asset" "$tmp/$asset.minisig2" || status=$?
+        case "$status" in
+            0) echo "==> Signatures ok (Ed25519 and SLH-DSA): ${trusted% *}"; return ;;
+            2) echo "    Note: post-quantum signature not checked here (needs minisign 2 or OpenSSL 3.5);" \
+                    "Brisa checks both on every update." ;;
+            *) echo "Post-quantum signature check failed for $asset – nothing installed." >&2; exit 1 ;;
+        esac
     fi
     echo "==> Signature ok: ${trusted% *}"
 }

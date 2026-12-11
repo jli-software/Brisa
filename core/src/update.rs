@@ -1,8 +1,18 @@
 //! Updates from GitHub Releases, without login and without a GUI.
 //!
 //! [`Updater::update`] asks the GitHub API for the newest release, downloads
-//! the package for this platform with its minisign signature, checks the
-//! signature against [`PUBLIC_KEY`] and replaces Brisa on disk:
+//! the package for this platform with its signatures, checks them and
+//! replaces Brisa on disk. Two signatures, both covering the trusted
+//! comment:
+//!
+//! - `<file>.minisig`: Ed25519 (minisign, prehashed) against [`PUBLIC_KEY`],
+//!   the classic one every Brisa since 0.4.0 checks;
+//! - `<file>.minisig2`: SLH-DSA-SHA2-128s (minisign 2, FIPS 205) against
+//!   [`PUBLIC_KEY_PQ`], post-quantum, built only on hash functions. Older
+//!   Brisa ignore it; a Brisa that knows the key requires it, so breaking
+//!   Ed25519 alone no longer suffices to ship code to it.
+//!
+//! On disk:
 //!
 //! - Linux: `brisa` from `brisa-linux-<arch>.tar.gz`, written next to the
 //!   running binary and renamed over it (atomic; the running Brisa keeps
@@ -31,8 +41,22 @@ use semver::Version;
 pub const REPO_API: &str = "https://api.github.com/repos/jli-software/Brisa";
 
 /// Brisa's public signing key (minisign, Ed25519). The private key is a
-/// GitHub secret; CI signs every package of a release with it.
+/// GitHub secret; CI signs every package of a release with it. Never
+/// change it: every installed Brisa would refuse the next update.
 pub const PUBLIC_KEY: &str = "RWT9HqG9gsUxWuPMpgcPnJliEIqLFPWAlRzK+ILYjklmxvev4Oq5Mar9";
+
+/// Brisa's second, post-quantum public signing key (minisign 2,
+/// SLH-DSA-SHA2-128s); the private key is the GitHub secret
+/// `MINISIGN_KEY_PQ`. Set once by `scripts/make-pq-signing-key.sh` (by the
+/// maintainer). Until then releases carry only the classic signature and
+/// Brisa checks only that; from the first build that knows the key, Brisa
+/// requires both. Same value as `public_key_pq` in `install.sh`.
+pub const PUBLIC_KEY_PQ: &str = "PQ_PUBLIC_KEY_NOT_SET_YET";
+
+/// File ending of the classic signature.
+pub const SIG: &str = ".minisig";
+/// File ending of the post-quantum signature.
+pub const SIG_PQ: &str = ".minisig2";
 
 /// How often a running Brisa looks again.
 pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -105,10 +129,72 @@ pub enum Outcome {
     Installed(Version),
 }
 
+/// The public keys an update must satisfy, each checked for its scheme.
+#[derive(Debug, Clone)]
+pub struct Keys {
+    classic: PublicKey,
+    /// `None` while [`PUBLIC_KEY_PQ`] is not set: classic only.
+    pq: Option<PublicKey>,
+}
+
+impl Keys {
+    /// The keys in this build.
+    pub fn embedded() -> Result<Self, String> {
+        let pq = (!PUBLIC_KEY_PQ.contains("NOT_SET")).then_some(PUBLIC_KEY_PQ);
+        Self::new(PUBLIC_KEY, pq)
+    }
+
+    /// `classic` must be an Ed25519 key, `pq` an SLH-DSA key (minisign,
+    /// Base64); swapped or broken keys are an error.
+    pub fn new(classic: &str, pq: Option<&str>) -> Result<Self, String> {
+        let classic = (scheme(classic) == Some(*b"Ed"))
+            .then(|| PublicKey::from_base64(classic).ok())
+            .flatten()
+            .ok_or(crate::t!("update.bad_public_key"))?;
+        let pq = match pq {
+            None => None,
+            Some(pq) => Some(
+                (scheme(pq) == Some(*b"SL"))
+                    .then(|| PublicKey::from_base64(pq).ok())
+                    .flatten()
+                    .ok_or(crate::t!("update.bad_public_key_pq"))?,
+            ),
+        };
+        Ok(Self { classic, pq })
+    }
+
+    /// Does an update need the post-quantum signature too?
+    pub fn requires_pq(&self) -> bool {
+        self.pq.is_some()
+    }
+}
+
+/// The scheme of a minisign key (Base64): its first two bytes, `Ed` or
+/// `SL`. Read from the decoded bytes – the Base64 prefix of an SLH-DSA key
+/// (`U0w`, `U0x` …) depends on the key id.
+fn scheme(key: &str) -> Option<[u8; 2]> {
+    let value = |c: u8| -> Option<u32> {
+        Some(u32::from(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        }))
+    };
+    let b = key.trim().as_bytes();
+    if b.len() < 4 {
+        return None;
+    }
+    let n = (value(b[0])? << 18) | (value(b[1])? << 12) | (value(b[2])? << 6) | value(b[3])?;
+    Some([(n >> 16) as u8, (n >> 8) as u8])
+}
+
 /// Asks GitHub, downloads, checks and installs.
 pub struct Updater {
     api: String,
-    key: PublicKey,
+    keys: Keys,
     current: Version,
     prerelease: bool,
     platform: Platform,
@@ -120,30 +206,27 @@ impl Updater {
     /// and platform.
     pub fn new(prerelease: bool) -> Result<Self, String> {
         let platform = Platform::current().ok_or(crate::t!("update.no_platform"))?;
-        Self::with(REPO_API, PUBLIC_KEY, crate::VERSION, prerelease, platform)
+        let keys = Keys::embedded()?;
+        Self::with(REPO_API, keys, crate::VERSION, prerelease, platform)
     }
 
-    /// An updater against another API (tests: a local server) and key.
+    /// An updater against another API (tests: a local server) and keys.
     pub fn with(
         api: &str,
-        public_key: &str,
+        keys: Keys,
         current: &str,
         prerelease: bool,
         platform: Platform,
     ) -> Result<Self, String> {
-        let key =
-            PublicKey::from_base64(public_key).map_err(|_| crate::t!("update.bad_public_key"))?;
         let current = Version::parse(current).map_err(|e| format!("Version {current}: {e}"))?;
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(crate::user_agent())
-            .timeout(TIMEOUT)
+        let client = crate::net::builder(TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::limited(10))
             .build()
             .map_err(|e| format!("HTTP-Client: {e}"))?;
         Ok(Self {
             api: api.trim_end_matches('/').to_string(),
-            key,
+            keys,
             current,
             prerelease,
             platform,
@@ -178,18 +261,38 @@ impl Updater {
             .filter(|r| r.asset(self.platform.asset()).is_some()))
     }
 
-    /// The package of `release` for this platform, its signature checked.
+    /// The package of `release` for this platform, its signatures checked.
     pub fn download(&self, release: &Release) -> Result<Vec<u8>, String> {
         let name = self.platform.asset();
         let package = release
             .asset(name)
             .ok_or_else(|| crate::t!("update.missing_in_release", name = name))?;
         let signature = release
-            .asset(&format!("{name}.minisig"))
+            .asset(&format!("{name}{SIG}"))
             .ok_or_else(|| crate::t!("update.signature_missing", name = name))?;
+        // Asked for only by a Brisa that knows the key: missing = refused.
+        let signature_pq = match self.keys.requires_pq() {
+            false => None,
+            true => Some(
+                release
+                    .asset(&format!("{name}{SIG_PQ}"))
+                    .ok_or_else(|| crate::t!("update.signature_pq_missing", name = name))?,
+            ),
+        };
         let signature = self.get(&signature.url, MAX_SMALL)?;
+        let signature_pq = match signature_pq {
+            Some(asset) => Some(self.get(&asset.url, MAX_SMALL)?),
+            None => None,
+        };
         let bytes = self.get(&package.url, MAX_PACKAGE)?;
-        verify(&self.key, &bytes, &signature, &release.version, name)?;
+        verify(
+            &self.keys,
+            &bytes,
+            &signature,
+            signature_pq.as_deref(),
+            &release.version,
+            name,
+        )?;
         Ok(bytes)
     }
 
@@ -243,21 +346,49 @@ pub fn trusted_comment(version: &Version, asset: &str) -> String {
     format!("brisa {version} {asset}")
 }
 
-/// Checks `signature` (a `.minisig` file) over `bytes`, and that it was
-/// made for exactly this version and file.
+/// Checks the signatures over `bytes`: `signature` (`.minisig`, Ed25519)
+/// always, `signature_pq` (`.minisig2`, SLH-DSA) when `keys` has the
+/// post-quantum key – then it must be there. Each must be made for exactly
+/// this version and file.
 pub fn verify(
+    keys: &Keys,
+    bytes: &[u8],
+    signature: &[u8],
+    signature_pq: Option<&[u8]>,
+    version: &Version,
+    asset: &str,
+) -> Result<(), String> {
+    verify_one(&keys.classic, bytes, signature, version, asset, false)?;
+    if let Some(key) = &keys.pq {
+        let signature = signature_pq
+            .ok_or_else(|| crate::t!("update.signature_pq_missing", name = asset).to_string())?;
+        verify_one(key, bytes, signature, version, asset, true)?;
+    }
+    Ok(())
+}
+
+fn verify_one(
     key: &PublicKey,
     bytes: &[u8],
     signature: &[u8],
     version: &Version,
     asset: &str,
+    pq: bool,
 ) -> Result<(), String> {
-    let text =
-        std::str::from_utf8(signature).map_err(|_| crate::t!("update.signature_unreadable"))?;
-    let signature =
-        Signature::decode(text).map_err(|_| crate::t!("update.signature_unreadable"))?;
-    key.verify(bytes, &signature, false)
-        .map_err(|_| crate::t!("update.signature_invalid", asset = asset))?;
+    let unreadable = || -> String {
+        match pq {
+            false => crate::t!("update.signature_unreadable").into(),
+            true => crate::t!("update.signature_pq_unreadable").into(),
+        }
+    };
+    let text = std::str::from_utf8(signature).map_err(|_| unreadable())?;
+    let signature = Signature::decode(text).map_err(|_| unreadable())?;
+    // Prehashed Ed25519 only (`false`: no legacy signatures); a signature
+    // of the other scheme or key fails here too.
+    key.verify(bytes, &signature, false).map_err(|_| match pq {
+        false => crate::t!("update.signature_invalid", asset = asset),
+        true => crate::t!("update.signature_pq_invalid", asset = asset),
+    })?;
     if signature.trusted_comment() != trusted_comment(version, asset) {
         return Err(crate::t!(
             "update.signature_other_version",

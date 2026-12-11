@@ -383,10 +383,7 @@ impl Codex {
         token_url: &str,
         https_only: bool,
     ) -> Result<Self, String> {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(crate::user_agent())
-            .timeout(TIMEOUT)
-            .connect_timeout(crate::fetch::CONNECT_TIMEOUT)
+        let client = crate::net::builder(TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .https_only(https_only)
             .build()

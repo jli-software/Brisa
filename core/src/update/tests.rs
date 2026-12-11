@@ -75,6 +75,36 @@ impl FakeGitHub {
         let file = format!("/download/{tag}/{asset}");
         self.put(&file, package.to_vec());
         self.put(&format!("{file}.minisig"), signature);
+        self.describe(tag, asset)
+    }
+
+    /// Like [`Self::release`], plus `.minisig2` signed by `pq` for
+    /// `pq_signed_as`.
+    fn release_pq(
+        &self,
+        tag: &str,
+        asset: &str,
+        package: &[u8],
+        (keys, pq): (&KeyPair, &KeyPair),
+        (signed_as, pq_signed_as): (&str, &str),
+    ) -> serde_json::Value {
+        let mut release = self.release(tag, asset, package, keys, signed_as);
+        let version = Version::parse(pq_signed_as).unwrap();
+        let file = format!("/download/{tag}/{asset}{SIG_PQ}");
+        self.put(&file, sign(pq, package, &trusted_comment(&version, asset)));
+        release["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": format!("{asset}{SIG_PQ}"),
+                "browser_download_url": format!("{}{file}", self.base),
+            }));
+        release
+    }
+
+    /// The API's description of release `tag` with `asset` and `.minisig`.
+    fn describe(&self, tag: &str, asset: &str) -> serde_json::Value {
+        let file = format!("/download/{tag}/{asset}");
         serde_json::json!({
             "tag_name": tag,
             "draft": false,
@@ -89,6 +119,15 @@ impl FakeGitHub {
 
 fn keys() -> KeyPair {
     KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap()
+}
+
+/// Post-quantum test keys (SLH-DSA), made once: two different pairs.
+fn pq_keys() -> &'static (KeyPair, KeyPair) {
+    static KEYS: std::sync::OnceLock<(KeyPair, KeyPair)> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let make = || KeyPair::generate_unencrypted_keypair(KeyAlgorithm::SlhDsa).unwrap();
+        (make(), make())
+    })
 }
 
 fn sign(keys: &KeyPair, data: &[u8], trusted: &str) -> Vec<u8> {
@@ -132,7 +171,163 @@ fn updater(
     pre: bool,
     platform: Platform,
 ) -> Updater {
-    Updater::with(&github.api(), &keys.pk.to_base64(), current, pre, platform).unwrap()
+    let keys = Keys::new(&keys.pk.to_base64(), None).unwrap();
+    Updater::with(&github.api(), keys, current, pre, platform).unwrap()
+}
+
+/// An updater that knows the post-quantum key `pq` too (Brisa from the
+/// version on that has `PUBLIC_KEY_PQ` set).
+fn updater_pq(github: &FakeGitHub, keys: &KeyPair, pq: &KeyPair, current: &str) -> Updater {
+    let keys = Keys::new(&keys.pk.to_base64(), Some(&pq.pk.to_base64())).unwrap();
+    Updater::with(&github.api(), keys, current, false, Platform::LinuxX86_64).unwrap()
+}
+
+const LINUX: &str = "brisa-linux-x86_64.tar.gz";
+const LATEST: &str = "/repos/jli-software/Brisa/releases/latest";
+
+/// Puts `release` up as the latest, `updater` tries it over an installed
+/// Brisa: the outcome and what lies on disk afterwards.
+fn try_update(
+    github: &FakeGitHub,
+    release: serde_json::Value,
+    updater: &Updater,
+) -> (Result<Outcome, String>, Vec<u8>) {
+    github.put(LATEST, release.to_string());
+    let dir = tempfile::tempdir().unwrap();
+    let exe = installed(dir.path(), b"alt");
+    let outcome = updater.update(&exe);
+    (outcome, std::fs::read(&exe).unwrap())
+}
+
+#[test]
+fn beide_signaturen_gueltig_wird_installiert() {
+    let github = FakeGitHub::start();
+    let (ed, (pq, _)) = (keys(), pq_keys());
+    let release = github.release_pq(
+        "v0.4.1",
+        LINUX,
+        &linux_package(b"neu"),
+        (&ed, pq),
+        ("0.4.1", "0.4.1"),
+    );
+    let (outcome, on_disk) = try_update(&github, release, &updater_pq(&github, &ed, pq, "0.4.0"));
+    assert_eq!(outcome.unwrap(), Outcome::Installed(Version::new(0, 4, 1)));
+    assert_eq!(on_disk, b"neu");
+}
+
+#[test]
+fn quantensichere_signatur_fehlt_installiert_nichts() {
+    let github = FakeGitHub::start();
+    let (ed, (pq, _)) = (keys(), pq_keys());
+    // Only the classic signature, as releases before the second key.
+    let release = github.release("v0.4.1", LINUX, &linux_package(b"neu"), &ed, "0.4.1");
+    let (outcome, on_disk) = try_update(&github, release, &updater_pq(&github, &ed, pq, "0.4.0"));
+    let err = outcome.unwrap_err();
+    assert!(err.contains("Quantensichere Signatur zu"), "{err}");
+    assert!(err.contains("fehlt"), "{err}");
+    assert_eq!(on_disk, b"alt");
+}
+
+#[test]
+fn quantensichere_signatur_falsch_installiert_nichts() {
+    let github = FakeGitHub::start();
+    let (ed, (pq, other)) = (keys(), pq_keys());
+    let package = linux_package(b"boese");
+    let updater = updater_pq(&github, &ed, pq, "0.4.0");
+
+    // Made with another SLH-DSA key.
+    let release = github.release_pq("v0.4.1", LINUX, &package, (&ed, other), ("0.4.1", "0.4.1"));
+    let (outcome, on_disk) = try_update(&github, release, &updater);
+    let err = outcome.unwrap_err();
+    assert!(err.contains("Quantensichere Signatur von"), "{err}");
+    assert!(err.contains("ungültig"), "{err}");
+    assert_eq!(on_disk, b"alt");
+
+    // Right key, but made for an older version.
+    let release = github.release_pq("v0.4.1", LINUX, &package, (&ed, pq), ("0.4.1", "0.4.0"));
+    let (outcome, on_disk) = try_update(&github, release, &updater);
+    assert!(
+        outcome
+            .unwrap_err()
+            .contains("gehört nicht zu Version 0.4.1"),
+        "andere Version"
+    );
+    assert_eq!(on_disk, b"alt");
+
+    // The classic signature broken, the post-quantum one fine: still no.
+    let release = github.release_pq("v0.4.1", LINUX, &package, (&keys(), pq), ("0.4.1", "0.4.1"));
+    let (outcome, on_disk) = try_update(&github, release, &updater);
+    let err = outcome.unwrap_err();
+    assert!(err.starts_with("Signatur von"), "{err}");
+    assert_eq!(on_disk, b"alt");
+
+    // Swapped: the classic signature as `.minisig2`.
+    let mut release = github.release("v0.4.1", LINUX, &package, &ed, "0.4.1");
+    let classic =
+        github.files.lock().unwrap()[&format!("/download/v0.4.1/{LINUX}.minisig")].clone();
+    github.put(&format!("/download/v0.4.1/{LINUX}{SIG_PQ}"), classic);
+    release["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": format!("{LINUX}{SIG_PQ}"),
+            "browser_download_url": format!("{}/download/v0.4.1/{LINUX}{SIG_PQ}", github.base),
+        }));
+    let (outcome, on_disk) = try_update(&github, release, &updater);
+    assert!(
+        outcome.unwrap_err().contains("Quantensichere Signatur"),
+        "vertauscht"
+    );
+    assert_eq!(on_disk, b"alt");
+}
+
+#[test]
+fn alte_version_aktualisiert_auf_doppelt_signierte() {
+    // A Brisa without the second key (0.4.0 … 0.11.0) ignores `.minisig2`.
+    let github = FakeGitHub::start();
+    let (ed, (pq, _)) = (keys(), pq_keys());
+    let release = github.release_pq(
+        "v0.12.0",
+        LINUX,
+        &linux_package(b"neu"),
+        (&ed, pq),
+        ("0.12.0", "0.12.0"),
+    );
+    let old = updater(&github, &ed, "0.11.0", false, Platform::LinuxX86_64);
+    let (outcome, on_disk) = try_update(&github, release, &old);
+    assert_eq!(outcome.unwrap(), Outcome::Installed(Version::new(0, 12, 0)));
+    assert_eq!(on_disk, b"neu");
+}
+
+#[test]
+fn schluessel_mit_falschem_verfahren_abgelehnt() {
+    let (ed, (pq, _)) = (keys(), pq_keys());
+    let (ed, pq) = (ed.pk.to_base64(), pq.pk.to_base64());
+    assert!(Keys::new(&ed, Some(&pq)).unwrap().requires_pq());
+    assert!(!Keys::new(&ed, None).unwrap().requires_pq());
+    assert!(Keys::new(&pq, None).is_err(), "SLH-DSA als klassischer");
+    assert!(
+        Keys::new(&ed, Some(&ed)).is_err(),
+        "Ed25519 als quantensicherer"
+    );
+    assert!(Keys::new("RWQ_PUBLIC_KEY_NOT_SET_YET", None).is_err());
+    assert!(Keys::new(&ed, Some("U0xkaputt")).is_err());
+    // The Base64 prefix of an SLH-DSA key varies with its id; the scheme
+    // is read from the decoded bytes.
+    for _ in 0..4 {
+        let other = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::SlhDsa).unwrap();
+        assert_eq!(scheme(&other.pk.to_base64()), Some(*b"SL"));
+    }
+}
+
+#[test]
+fn eingebaute_schluessel_passen_zu_install_sh() {
+    let keys = Keys::embedded().unwrap();
+    assert_eq!(scheme(PUBLIC_KEY), Some(*b"Ed"));
+    assert_eq!(keys.requires_pq(), !PUBLIC_KEY_PQ.contains("NOT_SET"));
+    let script = include_str!("../../../install.sh");
+    assert!(script.contains(&format!("public_key=\"{PUBLIC_KEY}\"\n")));
+    assert!(script.contains(&format!("public_key_pq=\"{PUBLIC_KEY_PQ}\"\n")));
 }
 
 fn installed(dir: &Path, content: &[u8]) -> std::path::PathBuf {
@@ -419,15 +614,7 @@ fn writable_as_root() -> bool {
 
 #[test]
 fn falscher_schluessel_im_code_wird_gemeldet() {
-    let err = Updater::with(
-        "http://127.0.0.1:1",
-        "kein-schluessel",
-        "0.4.0",
-        false,
-        Platform::LinuxX86_64,
-    )
-    .err()
-    .unwrap();
+    let err = Keys::new("kein-schluessel", None).err().unwrap();
     assert!(err.contains("Schlüssel"), "{err}");
 }
 

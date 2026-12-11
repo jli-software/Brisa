@@ -5,7 +5,7 @@ resolver = "3"
 members = ["core", "app"]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -17,3 +17,11 @@ lto = "thin"
 opt-level = 3
 strip = true
 panic = "abort"
+
+# SLH-DSA (the post-quantum update signature) signs and checks very slowly
+# without optimisation: optimised in tests and debug builds too.
+[profile.dev.package.minisign]
+opt-level = 3
+
+[profile.dev.package.minisign-verify]
+opt-level = 3

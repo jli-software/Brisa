@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.12.0 – 2026-12-11
+
+Hardening: post-quantum where it matters, a faster start, a guarded supply
+chain.
+
+- **Post-quantum connections:** TLS now runs on rustls with aws-lc-rs
+  (reqwest 0.13) and offers the hybrid key exchange X25519MLKEM768 first,
+  with classic X25519 next to it. Anthropic, OpenAI/ChatGPT and the GitHub
+  downloads agree on it, so AI keys, tokens and updates stay closed even if
+  recorded now and attacked with a quantum computer later; other servers
+  answer classically as before. A test reads Brisa's own ClientHello on a
+  local socket to make sure.
+- **Certificates checked by the system** (`rustls-platform-verifier`)
+  instead of loading every root at start: the window appears in ≈ 105 ms
+  instead of ≈ 190 ms (Mac, release build), building a client takes under
+  a millisecond instead of ≈ 80 ms.
+- **One place for HTTP clients** (`core/src/net.rs`): feeds, updates and
+  both AI providers use the same builder, so the TLS choice lives there.
+- **Second, post-quantum update signature (prepared):** releases can carry
+  `<file>.minisig2` (SLH-DSA-SHA2-128s, minisign 2) next to `.minisig`
+  (Ed25519, unchanged). Once its public key is set in the code
+  (`scripts/make-pq-signing-key.sh`, by the maintainer, secret
+  `MINISIGN_KEY_PQ`), every Brisa built with it requires both signatures;
+  older versions keep checking `.minisig` and update as before.
+  `install.sh` checks `.minisig2` with minisign 2 or OpenSSL 3.5.
+  `cargo run -p brisa-core --example sign` makes and checks the signature
+  with the updater's own code. Until the key exists nothing changes.
+- **Supply chain:** every GitHub Action pinned to a commit, a `deny` job
+  (`cargo deny`: advisories, licenses, sources; `deny.toml`), a build
+  provenance attestation on every release file
+  (`gh attestation verify <file> --repo jli-software/Brisa`), and the
+  release checked with the updater's code before it is published.
+- README: new section „Updates and signatures“ (both keys, how to check a
+  file yourself) and TLS under Security.
+
 ## 0.11.0 – 2026-12-11
 
 Adding sources, the easy way: paste a site's address, Brisa finds its
