@@ -325,9 +325,11 @@ fn eingebaute_schluessel_passen_zu_install_sh() {
     let keys = Keys::embedded().unwrap();
     assert_eq!(scheme(PUBLIC_KEY), Some(*b"Ed"));
     assert_eq!(keys.requires_pq(), !PUBLIC_KEY_PQ.contains("NOT_SET"));
+    // Whole lines (Windows checks the script out with CRLF).
     let script = include_str!("../../../install.sh");
-    assert!(script.contains(&format!("public_key=\"{PUBLIC_KEY}\"\n")));
-    assert!(script.contains(&format!("public_key_pq=\"{PUBLIC_KEY_PQ}\"\n")));
+    let line = |l: String| script.lines().any(|s| s.trim_end() == l);
+    assert!(line(format!("public_key=\"{PUBLIC_KEY}\"")));
+    assert!(line(format!("public_key_pq=\"{PUBLIC_KEY_PQ}\"")));
 }
 
 fn installed(dir: &Path, content: &[u8]) -> std::path::PathBuf {
