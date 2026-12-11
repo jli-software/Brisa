@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1 – 2026-12-11
+
+- **Tiles without a picture** (wall and focus) show the source's icon on a
+  white field with its name, on a calm gradient in the category color –
+  instead of a flat colored block that stood out among the pictures.
+
 ## 0.10.0 – 2026-12-11
 
 The start view: news as bite-sized pieces to browse, sorted by the AI –

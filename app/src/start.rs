@@ -435,9 +435,16 @@ impl Brisa {
 
     /// The picture of an article: its image (cut to the frame), else the
     /// topic picture.
-    fn picture(&self, row: &ArticleRow, color: Hsla, large: bool) -> AnyElement {
+    /// The picture of an article. Without one: small (list) the topic
+    /// picture, large (wall, focus) the source's cover.
+    fn picture(&self, row: &ArticleRow, color: Hsla, large: bool, cx: &App) -> AnyElement {
         let topic = row.topic;
-        let fallback = move || topic_fill(topic, color);
+        let fallback: std::rc::Rc<dyn Fn() -> AnyElement> = if large {
+            let cover = self.source_cover(row, color, cx);
+            std::rc::Rc::new(move || cover.element())
+        } else {
+            std::rc::Rc::new(move || topic_fill(topic, color))
+        };
         match (row.image_state, &row.image_url) {
             // Tiles: the medium size; an image from before 0.10.0 without
             // it shows large until `fill_medium` made it.
@@ -447,10 +454,11 @@ impl Brisa {
                     .size_full()
                     .object_fit(ObjectFit::Cover)
                     .with_fallback(move || {
+                        let fallback = fallback.clone();
                         img(large.clone())
                             .size_full()
                             .object_fit(ObjectFit::Cover)
-                            .with_fallback(fallback)
+                            .with_fallback(move || fallback())
                             .into_any_element()
                     })
                     .into_any_element()
@@ -458,9 +466,29 @@ impl Brisa {
             (ImageState::Ok, Some(url)) => img(self.images.small(url))
                 .size_full()
                 .object_fit(ObjectFit::Cover)
-                .with_fallback(fallback)
+                .with_fallback(move || fallback())
                 .into_any_element(),
             _ => fallback(),
+        }
+    }
+
+    /// What a tile without picture shows: the source's icon on a white
+    /// field, its name below, on a calm gradient.
+    fn source_cover(&self, row: &ArticleRow, color: Hsla, cx: &App) -> Cover {
+        let theme = cx.theme();
+        let source = self.sources.iter().find(|s| s.id == row.source_id);
+        Cover {
+            icon: source.and_then(|s| match (s.icon_state, &s.icon_url) {
+                (ImageState::Ok, Some(url)) => Some(self.images.icon(url)),
+                _ => None,
+            }),
+            initials: brisa_core::sources::initials(&row.source_title),
+            name: row.source_title.clone().into(),
+            color,
+            from: color.opacity(0.10),
+            to: theme.secondary,
+            name_color: theme.muted_foreground,
+            edge: theme.border,
         }
     }
 
@@ -651,7 +679,7 @@ impl Brisa {
         let selected = self.selected == Some(ix) && self.bundle_cursor.is_none();
         let color = crate::theme::category_color(self.category_position(row.category_id), cx);
         let kind = kind_of(row, color, cx);
-        let picture = self.picture(row, color, false);
+        let picture = self.picture(row, color, false, cx);
         let meta = self.meta_line(row, color, cx);
         let sentence = row.gist.clone().unwrap_or_else(|| row.teaser.clone());
         let source_id = row.source_id;
@@ -761,7 +789,7 @@ impl Brisa {
         let selected = self.selected == Some(ix) && self.bundle_cursor.is_none();
         let color = crate::theme::category_color(self.category_position(row.category_id), cx);
         let kind = kind_of(row, color, cx);
-        let picture = self.picture(row, color, true);
+        let picture = self.picture(row, color, true, cx);
         let meta = self.meta_line(row, color, cx);
         let source_id = row.source_id;
         let read = row.read;
@@ -1025,7 +1053,7 @@ impl Brisa {
                     let row = self.articles.get(*row)?;
                     let color =
                         crate::theme::category_color(self.category_position(row.category_id), cx);
-                    Some(self.picture(row, color, false))
+                    Some(self.picture(row, color, false, cx))
                 }
                 _ => None,
             }
@@ -1140,7 +1168,7 @@ impl Brisa {
         };
         let color = crate::theme::category_color(self.category_position(row.category_id), cx);
         let kind = kind_of(row, color, cx);
-        let picture = self.picture(row, color, true);
+        let picture = self.picture(row, color, true, cx);
         let meta = self.meta_line(row, color, cx);
         let sentence = row.gist.clone().unwrap_or_else(|| row.teaser.clone());
         let source_id = row.source_id;
@@ -1432,6 +1460,72 @@ impl Brisa {
             .children(top)
             .child(div().flex_1())
             .children(bottom)
+            .into_any_element()
+    }
+}
+
+/// The cover of a tile without picture (see [`Brisa::source_cover`]).
+struct Cover {
+    icon: Option<std::path::PathBuf>,
+    initials: String,
+    name: SharedString,
+    color: Hsla,
+    from: Hsla,
+    to: Hsla,
+    name_color: Hsla,
+    edge: Hsla,
+}
+
+impl Cover {
+    fn element(&self) -> AnyElement {
+        const ICON: f32 = 40.;
+        let (initials, color) = (self.initials.clone(), self.color);
+        let initials = move || crate::view::initials_badge(&initials, color, ICON);
+        let icon = match &self.icon {
+            Some(path) => img(path.clone())
+                .flex_none()
+                .size(px(ICON))
+                .rounded(px(4.))
+                .object_fit(ObjectFit::Contain)
+                .with_fallback(initials)
+                .into_any_element(),
+            None => initials(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(self.from, 0.),
+                linear_color_stop(self.to, 1.),
+            ))
+            .child(
+                div()
+                    .size(px(64.))
+                    .rounded_xl()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui_kit::white().opacity(0.94))
+                    .border_1()
+                    .border_color(self.edge.opacity(0.6))
+                    .shadow_md()
+                    .child(icon),
+            )
+            .child(
+                div()
+                    .max_w(px(220.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(self.name_color)
+                    .child(self.name.clone()),
+            )
             .into_any_element()
     }
 }

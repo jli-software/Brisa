@@ -13,7 +13,7 @@ with the JavaScript framework of the same name.
 - Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.10.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.10.1** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a title in your language and a rating –

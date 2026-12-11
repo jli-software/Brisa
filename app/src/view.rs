@@ -3166,7 +3166,7 @@ fn topic_banner(topic: Topic, label: Option<&'static str>, color: Hsla) -> AnyEl
 }
 
 /// Initials of a source in its category color.
-fn initials_badge(initials: &str, color: Hsla, size: f32) -> AnyElement {
+pub(crate) fn initials_badge(initials: &str, color: Hsla, size: f32) -> AnyElement {
     div()
         .size(px(size))
         .flex_none()
