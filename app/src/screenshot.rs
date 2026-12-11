@@ -11,7 +11,8 @@
 //! scrolls the reader down, `BRISA_SHOT_SETTINGS=1`
 //! opens the settings (`allgemein`, `umfeld`, `ki`, `kategorien`: that page;
 //! `BRISA_SHOT_STYLE=<category>` switches its style there, unsaved),
-//! `BRISA_SHOT_SEARCH=<words>` searches, `BRISA_SHOT_DIALOG=palette`
+//! `BRISA_SHOT_SEARCH=<words>` searches, `BRISA_SHOT_ASK=1` opens the
+//! menu of „Weiterfragen“ (`=<target>`: with that target chosen), `BRISA_SHOT_DIALOG=palette`
 //! opens the command palette (`verwalten`: „Quellen verwalten“, `quelle`:
 //! „Quelle hinzufügen“, with `BRISA_SHOT_ADD=<address>` checked – this
 //! fetches the address), `BRISA_SHOT_SELECT=x1,y1,x2,y2` drags a text
@@ -91,6 +92,16 @@ pub fn after_open(
                         this.search
                             .update(cx, |s, cx| s.set_value(words.clone(), window, cx));
                         this.set_query(words, cx);
+                    })
+                })?;
+            }
+            if let Ok(target) = std::env::var("BRISA_SHOT_ASK") {
+                cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| {
+                        this.set_ask_menu(true, window, cx);
+                        if target != "1" {
+                            this.ask_menu.target = Some(target.clone());
+                        }
                     })
                 })?;
             }

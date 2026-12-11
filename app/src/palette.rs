@@ -1,5 +1,6 @@
 //! The command palette (Ctrl+K, on the Mac ⌘K): every action of the window
-//! in one list, found by words, with its shortcut where it has one.
+//! in one list, found by words, with its shortcut where it has one. With
+//! an article open, „Weiterfragen“ adds one line per target and question.
 
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
@@ -83,10 +84,63 @@ pub const ENTRIES: &[Entry] = &[
     },
 ];
 
-/// The commands holding every typed word (label or words), in table order.
-pub fn matching(query: &str) -> Vec<usize> {
+/// What a line of the palette does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Run {
+    /// [`ENTRIES`]`[ix]`.
+    Entry(usize),
+    /// „Weiterfragen“: target key and question.
+    Ask { target: String, question: String },
+}
+
+/// One line of the palette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub label: SharedString,
+    pub words: String,
+    pub key: Option<&'static str>,
+    pub run: Run,
+}
+
+/// The fixed commands, then with an article open „Weiterfragen“ per
+/// target and question.
+pub fn items(ask: Option<&brisa_core::ask::AskSettings>) -> Vec<Item> {
+    let mut out: Vec<Item> = ENTRIES
+        .iter()
+        .enumerate()
+        .map(|(ix, e)| Item {
+            label: e.label.into(),
+            words: e.words.into(),
+            key: e.key,
+            run: Run::Entry(ix),
+        })
+        .collect();
+    if let Some(ask) = ask {
+        let first = ask.default_target().key;
+        let mut targets = ask.targets();
+        // The default target first.
+        targets.sort_by_key(|t| !t.key.eq_ignore_ascii_case(&first));
+        for target in targets {
+            for question in ask.questions() {
+                out.push(Item {
+                    label: format!("{}: {question}", target.name).into(),
+                    words: "weiterfragen ki fragen erklären chat app".into(),
+                    key: None,
+                    run: Run::Ask {
+                        target: target.key.clone(),
+                        question,
+                    },
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The lines holding every typed word (label or words), in list order.
+pub fn matching(items: &[Item], query: &str) -> Vec<usize> {
     let query = query.to_lowercase();
-    ENTRIES
+    items
         .iter()
         .enumerate()
         .filter(|(_, e)| {
@@ -99,6 +153,7 @@ pub fn matching(query: &str) -> Vec<usize> {
 
 pub struct PaletteView {
     pub(crate) state: Entity<CommandState>,
+    items: Vec<Item>,
     hits: Vec<usize>,
     brisa: WeakEntity<Brisa>,
 }
@@ -109,9 +164,11 @@ impl Brisa {
             return;
         }
         let brisa = cx.entity().downgrade();
+        let items = items(self.current.is_some().then_some(&self.settings.ask));
         let view = cx.new(|cx| PaletteView {
             state: cx.new(|cx| CommandState::new(window, cx)),
-            hits: matching(""),
+            hits: matching(&items, ""),
+            items,
             brisa,
         });
         let focus = std::cell::Cell::new(true);
@@ -128,22 +185,27 @@ impl Brisa {
         });
     }
 
-    /// Runs command `ix`: back into the window, then the action as its
-    /// shortcut would.
-    pub(crate) fn run_command(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = ENTRIES.get(ix) else {
-            return;
-        };
+    /// Runs a line: back into the window, then the action as its
+    /// shortcut would (or „Weiterfragen“).
+    pub(crate) fn run_command(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        window.dispatch_action((entry.action)(), cx);
+        match run {
+            Run::Entry(ix) => {
+                if let Some(entry) = ENTRIES.get(ix) {
+                    window.dispatch_action((entry.action)(), cx);
+                }
+            }
+            Run::Ask { target, question } => self.ask_ai(Some(&target), Some(&question), cx),
+        }
     }
 }
 
 impl Render for PaletteView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.hits.iter().map(|&i| {
-            let entry = &ENTRIES[i];
+            let entry = self.items[i].clone();
             let key = entry.key.map(crate::shortcut).unwrap_or_default();
+            let label = entry.label.clone();
             CommandItem::new().label(entry.label).child(move |_, cx| {
                 div()
                     .flex()
@@ -151,7 +213,7 @@ impl Render for PaletteView {
                     .justify_between()
                     .gap_3()
                     .w_full()
-                    .child(entry.label)
+                    .child(label.clone())
                     .child(
                         div()
                             .flex_none()
@@ -178,14 +240,16 @@ impl Render for PaletteView {
             })
             .on_query(move |query, _, cx| {
                 let _ = query_owner.update(cx, |this, cx| {
-                    this.hits = matching(query);
+                    this.hits = matching(&this.items, query);
                     cx.notify();
                 });
             })
             .on_confirm(move |index, window, cx| {
-                let Some((ix, brisa)) = confirm_owner
+                let Some((run, brisa)) = confirm_owner
                     .read_with(cx, |this, _| {
-                        this.hits.get(index.row).map(|&ix| (ix, this.brisa.clone()))
+                        this.hits
+                            .get(index.row)
+                            .map(|&ix| (this.items[ix].run.clone(), this.brisa.clone()))
                     })
                     .ok()
                     .flatten()
@@ -193,7 +257,7 @@ impl Render for PaletteView {
                     return;
                 };
                 window.close_dialog(cx);
-                let _ = brisa.update(cx, |b, cx| b.run_command(ix, window, cx));
+                let _ = brisa.update(cx, |b, cx| b.run_command(run, window, cx));
             })
     }
 }
@@ -201,16 +265,48 @@ impl Render for PaletteView {
 #[cfg(test)]
 mod tests {
     // No `use super::*`: gpui-kit's glob would bring GPUI's `test` macro.
-    use super::{ENTRIES, matching};
+    use super::{ENTRIES, Run, items, matching};
 
     #[test]
     fn befehle_nach_woertern() {
-        assert_eq!(matching("").len(), ENTRIES.len());
-        let labels =
-            |q: &str| -> Vec<&str> { matching(q).iter().map(|&i| ENTRIES[i].label).collect() };
+        let all = items(None);
+        assert_eq!(matching(&all, "").len(), ENTRIES.len());
+        let labels = |q: &str| -> Vec<String> {
+            matching(&all, q)
+                .iter()
+                .map(|&i| all[i].label.to_string())
+                .collect()
+        };
         assert_eq!(labels("quelle hinz"), ["Quelle hinzufügen"]);
         assert_eq!(labels("OPML"), ["OPML importieren", "OPML exportieren"]);
         assert_eq!(labels("dunkel"), ["Hell oder dunkel wechseln"]);
         assert!(labels("gibt es nicht").is_empty());
+    }
+
+    #[test]
+    fn weiterfragen_pro_ziel_und_frage() {
+        let mut ask = brisa_core::ask::AskSettings {
+            target: "chatgpt".into(),
+            ..Default::default()
+        };
+        ask.set_questions(vec!["Erklär".into(), "Was tun?".into()]);
+        let all = items(Some(&ask));
+        assert_eq!(all.len(), ENTRIES.len() + 4, "2 Ziele × 2 Fragen");
+        let hits = matching(&all, "weiterfragen");
+        assert_eq!(
+            all[hits[0]].label.as_ref(),
+            "ChatGPT: Erklär",
+            "Standardziel zuerst"
+        );
+        assert_eq!(
+            all[hits[0]].run,
+            Run::Ask {
+                target: "chatgpt".into(),
+                question: "Erklär".into()
+            }
+        );
+        let hits = matching(&all, "claude was");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(all[hits[0]].label.as_ref(), "Claude: Was tun?");
     }
 }

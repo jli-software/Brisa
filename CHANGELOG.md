@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0 – 2026-12-11
+
+Weiterfragen: ask an AI app about an article.
+
+- **„Weiterfragen“** in the reader (next to „Im Browser öffnen“), key `a`
+  and in the command palette: opens Claude (default) or ChatGPT with a
+  question, the title and the link already in the prompt field – nothing
+  is sent automatically. The arrow next to the button chooses the target
+  and the question, or takes an own question.
+- Desktop app first (`claude://`, `codex://`), the web page when the app is
+  missing, the clipboard when nothing opens („mit Ctrl+V einfügen“, on the Mac ⌘V).
+- New settings page **„Weiterfragen“**: default target, „Text mitgeben“
+  (the reading version, cut to 6 000 characters, for paywalls), the
+  question templates (`{titel}`, `{link}`) and own targets (name + address
+  template with `{frage}`, only `https`, `claude`, `codex`). Stored in
+  `settings.toml` under `[ask]`, only where it differs from the defaults.
+- The profile and own keywords never go along.
+- After „Speichern“ in the settings the keys (j/k/a, Ctrl+,) work again
+  without a click first.
+
 ## 0.5.2 – 2026-12-11
 
 - **„Nach Updates suchen“** in the settings (Allgemein → Updates): looks

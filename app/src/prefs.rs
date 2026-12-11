@@ -1,7 +1,8 @@
-//! The settings dialog (Ctrl+,) in four pages: „Allgemein“ (theme,
+//! The settings dialog (Ctrl+,) in five pages: „Allgemein“ (theme,
 //! fetching, keeping, updates), „Mein Umfeld“ (products, own keywords,
-//! what is urgent), „KI“ (key, language, budget, „Neu einstufen“) and
-//! „Kategorien“ (style, „Nur Betroffenes zeigen“, „Worauf achten“).
+//! what is urgent), „KI“ (key, language, budget, „Neu einstufen“),
+//! „Kategorien“ (style, „Nur Betroffenes zeigen“, „Worauf achten“) and
+//! „Weiterfragen“ (`prefs/ask_page.rs`).
 //!
 //! The key goes straight into the system keyring and is never shown again
 //! (the field stays empty; a placeholder says one is saved). Everything
@@ -29,6 +30,8 @@ use gpui_kit::*;
 
 use crate::view::Brisa;
 
+mod ask_page;
+
 /// Where the user creates the key, loads credit and sets a spending limit.
 pub const CONSOLE_URL: &str = "https://platform.claude.com/";
 
@@ -45,10 +48,17 @@ pub enum Page {
     Profile,
     Ai,
     Categories,
+    Ask,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [Page::General, Page::Profile, Page::Ai, Page::Categories];
+    pub const ALL: [Page; 5] = [
+        Page::General,
+        Page::Profile,
+        Page::Ai,
+        Page::Categories,
+        Page::Ask,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -56,6 +66,7 @@ impl Page {
             Page::Profile => "Mein Umfeld",
             Page::Ai => "KI",
             Page::Categories => "Kategorien",
+            Page::Ask => "Weiterfragen",
         }
     }
 
@@ -65,6 +76,7 @@ impl Page {
             Page::Profile => "umfeld",
             Page::Ai => "ki",
             Page::Categories => "kategorien",
+            Page::Ask => "weiterfragen",
         }
     }
 }
@@ -111,6 +123,8 @@ pub struct SettingsView {
     keywords: Entity<TextareaState>,
     priorities: Entity<TextareaState>,
     budget: Entity<InputState>,
+    /// „Weiterfragen“.
+    ask: ask_page::AskPage,
     /// „Automatisch aktualisieren“ (and the rest of `[update]` as it was).
     update: UpdateSettings,
     /// Version and what the updater can do (without Brisa: tests).
@@ -276,6 +290,7 @@ impl SettingsView {
                 }),
             })
             .collect();
+        let ask = ask_page::AskPage::new(&settings.ask, window, cx);
         Self {
             brisa,
             page: Page::General,
@@ -291,6 +306,7 @@ impl SettingsView {
             keywords,
             priorities,
             budget,
+            ask,
             update: settings.update.clone(),
             update_line: SharedString::default(),
             _watch: None,
@@ -382,6 +398,7 @@ impl SettingsView {
         }
         let mut settings = self.base.clone();
         settings.ai = ai;
+        settings.ask = self.ask.read(cx).map_err(|e| (Page::Ask, e))?;
         settings.update = self.update.clone();
         settings.view.set_appearance(self.appearance);
         settings.feeds = FeedSettings {
@@ -427,7 +444,13 @@ impl SettingsView {
             .update(cx, |brisa, cx| brisa.apply_settings(settings, key, cx));
         crate::theme::apply(appearance, window, cx);
         match saved {
-            Ok(Ok(())) => true,
+            Ok(Ok(())) => {
+                // The keys (j/k/a, Ctrl+,) work again without a click.
+                if let Ok(focus) = self.brisa.read_with(cx, |b, _| b.focus.clone()) {
+                    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+                }
+                true
+            }
             Ok(Err(e)) => {
                 self.error = Some(e.into());
                 cx.notify();
@@ -1101,6 +1124,7 @@ impl Render for SettingsView {
             Page::Profile => self.render_profile(cx),
             Page::Ai => self.render_ai(cx),
             Page::Categories => self.render_categories(cx),
+            Page::Ask => self.render_ask(cx),
         };
         div()
             .debug_selector(|| "settings".into())

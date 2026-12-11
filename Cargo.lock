@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "brisa"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "brisa-core",
@@ -857,12 +857,13 @@ dependencies = [
  "semver",
  "serde_json",
  "tempfile",
+ "url",
  "winresource",
 ]
 
 [[package]]
 name = "brisa-core"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "dirs 7.0.0",

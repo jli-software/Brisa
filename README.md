@@ -156,6 +156,34 @@ Your profile and the title and text of the articles (up to 15 000
 characters) go to Anthropic with every request: do not enter internal server names, IP addresses or
 personal data.
 
+## Weiterfragen (ask an AI app)
+
+From an article, **„Weiterfragen“** (button next to „Im Browser öffnen“, key
+`a`, or the command palette) opens an AI app with a question about it
+already in the prompt field. Nothing is sent: you read the question there
+and send it yourself.
+
+- **Targets:** Claude (default) and ChatGPT. Brisa tries the desktop app
+  first (`claude://claude.ai/new?q=…`, `codex://threads/new?prompt=…`,
+  both documented by their makers) and opens the web page
+  (`https://claude.ai/new?q=…`, `https://chatgpt.com/?q=…`) when the app
+  is missing. If nothing opens, the question lands in the clipboard.
+- **Questions:** „Erklär mir das.“, „Betrifft mich das, und was muss ich
+  tun?“, „Erklär mir das technisch genau.“ – editable in the settings
+  („Weiterfragen“; `{titel}` and `{link}` place title and link) – plus an
+  own question in the menu of the arrow.
+- **Own targets:** a name and an address template with `{frage}` (also
+  `{titel}`, `{link}`). Only `https://`, `claude://` and `codex://`, the
+  placeholders only after the host, never a shell command. Without
+  `{frage}` Brisa opens the address and puts the question into the
+  clipboard.
+
+**What goes along:** your question, the title and the link (the AI fetches
+the article itself). With „Text mitgeben“ (settings, off by default) also
+the reading version, cut to at most 6 000 characters and to what fits a
+safe address (8 KB). **Never** your profile („Was ich einsetze“, „Was für
+mich brisant ist“) or your own keywords.
+
 ## Keys
 
 | Key                | Action                       |
@@ -165,6 +193,7 @@ personal data.
 | m                  | Toggle read / unread         |
 | o, Enter           | Open in the browser          |
 | t                  | German reading version / original |
+| a                  | Weiterfragen: ask the default AI app about the article |
 | Ctrl+C (Cmd+C)     | Copy the selected text (select with the mouse, double/triple click for word/paragraph) |
 | Esc                | Clear the selection          |
 | Ctrl+K             | Command palette (every command) |
@@ -184,8 +213,9 @@ On macOS Cmd replaces Ctrl.
   `BRISA_SCREENSHOT=shot.png` renders the window into a PNG without showing
   it (`BRISA_SHOT_OPEN=<n>` opens article n first).
   `BRISA_SHOT_OPEN_TITLE=<part>`, `BRISA_SHOT_FILTER=mine|wichtig|mark-<key>`
-  and `BRISA_SHOT_SETTINGS=1|unten` (`BRISA_SHOT_STYLE=<category>` switches
-  its style there), `BRISA_SHOT_ORIGINAL=1` and
+  and `BRISA_SHOT_SETTINGS=1|allgemein|umfeld|ki|kategorien|weiterfragen`
+  (`BRISA_SHOT_STYLE=<category>` switches its style there),
+  `BRISA_SHOT_ASK=1|<target>` (the menu of „Weiterfragen“), `BRISA_SHOT_ORIGINAL=1` and
   `BRISA_SHOT_SCROLL=<px>` show other views; `BRISA_FAKE_AI=1` uses
   invented AI answers without network (`BRISA_FAKE_AI=<title part>` declines
   those, `BRISA_FAKE_AI=schreibt` leaves the reading help unwritten).
@@ -210,6 +240,13 @@ plain text with the reader's own marks, never as HTML. A manipulated rating cann
 article that names one of your products (safety net). The API key is only
 in the system keyring, never in `settings.toml`, the database, a log or an
 error message.
+
+„Weiterfragen“ hands the system only addresses with `https`, `claude` or
+`codex` and a host, built from templates whose placeholders sit after the
+host; the article text is cleaned (control and invisible characters
+removed), cut and percent-encoded into the query, and opened without a
+shell (`open`, `xdg-open`, `url.dll`). The address is checked again right
+before it opens.
 
 ## License
 

@@ -42,7 +42,8 @@ gpui_kit::assets::icon_assets!(
         Rss,
         FileUp,
         FileDown,
-        TriangleAlert
+        TriangleAlert,
+        MessageCircleQuestionMark
     ]
 );
 

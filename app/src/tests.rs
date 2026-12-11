@@ -191,6 +191,8 @@ fn window_ai<'a>(
                     keys,
                     provider,
                     updates: crate::updates::Updates::Off("Test"),
+                    // Tests never open an app (see `tests/ask.rs`).
+                    open: Arc::new(|_: &str| Err("Test: nichts öffnen".into())),
                 },
                 window,
                 cx,
@@ -1529,3 +1531,5 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
         assert!(b.folded[0].open);
     });
 }
+
+mod ask;

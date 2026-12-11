@@ -120,6 +120,8 @@ pub struct Settings {
     pub update: UpdateSettings,
     pub view: ViewSettings,
     pub feeds: FeedSettings,
+    /// „Weiterfragen“ (0.6): targets, questions, „Text mitgeben“.
+    pub ask: crate::ask::AskSettings,
 }
 
 /// Light, dark, or as the system is.
@@ -545,6 +547,9 @@ pub fn to_toml(settings: &Settings) -> String {
     if !feeds.is_empty() {
         root.insert("feeds".into(), toml::Value::Table(feeds));
     }
+    if let Some(ask) = settings.ask.to_toml() {
+        root.insert("ask".into(), ask);
+    }
     if root.is_empty() {
         return String::new();
     }
@@ -581,6 +586,7 @@ impl Settings {
         f.interval_min = f.interval_min.clamp(MIN_INTERVAL_MIN, MAX_INTERVAL_MIN);
         f.first_read_days = f.first_read_days.min(MAX_DAYS);
         f.keep_days = f.keep_days.min(MAX_DAYS);
+        self.ask = self.ask.sanitized();
         self
     }
 }

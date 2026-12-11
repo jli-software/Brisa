@@ -3,6 +3,7 @@
 // Windows: release builds without a console window next to them.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ask;
 mod assets;
 mod fonts;
 mod manage;
@@ -42,7 +43,8 @@ actions!(
         ToggleTheme,
         ImportOpml,
         ExportOpml,
-        Rerate
+        Rerate,
+        AskAi
     ]
 );
 
@@ -75,6 +77,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("o", OpenInBrowser, keys),
         KeyBinding::new("enter", OpenInBrowser, keys),
         KeyBinding::new("t", ToggleOriginal, keys),
+        KeyBinding::new("a", AskAi, keys),
         KeyBinding::new(primary!("q"), Quit, ctx),
         KeyBinding::new(primary!(","), OpenSettings, ctx),
         KeyBinding::new(primary!("c"), CopyText, keys),
@@ -201,6 +204,12 @@ fn main() {
         } else {
             updates::Updates::Off("Bildschirmfoto")
         };
+        // Screenshots never open another app.
+        let open: brisa_core::ask::OpenFn = if shot.is_none() {
+            Arc::new(brisa_core::ask::system_open)
+        } else {
+            Arc::new(|_: &str| Err("Bildschirmfoto: nichts öffnen".into()))
+        };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 Brisa::new(
@@ -214,6 +223,7 @@ fn main() {
                         keys,
                         provider,
                         updates,
+                        open,
                     },
                     window,
                     cx,

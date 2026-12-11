@@ -5,6 +5,7 @@
 //! and is tested without network access.
 
 pub mod ai;
+pub mod ask;
 pub mod db;
 pub mod discover;
 pub mod feed;

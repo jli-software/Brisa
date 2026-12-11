@@ -33,7 +33,7 @@ use gpui_kit::*;
 
 use crate::updates::{UpdateState, Updates};
 use crate::{
-    AddCategory, AddSource, ClearSelection, CopyText, ExportOpml, FocusSearch, ImportOpml,
+    AddCategory, AddSource, AskAi, ClearSelection, CopyText, ExportOpml, FocusSearch, ImportOpml,
     ManageSources, NextArticle, OpenInBrowser, OpenPalette, OpenSettings, PrevArticle, Quit,
     Refresh, Rerate, ToggleOriginal, ToggleRead, ToggleTheme,
 };
@@ -83,6 +83,8 @@ pub struct Options {
     pub provider: ProviderFn,
     /// Whether and how Brisa updates itself.
     pub updates: Updates,
+    /// Opens an address of „Weiterfragen“ (in tests: only writes down).
+    pub open: brisa_core::ask::OpenFn,
 }
 
 /// What the AI is doing, for the status line and the reader.
@@ -208,6 +210,10 @@ pub struct Brisa {
     pub(crate) update: UpdateState,
     pub(crate) update_loop: Option<Task<()>>,
     pub(crate) update_task: Option<Task<()>>,
+    /// „Weiterfragen“: how addresses open, the arrow's menu, the opening.
+    pub(crate) open: brisa_core::ask::OpenFn,
+    pub(crate) ask_menu: crate::ask::AskMenu,
+    pub(crate) ask_task: Option<Task<()>>,
 }
 
 impl Brisa {
@@ -340,6 +346,9 @@ impl Brisa {
             update: UpdateState::default(),
             update_loop: None,
             update_task: None,
+            open: options.open,
+            ask_menu: crate::ask::AskMenu::default(),
+            ask_task: None,
         };
         this.reload();
         this.update_ai_status();
@@ -988,6 +997,12 @@ impl Brisa {
     ) {
         if !TextSelection::has_selection(window, cx) {
             self.open_in_browser(cx);
+        }
+    }
+
+    fn on_ask_ai(&mut self, _: &AskAi, window: &mut Window, cx: &mut Context<Self>) {
+        if !TextSelection::has_selection(window, cx) {
+            self.ask_ai(None, None, cx);
         }
     }
 
@@ -2299,7 +2314,7 @@ impl Brisa {
                 .child(empty_state(
                     "Artikel auswählen",
                     format!(
-                        "j/k blättern · m gelesen/ungelesen · o im Browser · {} alle Befehle",
+                        "j/k blättern · m gelesen/ungelesen · o im Browser · a weiterfragen · {} alle Befehle",
                         crate::shortcut("k")
                     ),
                     cx,
@@ -2320,6 +2335,7 @@ impl Brisa {
             .label("Im Browser öffnen")
             .disabled(!has_link)
             .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
+        let ask = self.render_ask(cx);
         let toggle = Button::new("toggle-read")
             .ghost()
             .small()
@@ -2479,6 +2495,7 @@ impl Brisa {
             .flex_wrap()
             .gap_2()
             .child(div().debug_selector(|| "open-browser".into()).child(open))
+            .child(ask)
             .children(language)
             .child(div().debug_selector(|| "toggle-read".into()).child(toggle));
         let fg = theme.foreground;
@@ -3145,6 +3162,7 @@ impl Render for Brisa {
             .on_action(cx.listener(Self::on_import_opml))
             .on_action(cx.listener(Self::on_export_opml))
             .on_action(cx.listener(Self::on_rerate))
+            .on_action(cx.listener(Self::on_ask_ai))
             .when(self.title_bar, |d| d.child(self.render_title_bar(cx)))
             .child(
                 div()
