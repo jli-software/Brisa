@@ -555,12 +555,9 @@ pub fn elements(text: &str, names: &[&str]) -> Vec<Element> {
 /// also Atom and JSON Feed): absolute URL and title, in page order, each
 /// URL once.
 pub fn feed_links(page: &str, base: &str) -> Vec<(String, Option<String>)> {
-    let head_end = page
-        .to_ascii_lowercase()
-        .find("</head")
-        .unwrap_or(page.len());
     let mut found: Vec<(String, Option<String>)> = Vec::new();
-    for link in elements(&page[..head_end], &["link"]) {
+    // The whole page: some put it after the head (a video site does).
+    for link in elements(page, &["link"]) {
         if link.closing {
             continue;
         }
@@ -584,6 +581,90 @@ pub fn feed_links(page: &str, base: &str) -> Vec<(String, Option<String>)> {
         }
     }
     found
+}
+
+/// Links on a page that look like feeds (`<a href>` with `rss`, `atom`,
+/// `feed` or `.xml` in the address), on the same site as `base` (its
+/// domain or a subdomain of it), absolute, at most `max`. Feed overview
+/// pages list their feeds like this.
+pub fn feed_anchors(page: &str, base: &str, max: usize) -> Vec<String> {
+    let site = |u: &str| {
+        url::Url::parse(u)
+            .ok()
+            .and_then(|u| u.host_str().map(registrable))
+    };
+    let Some(home) = site(base) else {
+        return Vec::new();
+    };
+    let mut found: Vec<String> = Vec::new();
+    for a in elements(page, &["a"]) {
+        if found.len() >= max {
+            break;
+        }
+        if a.closing {
+            continue;
+        }
+        let Some(mut parsed) = a
+            .attr("href")
+            .and_then(|h| crate::links::absolute(&h, base))
+            .and_then(|u| crate::links::safe_link(&u))
+            .and_then(|u| url::Url::parse(&u).ok())
+        else {
+            continue;
+        };
+        // `#main` is the same page.
+        parsed.set_fragment(None);
+        let url = parsed.to_string();
+        let tail = format!(
+            "{}?{}",
+            parsed.path().to_ascii_lowercase(),
+            parsed.query().unwrap_or_default().to_ascii_lowercase()
+        );
+        let feed_host = parsed
+            .host_str()
+            .is_some_and(|h| h.split('.').any(|l| matches!(l, "feeds" | "feed" | "rss")));
+        let looks = (feed_host
+            || ["rss", "atom", "/feed", "feed=", ".xml"]
+                .iter()
+                .any(|w| tail.contains(w)))
+            && !["feedback", "feedview", "sitemap", "oembed"]
+                .iter()
+                .any(|w| tail.contains(w));
+        if url.trim_end_matches('/') == base.split('#').next().unwrap_or(base).trim_end_matches('/')
+        {
+            continue;
+        }
+        if looks && site(&url).as_deref() == Some(home.as_str()) && !found.contains(&url) {
+            found.push(url);
+        }
+    }
+    found
+}
+
+/// The last two labels of a host (`news.example.com` → `example.com`):
+/// near enough to „the same site“ for feed links.
+fn registrable(host: &str) -> String {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let labels: Vec<&str> = host.split('.').collect();
+    labels[labels.len().saturating_sub(2)..].join(".")
+}
+
+/// The site's own name: `og:site_name`, else `application-name`.
+pub fn site_name(page: &str) -> Option<String> {
+    let head_end = page.find("</head").unwrap_or(page.len());
+    elements(&page[..head_end], &["meta"])
+        .into_iter()
+        .find_map(|m| {
+            let key = m
+                .attr("property")
+                .or_else(|| m.attr("name"))?
+                .to_ascii_lowercase();
+            matches!(key.as_str(), "og:site_name" | "application-name")
+                .then(|| m.attr("content"))
+                .flatten()
+        })
+        .map(|n| to_line(&n))
+        .filter(|n| !n.is_empty() && !n.contains('/') && n.chars().count() <= 60)
 }
 
 /// Plain text: unify line ends, keep paragraphs.

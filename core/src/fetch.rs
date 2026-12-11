@@ -22,6 +22,11 @@ pub const PAGE_MAX_BYTES: u64 = 1024 * 1024;
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// Pages and images: shorter, they only decorate.
 pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Feeds tried while looking for a site's feeds: many at once, the user
+/// waits.
+pub const CANDIDATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Most redirects Brisa follows.
+pub const MAX_REDIRECTS: usize = 5;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a request is for: decides the accepted types and the limits.
@@ -32,6 +37,10 @@ pub enum Kind {
     /// An address the user typed: a feed or a web page, at most
     /// [`MAX_BYTES`], never conditional.
     Check,
+    /// A feed or feed overview page Brisa tries while looking for a site's
+    /// feeds ([`crate::discover`]): like [`Kind::Check`], with a shorter
+    /// timeout and never into the local network.
+    Candidate,
     /// An HTML page, read only up to `</head>` (at most [`PAGE_MAX_BYTES`]).
     Page,
     /// An image: `Content-Type: image/*` without SVG, at most [`MAX_BYTES`].
@@ -45,6 +54,9 @@ pub struct Fetched {
     pub body: Vec<u8>,
     /// HTTP 304: the feed is as it was at the last fetch; no body.
     pub not_modified: bool,
+    /// Where the answer came from after redirects, if not from the
+    /// requested URL (relative links resolve against it).
+    pub final_url: Option<String>,
 }
 
 /// Fetches a URL; in the app [`Fetcher::fetch`], in tests a fake.
@@ -87,7 +99,13 @@ impl Fetcher {
             .user_agent(crate::user_agent())
             .timeout(TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let first = attempt.previous().first().map(|u| u.as_str());
+                match redirect_check(first, attempt.url(), attempt.previous().len()) {
+                    Ok(()) => attempt.follow(),
+                    Err(stop) => attempt.error(stop),
+                }
+            }))
             .https_only(false)
             .build()
             .map_err(|e| format!("HTTP-Client: {e}"))?;
@@ -107,6 +125,12 @@ impl Fetcher {
         if crate::links::safe_link(url).is_none() {
             return Err(crate::t!("error.only_http").into());
         }
+        // Only what the user typed or chose as a source may be local; a
+        // page, a feed or an image must not make Brisa knock on the router.
+        if matches!(kind, Kind::Candidate | Kind::Page | Kind::Image) && crate::links::is_local(url)
+        {
+            return Err(crate::t!("fetch.local").into());
+        }
         let (accept, timeout) = match kind {
             Kind::Feed => (
                 "application/rss+xml, application/atom+xml, application/feed+json, \
@@ -117,6 +141,11 @@ impl Fetcher {
                 "application/rss+xml, application/atom+xml, application/feed+json, \
                  application/xml;q=0.9, text/xml;q=0.9, text/html;q=0.8, */*;q=0.5",
                 TIMEOUT,
+            ),
+            Kind::Candidate => (
+                "application/rss+xml, application/atom+xml, application/feed+json, \
+                 application/xml;q=0.9, text/xml;q=0.9, text/html;q=0.8, */*;q=0.5",
+                CANDIDATE_TIMEOUT,
             ),
             Kind::Page => ("text/html, application/xhtml+xml;q=0.9", IMAGE_TIMEOUT),
             Kind::Image => (
@@ -145,9 +174,11 @@ impl Fetcher {
         }
         let response = request.send().map_err(describe)?;
         let status = response.status();
+        let final_url = Some(response.url().to_string()).filter(|u| u != url);
         if kind == Kind::Feed && status == reqwest::StatusCode::NOT_MODIFIED {
             return Ok(Fetched {
                 not_modified: true,
+                final_url,
                 ..Fetched::default()
             });
         }
@@ -173,7 +204,7 @@ impl Fetcher {
         );
         let body = match kind {
             Kind::Page => read_head(response, PAGE_MAX_BYTES)?,
-            Kind::Feed | Kind::Check | Kind::Image => {
+            Kind::Feed | Kind::Check | Kind::Candidate | Kind::Image => {
                 if response.content_length().is_some_and(|n| n > MAX_BYTES) {
                     return Err(too_big());
                 }
@@ -193,6 +224,7 @@ impl Fetcher {
             content_type,
             body,
             not_modified: false,
+            final_url,
         })
     }
 }
@@ -202,7 +234,7 @@ impl Fetcher {
 pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     match kind {
-        Kind::Feed | Kind::Check => Ok(()),
+        Kind::Feed | Kind::Check | Kind::Candidate => Ok(()),
         Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
         Kind::Page => Err(crate::t!("fetch.not_html", kind = ct)),
         Kind::Image if ct.starts_with("image/") && !ct.contains("svg") => Ok(()),
@@ -254,6 +286,48 @@ pub fn read_limited(reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, S
     Ok(body)
 }
 
+/// Why Brisa stops following redirects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectStop {
+    /// More than [`MAX_REDIRECTS`].
+    TooMany,
+    /// To something other than `http`/`https` (`file:`, `javascript:` …).
+    NotWeb,
+    /// From a public address into the local network ([`crate::links::is_local`]).
+    IntoLocal,
+}
+
+impl std::fmt::Display for RedirectStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RedirectStop::TooMany => crate::t!("fetch.redirects"),
+            RedirectStop::NotWeb => crate::t!("error.only_http"),
+            RedirectStop::IntoLocal => crate::t!("fetch.local_redirect"),
+        })
+    }
+}
+
+impl std::error::Error for RedirectStop {}
+
+/// May Brisa follow a redirect to `next`? `first` is the URL it started
+/// at, `hops` how many redirects it followed so far.
+pub fn redirect_check(
+    first: Option<&str>,
+    next: &url::Url,
+    hops: usize,
+) -> Result<(), RedirectStop> {
+    if hops >= MAX_REDIRECTS {
+        return Err(RedirectStop::TooMany);
+    }
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(RedirectStop::NotWeb);
+    }
+    if crate::links::is_local(next.as_str()) && !first.is_some_and(crate::links::is_local) {
+        return Err(RedirectStop::IntoLocal);
+    }
+    Ok(())
+}
+
 fn too_big() -> String {
     crate::t!("fetch.too_big", mb = MAX_BYTES / 1024 / 1024)
 }
@@ -264,6 +338,14 @@ fn describe(e: reqwest::Error) -> String {
     } else if e.is_connect() {
         crate::t!("fetch.no_connection").into()
     } else if e.is_redirect() {
+        // Our own reason, if the redirect policy stopped it.
+        let mut source = std::error::Error::source(&e);
+        while let Some(err) = source {
+            if let Some(stop) = err.downcast_ref::<RedirectStop>() {
+                return stop.to_string();
+            }
+            source = err.source();
+        }
         crate::t!("fetch.redirects").into()
     } else {
         // Without the URL: it is already in the source.
@@ -320,5 +402,73 @@ mod tests {
     #[test]
     fn user_agent_ohne_persoenliche_daten() {
         assert_eq!(crate::user_agent(), format!("Brisa/{}", crate::VERSION));
+    }
+
+    #[test]
+    fn weiterleitungen_pruefen() {
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        let public = Some("https://news.example/feed");
+        assert!(redirect_check(public, &u("https://www.news.example/feed"), 0).is_ok());
+        assert_eq!(
+            redirect_check(public, &u("https://a.example/"), MAX_REDIRECTS),
+            Err(RedirectStop::TooMany)
+        );
+        assert_eq!(
+            redirect_check(public, &u("file:///etc/passwd"), 1),
+            Err(RedirectStop::NotWeb)
+        );
+        assert_eq!(
+            redirect_check(public, &u("ftp://a.example/"), 1),
+            Err(RedirectStop::NotWeb)
+        );
+        for local in [
+            "http://127.0.0.1:8080/",
+            "http://localhost/",
+            "http://192.168.1.1/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+        ] {
+            assert_eq!(
+                redirect_check(public, &u(local), 1),
+                Err(RedirectStop::IntoLocal),
+                "{local}"
+            );
+        }
+        // Lokal zu lokal: der Nutzer hat die lokale Adresse selbst eingegeben.
+        assert!(
+            redirect_check(
+                Some("http://nas.local/feed"),
+                &u("http://192.168.1.5/feed"),
+                1
+            )
+            .is_ok()
+        );
+        assert!(RedirectStop::IntoLocal.to_string().contains("lokale Netz"));
+    }
+
+    #[test]
+    fn lokal_nur_fuer_eigene_adressen() {
+        let fetcher = Fetcher::new().unwrap();
+        // Ohne Netz: wird vor dem Abruf abgelehnt.
+        for kind in [Kind::Candidate, Kind::Page, Kind::Image] {
+            let err = fetcher.fetch("http://127.0.0.1:9/x", kind).unwrap_err();
+            assert!(err.contains("lokalen Netz"), "{kind:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn gzip_bombe_gilt_nach_dem_entpacken() {
+        use std::io::Write as _;
+        // 20 MB Nullen, gepackt rund 20 KB: reqwest entpackt beim Lesen,
+        // `read_limited` zählt die entpackten Bytes.
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![0u8; 1024 * 1024];
+        for _ in 0..20 {
+            packed.write_all(&zeros).unwrap();
+        }
+        let packed = packed.finish().unwrap();
+        assert!(packed.len() < 100_000, "{}", packed.len());
+        let err = read_limited(flate2::read::GzDecoder::new(&packed[..]), MAX_BYTES).unwrap_err();
+        assert!(err.contains("grösser als"), "{err}");
     }
 }

@@ -8,6 +8,7 @@ pub mod ai;
 pub mod ask;
 pub mod db;
 pub mod detect;
+pub mod directory;
 pub mod discover;
 pub mod feed;
 pub mod fetch;

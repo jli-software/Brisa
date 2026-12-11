@@ -177,6 +177,7 @@ mod tests {
             content_type: None,
             body,
             not_modified: false,
+            ..Default::default()
         })
     }
 

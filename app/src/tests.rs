@@ -32,6 +32,7 @@ fn ok(body: Vec<u8>, content_type: &str) -> Result<Fetched, String> {
         content_type: Some(content_type.into()),
         body,
         not_modified: false,
+        final_url: None,
     })
 }
 

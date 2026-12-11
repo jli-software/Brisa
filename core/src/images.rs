@@ -691,6 +691,7 @@ mod tests {
                 content_type: Some(ct.into()),
                 body: testdaten(name),
                 not_modified: false,
+                ..Default::default()
             })
         };
         match (kind, url) {

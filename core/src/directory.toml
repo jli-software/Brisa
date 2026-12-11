@@ -1,0 +1,61 @@
+# Known sites whose feeds Brisa cannot find on the page itself: they hide
+# them behind a cookie wall, announce none, or spread them over many hosts.
+#
+# One `[[site]]` per site: `hosts` it answers for (without `www.`), its
+# `name`, its public `feeds` (in the order Brisa offers them; `group` is a
+# hint for the category suggestion: security, ai, microsoft, tech, news)
+# and services that need a sign-in (`login`), shown but not yet addable.
+#
+# Every URL here was fetched and parsed by Brisa (`probe --find`) when it
+# was added. Only public, official feeds.
+
+[[site]]
+hosts = ["golem.de", "rss.golem.de"]
+name = "Golem.de"
+feeds = [
+  { url = "https://rss.golem.de/rss.php?feed=RSS2.0", group = "tech" },
+  { url = "https://rss.golem.de/rss.php?tp=sec&feed=RSS2.0", group = "security" },
+  { url = "https://rss.golem.de/rss.php?tp=dev&feed=RSS2.0", group = "tech" },
+  { url = "https://rss.golem.de/rss.php?tp=wirtschaft&feed=RSS2.0", group = "news" },
+  { url = "https://rss.golem.de/rss.php?tp=games&feed=RSS2.0", group = "tech" },
+  { url = "https://rss.golem.de/rss.php?tp=auto&feed=RSS2.0", group = "tech" },
+  { url = "https://rss.golem.de/rss.php?tp=foto&feed=RSS2.0", group = "tech" },
+]
+
+[[site]]
+hosts = ["heise.de"]
+name = "heise online"
+feeds = [
+  { url = "https://www.heise.de/rss/heise-atom.xml", group = "tech" },
+  { url = "https://www.heise.de/rss/heise-top-atom.xml", group = "tech" },
+  { url = "https://www.heise.de/security/rss/news-atom.xml", group = "security" },
+  { url = "https://www.heise.de/thema/Kuenstliche-Intelligenz.xml", group = "ai" },
+  { url = "https://www.heise.de/developer/rss/news-atom.xml", group = "tech" },
+  { url = "https://www.heise.de/ix/rss/news-atom.xml", group = "tech" },
+  { url = "https://www.heise.de/ct/rss/artikel-atom.xml", group = "tech" },
+  { url = "https://www.heise.de/rss/heise-Rubrik-IT-atom.xml", group = "tech" },
+  { url = "https://www.heise.de/rss/heise-Rubrik-Netzpolitik-atom.xml", group = "news" },
+  { url = "https://www.heise.de/rss/heise-Rubrik-Wissen-atom.xml", group = "news" },
+  { url = "https://www.heise.de/autos/rss/news-atom.xml", group = "tech" },
+]
+
+[[site]]
+hosts = [
+  "microsoft.com",
+  "msrc.microsoft.com",
+  "azure.microsoft.com",
+  "azure.status.microsoft",
+  "blogs.windows.com",
+  "devblogs.microsoft.com",
+  "learn.microsoft.com",
+]
+name = "Microsoft"
+feeds = [
+  { url = "https://api.msrc.microsoft.com/update-guide/rss", group = "security" },
+  { url = "https://www.microsoft.com/en-us/security/blog/feed/", group = "security" },
+  { url = "https://azure.status.microsoft/en-us/status/feed/", group = "microsoft" },
+  { url = "https://www.microsoft.com/releasecommunications/api/v2/m365/rss", group = "microsoft" },
+  { url = "https://blogs.windows.com/feed/", group = "microsoft" },
+  { url = "https://devblogs.microsoft.com/feed/", group = "tech" },
+]
+login = ["Microsoft 365 Service Health", "Microsoft 365 Message Center"]

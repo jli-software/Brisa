@@ -81,8 +81,7 @@ yours_stays = "{problem} – dein Stand bleibt"
 
 [discover]
 no_address = "Bitte eine Adresse eingeben"
-no_feed = "Auf dieser Seite ist kein Feed (RSS/Atom) angegeben"
-feed_broken = "Der Feed der Seite geht nicht: {error}"
+no_feed = "Kein Feed gefunden"
 
 [feed]
 invalid = "Kein gültiger Feed: {error}"
@@ -97,10 +96,14 @@ no_type = "ohne Typ"
 too_big = "Antwort grösser als {mb} MB"
 redirects = "Zu viele Weiterleitungen"
 read_aborted = "Lesen abgebrochen: {error}"
+local = "Adresse im lokalen Netz – nur wenn du sie selbst eingibst"
+local_redirect = "Weiterleitung ins lokale Netz blockiert"
 
 [opml]
 not_opml = "Keine OPML-Datei"
 no_feeds = "Die Datei enthält keine Feeds"
+too_many = "Die Datei enthält mehr als {n} Feeds"
+too_big = "Die Datei ist grösser als {mb} MB"
 
 [keyring]
 in_windows = "im Schlüsselbund von Windows (Anmeldeinformationsverwaltung)"

@@ -73,10 +73,23 @@ fn revised_guids(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// An element holding only an empty `<![CDATA[]]>` (one podcast plugin
+/// writes `<itunes:summary><![CDATA[]]></itunes:summary>`) makes feed-rs
+/// fail the whole feed („missing text“): drop the element.
+fn empty_cdata(bytes: &[u8]) -> Cow<'_, [u8]> {
+    static EMPTY: OnceLock<Regex> = OnceLock::new();
+    EMPTY
+        .get_or_init(|| {
+            Regex::new(r"<[A-Za-z][\w:.-]*[^>]*>\s*<!\[CDATA\[\]\]>\s*</[A-Za-z][\w:.-]*\s*>")
+                .expect("valid pattern")
+        })
+        .replace_all(bytes, &b""[..])
+}
+
 /// Parses a feed; `feed_url` resolves relative links.
 pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
     let revised = revised_guids(bytes);
-    let feed = feed_rs::parser::parse(&*zoneless_dates(bytes))
+    let feed = feed_rs::parser::parse(&*zoneless_dates(&empty_cdata(bytes)))
         .map_err(|e| crate::t!("feed.invalid", error = e))?;
     let title = feed
         .title
@@ -93,7 +106,9 @@ pub fn parse(bytes: &[u8], feed_url: &str) -> Result<Parsed, String> {
                 .iter()
                 .find(|l| l.rel.as_deref().is_none_or(|r| r == "alternate"))
                 .or(entry.links.first())
-                .and_then(|l| links::absolute(&l.href, feed_url));
+                .and_then(|l| links::absolute(&l.href, feed_url))
+                // Only web links: never `javascript:` or `file:` from a feed.
+                .and_then(|u| links::safe_link(&u));
             let title = entry
                 .title
                 .as_ref()
@@ -433,5 +448,17 @@ mod tests {
         let err = parse(b"<html><body>Kein Feed</body></html>", "https://x.example").unwrap_err();
         assert!(err.starts_with("Kein gültiger Feed"), "{err}");
         assert!(parse(b"", "https://x.example").is_err());
+    }
+
+    #[test]
+    fn leeres_cdata_bricht_den_feed_nicht() {
+        let xml = br#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Blog</title>
+<item><title>Eins</title><guid>1</guid><description><![CDATA[Text]]></description>
+<itunes:summary>
+  <![CDATA[]]>
+</itunes:summary></item></channel></rss>"#;
+        let parsed = parse(xml, "https://blog.example/feed/").unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].title, "Eins");
     }
 }

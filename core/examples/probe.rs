@@ -14,21 +14,47 @@ fn main() {
     let fetcher = brisa_core::fetch::Fetcher::new().expect("HTTP-Client");
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--find") {
-        let fetch = |u: &str, k| fetcher.fetch(u, k);
+        // `BRISA_TRACE=1`: every request and its answer.
+        let trace = std::env::var_os("BRISA_TRACE").is_some();
+        let fetch = |u: &str, k| {
+            let result = fetcher.fetch(u, k);
+            if trace {
+                match &result {
+                    Ok(f) => eprintln!("  {k:?} {u} → {} Bytes {:?}", f.body.len(), f.final_url),
+                    Err(e) => eprintln!("  {k:?} {u} → {e}"),
+                }
+            }
+            result
+        };
         for input in &args[1..] {
-            match brisa_core::discover::probe(input, &fetch) {
-                Ok(found) => println!(
-                    "OK    | {input} → {} | „{}“, {} Einträge{}",
-                    found.url,
-                    found.title,
-                    found.feed.items.len(),
-                    if found.from_page {
-                        ", über die Seite"
-                    } else {
-                        ""
+            let start = std::time::Instant::now();
+            let result = brisa_core::discover::discover(input, &fetch, brisa_core::now());
+            let ms = start.elapsed().as_millis();
+            match result {
+                Ok(site) => {
+                    println!(
+                        "OK    | {input} | „{}“, {} Feeds, {ms} ms{}",
+                        site.name,
+                        site.feeds.len(),
+                        if site.login.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", mit Anmeldung: {}", site.login.join(", "))
+                        }
+                    );
+                    for f in &site.feeds {
+                        println!(
+                            "        {:?} {} | „{}“, {} Einträge, {}/Tag, Gruppe {:?}",
+                            f.origin,
+                            f.url,
+                            f.title,
+                            f.feed.items.len(),
+                            f.per_day.map(|r| format!("{r:.1}")).unwrap_or("?".into()),
+                            brisa_core::discover::group(f),
+                        );
                     }
-                ),
-                Err(e) => println!("FEHLER| {input} | {e}"),
+                }
+                Err(e) => println!("FEHLER| {input} | {e} ({ms} ms)"),
             }
         }
         return;

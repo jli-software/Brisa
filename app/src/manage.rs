@@ -265,11 +265,7 @@ impl Brisa {
             };
             let folders = cx
                 .background_executor()
-                .spawn(async move {
-                    let text = std::fs::read_to_string(&path)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    opml::parse(&text)
-                })
+                .spawn(async move { opml::read_file(&path) })
                 .await;
             let _ = this.update(cx, |this, cx| this.finish_import(folders, cx));
         })
@@ -614,7 +610,7 @@ impl Render for AddSourceView {
                                 .flex_col()
                                 .gap_0p5()
                                 .child(div().text_color(theme.foreground).child(
-                                    if found.from_page {
+                                    if found.from_page() {
                                         t!("manage.found_on_page")
                                     } else {
                                         t!("manage.found")

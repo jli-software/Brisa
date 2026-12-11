@@ -9,6 +9,23 @@ use crate::html;
 
 /// Category for feeds that stand outside any folder.
 pub const LOOSE: &str = "Importiert";
+/// Most feeds one file may bring (a reader's whole export has a few
+/// hundred; more is a mistake or an attack).
+pub const MAX_FEEDS: usize = 2000;
+/// Largest OPML file Brisa reads.
+pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Reads and parses an OPML file from disk ([`MAX_FILE_BYTES`] at most).
+pub fn read_file(path: &std::path::Path) -> Result<Vec<Folder>, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    if size > MAX_FILE_BYTES {
+        return Err(crate::t!("opml.too_big", mb = MAX_FILE_BYTES / 1024 / 1024));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse(&text)
+}
 
 /// A folder of the file: the category name and its feeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,14 +49,25 @@ pub fn parse(text: &str) -> Result<Vec<Folder>, String> {
     // Open outlines: `Some(name)` a folder, `None` a feed written with a
     // closing tag.
     let mut open: Vec<Option<String>> = Vec::new();
+    let mut count = 0usize;
     for outline in html::elements(text, &["outline"]) {
         if outline.closing {
             open.pop();
             continue;
         }
         let label = outline.attr("title").or_else(|| outline.attr("text"));
-        match outline.attr("xmlurl") {
-            Some(url) => {
+        // Only web addresses: never `file:` or `javascript:` from a file.
+        match outline.attr("xmlurl").map(|u| crate::links::safe_link(&u)) {
+            Some(None) => {
+                if !outline.self_closing {
+                    open.push(None);
+                }
+            }
+            Some(Some(url)) => {
+                count += 1;
+                if count > MAX_FEEDS {
+                    return Err(crate::t!("opml.too_many", n = MAX_FEEDS));
+                }
                 let folder = open
                     .iter()
                     .rev()
@@ -162,5 +190,33 @@ mod tests {
         assert!(text.contains("&amp;b=2"), "{text}");
         assert!(text.contains("„Zitat“ &amp; mehr"), "{text}");
         assert_eq!(parse(&text).unwrap(), folders);
+    }
+
+    #[test]
+    fn zu_viele_oder_fremde_adressen() {
+        let many: String = (0..=MAX_FEEDS)
+            .map(|i| format!(r#"<outline text="F{i}" xmlUrl="https://f.example/{i}.xml"/>"#))
+            .collect();
+        let err = parse(&format!("<opml><body>{many}</body></opml>")).unwrap_err();
+        assert!(err.contains("2000"), "{err}");
+
+        let odd = r#"<opml><body><outline text="Ordner">
+            <outline text="Skript" xmlUrl="javascript:alert(1)"/>
+            <outline text="Datei" xmlUrl="file:///etc/passwd"></outline>
+            <outline text="Gut" xmlUrl="https://gut.example/feed"/>
+        </outline></body></opml>"#;
+        let folders = parse(odd).unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "Ordner");
+        assert_eq!(folders[0].feeds.len(), 1);
+        assert_eq!(folders[0].feeds[0].url, "https://gut.example/feed");
+
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("gross.opml");
+        std::fs::write(&big, vec![b' '; (MAX_FILE_BYTES + 1) as usize]).unwrap();
+        assert!(read_file(&big).unwrap_err().contains("MB"));
+        let ok = dir.path().join("ok.opml");
+        std::fs::write(&ok, odd).unwrap();
+        assert_eq!(read_file(&ok).unwrap()[0].feeds.len(), 1);
     }
 }

@@ -81,8 +81,7 @@ yours_stays = "{problem} – your state stays"
 
 [discover]
 no_address = "Please enter an address"
-no_feed = "This page names no feed (RSS/Atom)"
-feed_broken = "The page’s feed does not work: {error}"
+no_feed = "No feed found"
 
 [feed]
 invalid = "Not a valid feed: {error}"
@@ -97,10 +96,14 @@ no_type = "no type"
 too_big = "Answer larger than {mb} MB"
 redirects = "Too many redirects"
 read_aborted = "Reading aborted: {error}"
+local = "Address in the local network – only if you type it yourself"
+local_redirect = "Redirect into the local network blocked"
 
 [opml]
 not_opml = "Not an OPML file"
 no_feeds = "The file holds no feeds"
+too_many = "The file holds more than {n} feeds"
+too_big = "The file is larger than {mb} MB"
 
 [keyring]
 in_windows = "in the Windows keyring (Credential Manager)"
