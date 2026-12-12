@@ -1982,7 +1982,10 @@ impl Brisa {
                 .cursor_pointer()
                 .text_color(theme.warning)
                 .hover(|s| s.text_color(theme.foreground))
-                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+                // Straight to the page that says what is wrong.
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings_at(crate::prefs::Page::Sync, false, window, cx)
+                }))
                 .child(
                     div()
                         .flex_none()

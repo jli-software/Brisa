@@ -818,14 +818,22 @@ fn einstellungen_oeffnen_und_speichern(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(&primary(","));
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings").is_some(), "Dialog fehlt");
-    // Seiten: Allgemein zuerst, dann Umfeld, KI, Kategorien.
+    // Seiten: Allgemein zuerst, dann Radar, KI, Kategorien.
     assert!(cx.debug_bounds("settings-theme-system").is_some());
     assert!(cx.debug_bounds("settings-key-status").is_none());
-    click(cx, "settings-tab-umfeld");
+    click(cx, "settings-tab-radar");
     assert!(cx.debug_bounds("settings-privacy").is_some());
     assert!(cx.debug_bounds("settings-keywords").is_some());
     click(cx, "settings-tab-ki");
     assert!(cx.debug_bounds("settings-key-status").is_some());
+    // „Neu einstufen“ steht zuunterst: erst hinscrollen.
+    let page = cx.debug_bounds("settings").unwrap();
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: page.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
     click(cx, "settings-rerate");
     assert!(cx.debug_bounds("settings-rerate-ask").is_some());
 
@@ -1592,6 +1600,7 @@ mod ask;
 mod card;
 mod codex;
 mod language;
+mod prefs;
 mod spaces;
 mod start;
 mod sync;

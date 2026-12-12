@@ -9,7 +9,7 @@
 //! `mark-new_model`: a mark), `BRISA_SHOT_ORIGINAL=1`
 //! the original instead of the reading version, `BRISA_SHOT_SCROLL=<px>`
 //! scrolls the reader down, `BRISA_SHOT_SETTINGS=1`
-//! opens the settings (`allgemein`, `umfeld`, `ki`, `kategorien`: that page;
+//! opens the settings (`allgemein`, `radar`, `ki`, `kategorien`, `weiterfragen`, `sync`: that page;
 //! `BRISA_SHOT_STYLE=<category>` switches its style there, unsaved),
 //! `BRISA_SHOT_SEARCH=<words>` searches, `BRISA_SHOT_ASK=1` opens the
 //! menu of „Weiterfragen“ (`=<target>`: with that target chosen), `BRISA_SHOT_DIALOG=palette`

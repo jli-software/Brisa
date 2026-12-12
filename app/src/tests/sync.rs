@@ -203,6 +203,7 @@ fn ohne_sync_ordner_wie_bisher(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("sync-status").is_none());
     cx.simulate_keystrokes(&primary(","));
     cx.run_until_parked();
+    click(cx, "settings-tab-sync");
     assert!(cx.debug_bounds("settings-sync-choose").is_some());
     assert!(cx.debug_bounds("settings-sync-off").is_none());
 }

@@ -8,11 +8,11 @@ use brisa_core::t;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{SettingsView, field, note, section};
+use super::{SettingsView, bare, group, line, segmented};
 
 /// An own target's address, as an example.
 fn template_example() -> String {
@@ -150,7 +150,6 @@ fn row(name: &str, url: &str, window: &mut Window, cx: &mut App) -> TargetRow {
 
 impl SettingsView {
     pub(super) fn render_ask(&mut self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
         // The targets to choose from: built in, then the own ones by
         // their typed names.
         let mut choices: Vec<(String, String)> = ask::BUILTIN
@@ -164,25 +163,21 @@ impl SettingsView {
             }
         }
         let targets =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .children(choices.into_iter().enumerate().map(|(ix, (key, name))| {
-                    let active = key.eq_ignore_ascii_case(&self.ask.target);
-                    div()
-                        .debug_selector(move || format!("settings-ask-target-{ix}"))
-                        .child(
-                            Button::new(SharedString::from(format!("settings-ask-target-{ix}")))
-                                .small()
-                                .label(name)
-                                .map(|b| if active { b.primary() } else { b.outline() })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ask.target = key.clone();
-                                    cx.notify();
-                                })),
-                        )
-                }));
+            segmented(cx).children(choices.into_iter().enumerate().map(|(ix, (key, name))| {
+                let active = key.eq_ignore_ascii_case(&self.ask.target);
+                div()
+                    .debug_selector(move || format!("settings-ask-target-{ix}"))
+                    .child(
+                        Button::new(SharedString::from(format!("settings-ask-target-{ix}")))
+                            .small()
+                            .label(name)
+                            .map(|b| if active { b.primary() } else { b.ghost() })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ask.target = key.clone();
+                                cx.notify();
+                            })),
+                    )
+            }));
         let rows = self.ask.rows.iter().enumerate().map(|(ix, row)| {
             div()
                 .debug_selector(move || format!("settings-ask-row-{ix}"))
@@ -220,90 +215,71 @@ impl SettingsView {
                         ),
                 )
         });
+        let send_text = div()
+            .debug_selector(|| "settings-ask-send-text".into())
+            .child(
+                Switch::new("ask-send-text")
+                    .checked(self.ask.send_text)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.ask.send_text = *checked;
+                        cx.notify();
+                    })),
+            );
+        let add = div().flex().child(
+            div().debug_selector(|| "settings-ask-add".into()).child(
+                Button::new("settings-ask-add")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(Ph::Plus))
+                    .label(t!("ask_page.add"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let new = row("", "", window, cx);
+                        this.ask.rows.push(new);
+                        cx.notify();
+                    })),
+            ),
+        );
         div()
             .debug_selector(|| "settings-ask".into())
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_6()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("ask_page.intro")),
-            )
-            .child(field(
-                t!("ask_page.default_target"),
-                Some(t!("ask_page.default_target_hint").into()),
-                targets.into_any_element(),
-                cx,
-            ))
-            .child(
-                div()
-                    .debug_selector(|| "settings-ask-text".into())
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .debug_selector(|| "settings-ask-send-text".into())
-                            .flex()
-                            .child(
-                                Switch::new("ask-send-text")
-                                    .checked(self.ask.send_text)
-                                    .label(t!("ask_page.send_text"))
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.ask.send_text = *checked;
-                                        cx.notify();
-                                    })),
-                            ),
+                group(Ph::ArrowSquareOut, t!("ask_page.target"))
+                    .tip("settings-ask", t!("ask_page.intro"))
+                    .line(
+                        line(t!("ask_page.default_target"))
+                            .tip("settings-ask-target", t!("ask_page.default_target_hint"))
+                            .control(targets),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t!("ask_page.send_text_hint", max = ask::MAX_TEXT_CHARS)),
+                    .line(
+                        div().debug_selector(|| "settings-ask-text".into()).child(
+                            line(t!("ask_page.send_text"))
+                                .tip(
+                                    "settings-ask-send-text",
+                                    t!("ask_page.send_text_hint", max = ask::MAX_TEXT_CHARS),
+                                )
+                                .control(send_text),
+                        ),
                     ),
             )
-            .child(section(t!("ask_page.own_targets"), cx))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(hint(t!("ask_page.own_targets_hint"))),
+                group(Ph::PuzzlePiece, t!("ask_page.own_targets"))
+                    .tip("settings-ask-own", hint(t!("ask_page.own_targets_hint")))
+                    .lines(rows.map(bare))
+                    .line(bare(add)),
             )
-            .children(rows)
-            .child(
-                div().flex().child(
-                    div().debug_selector(|| "settings-ask-add".into()).child(
-                        Button::new("settings-ask-add")
-                            .small()
-                            .outline()
-                            .icon(Icon::new(Ph::Plus))
-                            .label(t!("ask_page.add"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let new = row("", "", window, cx);
-                                this.ask.rows.push(new);
-                                cx.notify();
-                            })),
-                    ),
-                ),
-            )
-            .child(section(t!("ask_page.questions"), cx))
             .child(
                 div()
                     .debug_selector(|| "settings-ask-questions".into())
-                    .child(field(
-                        t!("ask_page.templates"),
-                        Some(hint(t!("ask_page.questions_hint")).into()),
-                        Textarea::new(&self.ask.questions).into_any_element(),
-                        cx,
-                    )),
+                    .child(
+                        group(Ph::ChatCircleDots, t!("ask_page.questions"))
+                            .tip(
+                                "settings-ask-questions",
+                                hint(t!("ask_page.questions_hint")),
+                            )
+                            .line(bare(Textarea::new(&self.ask.questions))),
+                    ),
             )
-            .child(note(
-                "settings-ask-privacy",
-                Ph::ShieldWarning,
-                theme.warning,
-                t!("ask_page.privacy"),
-            ))
     }
 }

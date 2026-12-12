@@ -155,6 +155,7 @@ phosphor! {
     Star => "star",
     Sun => "sun",
     Swap => "swap",
+    Target => "target",
     TerminalWindow => "terminal-window",
     TextAa => "text-aa",
     ThumbsDown => "thumbs-down",

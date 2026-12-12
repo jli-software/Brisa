@@ -98,7 +98,14 @@ fn einstellungen_auf_englisch(cx: &mut TestAppContext) {
     assert!(month.ends_with("so far this month"), "{month}");
     cx.simulate_keystrokes(&primary(","));
     cx.run_until_parked();
-    for page in ["umfeld", "ki", "kategorien", "weiterfragen", "allgemein"] {
+    for page in [
+        "radar",
+        "ki",
+        "kategorien",
+        "weiterfragen",
+        "sync",
+        "allgemein",
+    ] {
         click(cx, super::selector(format!("settings-tab-{page}")));
     }
     assert!(cx.debug_bounds("settings-language-system").is_some());

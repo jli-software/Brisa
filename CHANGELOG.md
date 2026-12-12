@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.15.0 – 2026-12-12
+
+Settings: always fit, clear names, one look.
+
+- **The dialog fits every window:** its height follows the window, only
+  the page scrolls, „Speichern“ and „Abbrechen“ always stay visible – also
+  at 900×480 (GPD). Before, a fixed height pushed the end of a page out of
+  reach in small windows.
+- **Pages in a sidebar on the left** with icons: Allgemein, Radar, KI,
+  Kategorien, Weiterfragen, Sync. In a window narrower than 760 px they
+  become a row on top.
+- **„Mein Umfeld“ is now „Radar“**, with three parts: „Produkte“,
+  „Brisant“, „Stichwörter“. A badge says where the words go („an KI“ or
+  „lokal“).
+- **Sync has its own page**; the sync line in the sidebar opens it.
+- **One look on every page:** groups as cards, the name left, the control
+  right, choices as one segmented control. Explanations sit behind (i)
+  instead of on the page; help texts are short.
+- **Privacy is one short line** above the buttons (Radar, KI,
+  Weiterfragen) instead of a box at the end; „mehr“ shows all of it.
+- Screenshots: `BRISA_SHOT_SIZE=<w>x<h>` sets the window size;
+  `BRISA_SHOT_SETTINGS` knows `radar` and `sync`.
+
 ## 0.14.0 – 2026-12-12
 
 Reading: a card over the wall instead of a panel beside it.

@@ -11,14 +11,14 @@ with the JavaScript framework of the same name.
 - Your own sources in your own categories: paste a site's address and Brisa finds all its feeds (RSS, Atom, JSON Feed; also YouTube, GitHub, Reddit, Mastodon, Bluesky, Substack, Medium), tick the ones you want; manage them as tiles with their state, OPML import and export (or drop the file on the window)
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
 - In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
-- Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
+- Two kinds of categories: **Sicherheit** rated by your own radar (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.14.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.15.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a title in your language and a rating –
-security news by your profile, AI news on the merits – and helps reading
+security news by your radar, AI news on the merits – and helps reading
 them: „Für dich“ (For you) or „Kurz gesagt“ (In short), „Technisch erklärt“
 (Technically explained) for news, „Kurz erklärt“ (Explained briefly) and a
 reading version. You manage sources and categories yourself, search all
@@ -223,7 +223,7 @@ Enter the key in the settings (Ctrl+,); it lives only in the system keyring
 gnome-keyring or KeePassXC with Secret Service integration; entry „Brisa“).
 Without a keyring (e.g. a bare sway session) the settings say so and Brisa
 runs without AI. Without a key Brisa works as
-before, and articles naming a product from „Was ich einsetze“ are still
+before, and articles naming a product from your radar („Produkte“) are still
 marked.
 
 - Every **category** has a style (settings, „Kategorien“): **Sicherheit**
@@ -233,7 +233,7 @@ marked.
   list, with an estimate of the cost.
 - The **overview** rates every article of the last 7 days: a title in the
   target language (see Language) and one sentence why. Sicherheit: 🔴 critical · 🟡 relevant · ⚪ info by
-  your profile. News: ⭐ important or not, on the merits, and up to two
+  your radar. News: ⭐ important or not, on the merits, and up to two
   marks (Neues Modell, Neue Funktion, Forschung, Sicherheit, Firmen & Geld,
   Recht).
 - The **reading help** comes automatically for 🔴, 🟡 and ⭐, for the rest
@@ -245,7 +245,7 @@ marked.
   text. `t` switches between it and the original. Articles in the target
   language are only assessed, not translated (when a feed names no language, Brisa
   recognises it).
-- **Eigene Stichwörter** (settings, „Mein Umfeld“): a word from this list
+- **Stichwörter** (settings, „Radar“): a word from this list
   in a title lifts a security article to at least 🟡, like a product – but
   the list stays on your computer and never goes to the AI.
 - **„Nur Betroffenes zeigen“** (per category, „Kategorien“): rated ⚪
@@ -257,7 +257,7 @@ marked.
   up; the settings (KI) show the cost of the month. The status line names
   the AI only when it needs a hand (no key, an error).
 
-Your profile and the title and text of the articles (up to 15 000
+Your radar („Produkte“, „Brisant“) and the title and text of the articles (up to 15 000
 characters) go to the provider (Anthropic or OpenAI) with every request: do
 not enter internal server names, IP addresses or personal data.
 
@@ -309,12 +309,12 @@ and send it yourself.
 **What goes along:** your question, the title and the link (the AI fetches
 the article itself). With „Text mitgeben“ (settings, off by default) also
 the reading version, cut to at most 6 000 characters and to what fits a
-safe address (8 KB). **Never** your profile („Was ich einsetze“, „Was für
-mich brisant ist“) or your own keywords.
+safe address (8 KB). **Never** your radar („Produkte“, „Brisant“,
+„Stichwörter“).
 
 ## Auf mehreren Geräten (sync folder)
 
-Settings → Allgemein → **„Sync-Ordner“** → „Ordner wählen …“: pick a folder
+Settings → **„Sync“** → „Ordner wählen …“: pick a folder
 that your cloud client (kDrive, OneDrive, Nextcloud, Dropbox …) brings to
 your other devices. Brisa keeps a folder `Brisa/` in it:
 
@@ -346,7 +346,7 @@ so those never collide. The two shared files are written atomically and
 merged three ways against the last synced state: different changes on two
 devices both stay, a source deleted on one device and edited on another
 stays. Only the same setting changed on two devices takes the newer
-change; the section „Sync-Ordner“ says which. Conflict copies the cloud
+change; the page „Sync“ says which. Conflict copies the cloud
 client makes (`quellen_conflict_…`, `quellen (conflicted copy …)`,
 `quellen-PC.toml` …) are merged too and moved to `konflikte/`.
 

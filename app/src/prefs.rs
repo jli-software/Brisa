@@ -45,41 +45,76 @@ pub const CONSOLE_URL: &str = "https://platform.claude.com/";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,
-    Profile,
+    /// „Radar“: what I use, what is critical for me, own keywords.
+    Radar,
     Ai,
     Categories,
     Ask,
+    Sync,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [
+    pub const ALL: [Page; 6] = [
         Page::General,
-        Page::Profile,
+        Page::Radar,
         Page::Ai,
         Page::Categories,
         Page::Ask,
+        Page::Sync,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::General => t!("prefs.page_general"),
-            Page::Profile => t!("prefs.page_profile"),
+            Page::Radar => t!("prefs.page_radar"),
             Page::Ai => t!("prefs.page_ai"),
             Page::Categories => t!("prefs.page_categories"),
             Page::Ask => t!("prefs.page_ask"),
+            Page::Sync => t!("prefs.page_sync"),
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
             Page::General => "allgemein",
-            Page::Profile => "umfeld",
+            Page::Radar => "radar",
             Page::Ai => "ki",
             Page::Categories => "kategorien",
             Page::Ask => "weiterfragen",
+            Page::Sync => "sync",
         }
     }
+
+    pub fn icon(self) -> Ph {
+        match self {
+            Page::General => Ph::SlidersHorizontal,
+            Page::Radar => Ph::Target,
+            Page::Ai => Ph::Sparkle,
+            Page::Categories => Ph::SquaresFour,
+            Page::Ask => Ph::ChatCircleDots,
+            Page::Sync => Ph::ArrowsClockwise,
+        }
+    }
+
+    /// The privacy line stands under these pages (what goes to the AI).
+    fn shows_privacy(self) -> bool {
+        matches!(self, Page::Radar | Page::Ai | Page::Ask)
+    }
 }
+
+/// The dialog's width (with the page list on the left).
+pub const WIDTH: f32 = 820.;
+/// The page area: this high when the window has room, never lower than
+/// `BODY_MIN`.
+const BODY_MAX: f32 = 560.;
+const BODY_MIN: f32 = 180.;
+/// What the dialog needs above and below the page area: its margins to
+/// the window, title, footer and gaps (test
+/// `tests/prefs.rs::passt_in_kleine_fenster`).
+const CHROME: f32 = 170.;
+/// Narrower windows get the pages as a row on top instead of a list on
+/// the left.
+const SIDEBAR_FROM: f32 = 760.;
 
 /// The result of „Verbindung testen“.
 #[derive(Clone, PartialEq)]
@@ -156,12 +191,20 @@ pub struct SettingsView {
     scroll: ScrollHandle,
     /// The sync question was shown (scrolled to once).
     sync_asked: bool,
+    /// The privacy line shows its whole text („mehr“).
+    privacy_open: bool,
     _test_task: Option<Task<()>>,
 }
 
 impl Brisa {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_at(Page::General, false, window, cx);
+        // A folder with another device's data waits for an answer.
+        let page = if self.sync.asking.is_some() {
+            Page::Sync
+        } else {
+            Page::General
+        };
+        self.open_settings_at(page, false, window, cx);
     }
 
     /// The settings on `page`; `rerate`: with the question of „Neu
@@ -215,8 +258,8 @@ impl Brisa {
         }
         #[cfg(feature = "screenshot")]
         if std::env::var_os("BRISA_SHOT_SYNC").is_some() {
-            // Screenshot: the section „Sync-Ordner“ at the bottom.
-            view.update(cx, |v, _| v.scroll.scroll_to_bottom());
+            // Screenshot: the page „Sync“.
+            view.update(cx, |v, cx| v.show_page(Page::Sync, cx));
         }
         #[cfg(feature = "screenshot")]
         if let Ok(name) = std::env::var("BRISA_SHOT_STYLE") {
@@ -229,7 +272,7 @@ impl Brisa {
         window.open_dialog(cx, move |dialog, _, _| {
             let save = view.clone();
             dialog
-                .w(px(680.))
+                .w(px(WIDTH))
                 .title(
                     div()
                         .flex()
@@ -376,6 +419,7 @@ impl SettingsView {
             month,
             scroll: ScrollHandle::new(),
             sync_asked: false,
+            privacy_open: false,
             _test_task: None,
         }
     }
@@ -771,13 +815,14 @@ fn category_row(ix: usize, row: &CategoryRow, cx: &mut Context<SettingsView>) ->
                     .on_click(cx.listener(move |this, _, _, cx| this.set_style(ix, style, cx))),
             )
     };
-    let theme = cx.theme();
     let color = crate::theme::category_color(ix, cx);
     div()
         .debug_selector(move || format!("settings-category-{ix}"))
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap_3()
+        .gap_x_3()
+        .gap_y_1p5()
         .child(
             div()
                 .w(px(110.))
@@ -797,14 +842,8 @@ fn category_row(ix: usize, row: &CategoryRow, cx: &mut Context<SettingsView>) ->
                 ),
         )
         .child(
-            div()
+            segmented(cx)
                 .flex_none()
-                .flex()
-                .gap_0p5()
-                .p_0p5()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
                 .child(toggle(Style::Security, cx))
                 .child(toggle(Style::News, cx)),
         )
@@ -826,67 +865,259 @@ fn category_row(ix: usize, row: &CategoryRow, cx: &mut Context<SettingsView>) ->
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(200.))
                 .child(Input::new(&row.focus).small()),
         )
 }
 
-/// A label with a hint below it, then the field.
-fn field(label: &'static str, hint: Option<SharedString>, input: AnyElement, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
-    div()
-        .flex()
-        .flex_col()
-        .gap_1p5()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-        .when_some(hint, |d, hint| {
-            d.child(div().text_xs().text_color(muted).child(hint))
-        })
-        .child(input)
-}
+// The settings' look, the same on every page: a group is a heading and
+// a card; in the card one line per setting, the name left, the control
+// right. Explanations sit behind (i), not on the page.
 
-/// A line „label [field] unit“ with a hint below (numbers).
-fn number_line(
-    label: &'static str,
-    input: &Entity<InputState>,
-    unit: &'static str,
-    hint: &'static str,
-    cx: &App,
-) -> Div {
-    let muted = cx.theme().muted_foreground;
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(220.))
-                        .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label),
-                )
-                .child(div().w(px(80.)).child(Input::new(input).small()))
-                .child(div().text_color(muted).child(unit)),
-        )
-        .child(div().pl(px(228.)).text_xs().text_color(muted).child(hint))
-}
-
-fn section(title: &'static str, cx: &App) -> Div {
+/// The heading of a group: symbol, title, (i) with an explanation.
+fn section(icon: Ph, title: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     div()
-        .pt_2()
-        .pb_1()
-        .border_b_1()
-        .border_color(theme.border)
+        .flex()
+        .items_center()
+        .gap_2()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.primary)
+                .child(Icon::new(icon).size(px(14.))),
+        )
         .child(title.to_uppercase())
+}
+
+/// The (i) beside a name: the explanation as a tooltip.
+fn info(id: impl Into<SharedString>, tip: impl Into<SharedString>) -> Button {
+    Button::new(id.into())
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(Ph::Info))
+        .tooltip(tip)
+}
+
+/// A group: heading (with an optional (i) and a badge right), then its
+/// lines on one card, divided by thin rules.
+#[derive(IntoElement)]
+struct Group {
+    icon: Ph,
+    title: &'static str,
+    tip: Option<(SharedString, SharedString)>,
+    badge: Option<AnyElement>,
+    lines: Vec<AnyElement>,
+}
+
+fn group(icon: Ph, title: &'static str) -> Group {
+    Group {
+        icon,
+        title,
+        tip: None,
+        badge: None,
+        lines: Vec::new(),
+    }
+}
+
+impl Group {
+    fn tip(mut self, id: &str, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some((format!("{id}-info").into(), tip.into()));
+        self
+    }
+
+    fn badge(mut self, badge: impl IntoElement) -> Self {
+        self.badge = Some(badge.into_any_element());
+        self
+    }
+
+    fn line(mut self, line: impl IntoElement) -> Self {
+        self.lines.push(line.into_any_element());
+        self
+    }
+
+    fn lines(mut self, lines: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.lines
+            .extend(lines.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+}
+
+impl RenderOnce for Group {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(section(self.icon, self.title, cx))
+                    .when_some(self.tip, |d, (id, tip)| d.child(info(id, tip)))
+                    .child(div().flex_1())
+                    .children(self.badge),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.group_box)
+                    .children(self.lines.into_iter().enumerate().map(|(ix, line)| {
+                        div()
+                            .when(ix > 0, |d| d.border_t_1().border_color(theme.border))
+                            .child(line)
+                    })),
+            )
+    }
+}
+
+/// One setting on a card: name (and a short line under it) left, the
+/// control right; wide things (text fields, lists) below, full width.
+#[derive(IntoElement)]
+struct Line {
+    label: Option<SharedString>,
+    sub: Option<AnyElement>,
+    tip: Option<(SharedString, SharedString)>,
+    control: Option<AnyElement>,
+    below: Option<AnyElement>,
+}
+
+fn line(label: impl Into<SharedString>) -> Line {
+    Line {
+        label: Some(label.into()),
+        sub: None,
+        tip: None,
+        control: None,
+        below: None,
+    }
+}
+
+/// A line without a name: only what is below.
+fn bare(content: impl IntoElement) -> Line {
+    Line {
+        label: None,
+        sub: None,
+        tip: None,
+        control: None,
+        below: Some(content.into_any_element()),
+    }
+}
+
+impl Line {
+    fn sub(mut self, sub: impl IntoElement) -> Self {
+        self.sub = Some(sub.into_any_element());
+        self
+    }
+
+    fn tip(mut self, id: &str, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some((format!("{id}-info").into(), tip.into()));
+        self
+    }
+
+    fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    fn below(mut self, below: impl IntoElement) -> Self {
+        self.below = Some(below.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Line {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let head = self.label.map(|label| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_x_4()
+                .gap_y_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(150.))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(label)
+                                .when_some(self.tip, |d, (id, tip)| d.child(info(id, tip))),
+                        )
+                        .when_some(self.sub, |d, sub| {
+                            d.child(div().text_xs().text_color(muted).child(sub))
+                        }),
+                )
+                .children(
+                    self.control
+                        .map(|c| div().flex_none().max_w_full().child(c)),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .children(head)
+            .children(self.below)
+    }
+}
+
+/// Choices side by side in one frame (the active one filled).
+fn segmented(cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_0p5()
+        .p_0p5()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+}
+
+/// A short number field and its unit.
+fn amount(input: &Entity<InputState>, unit: &'static str, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().w(px(72.)).child(Input::new(input).small()))
+        .child(div().text_color(cx.theme().muted_foreground).child(unit))
+}
+
+/// A small label: where the words of a field go.
+fn badge(icon: Ph, text: &'static str, color: Hsla) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(color.opacity(0.12))
+        .text_color(color)
+        .text_xs()
+        .child(Icon::new(icon).size(px(12.)))
+        .child(text)
 }
 
 /// A button that does `f` in the main window.
@@ -922,15 +1153,14 @@ fn note(selector: &'static str, icon: Ph, color: Hsla, text: impl IntoElement) -
 
 impl SettingsView {
     fn render_general(&mut self, cx: &mut Context<Self>) -> Div {
-        let (line, can_check) = match self.brisa.upgrade() {
+        let (update_line, can_check) = match self.brisa.upgrade() {
             Some(brisa) => {
                 let b = brisa.read(cx);
                 (b.update_line(), b.can_check_updates())
             }
             None => (self.update_line.clone(), false),
         };
-        let theme = cx.theme().clone();
-        let appearance = div().flex().gap_1().children(Appearance::ALL.map(|a| {
+        let appearance = segmented(cx).children(Appearance::ALL.map(|a| {
             let active = self.appearance == a;
             let key = a.key();
             div()
@@ -939,7 +1169,7 @@ impl SettingsView {
                     Button::new(SharedString::from(format!("settings-theme-{key}")))
                         .small()
                         .label(a.label())
-                        .map(|b| if active { b.primary() } else { b.outline() })
+                        .map(|b| if active { b.primary() } else { b.ghost() })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.appearance = a;
                             cx.notify();
@@ -951,7 +1181,7 @@ impl SettingsView {
             .upgrade()
             .map(|b| b.read(cx).view_mode)
             .unwrap_or_else(|| self.base.view.start_view());
-        let start_view = div().flex().gap_1().children(StartView::ALL.map(|view| {
+        let start_view = segmented(cx).children(StartView::ALL.map(|view| {
             let active = start_now == view;
             let key = view.key();
             div()
@@ -960,7 +1190,7 @@ impl SettingsView {
                     Button::new(SharedString::from(format!("settings-view-{key}")))
                         .small()
                         .label(view.label())
-                        .map(|b| if active { b.primary() } else { b.outline() })
+                        .map(|b| if active { b.primary() } else { b.ghost() })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             // At once and per device, like the language.
                             this.base.view.set_start_view(view);
@@ -972,132 +1202,87 @@ impl SettingsView {
                 )
         }));
         let current = self.language_choice(cx);
-        let language = div()
-            .flex()
-            .gap_1()
-            .children(LanguageChoice::ALL.map(|choice| {
-                let active = current == choice;
-                let key = match choice.key() {
-                    "" => "system",
-                    code => code,
-                };
-                div()
-                    .debug_selector(move || format!("settings-language-{key}"))
-                    .child(
-                        Button::new(SharedString::from(format!("settings-language-{key}")))
-                            .small()
-                            .label(choice.label())
-                            .map(|b| if active { b.primary() } else { b.outline() })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_language(choice, window, cx)
-                            })),
-                    )
+        let language = segmented(cx).children(LanguageChoice::ALL.map(|choice| {
+            let active = current == choice;
+            let key = match choice.key() {
+                "" => "system",
+                code => code,
+            };
+            div()
+                .debug_selector(move || format!("settings-language-{key}"))
+                .child(
+                    Button::new(SharedString::from(format!("settings-language-{key}")))
+                        .small()
+                        .label(choice.label())
+                        .map(|b| if active { b.primary() } else { b.ghost() })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.set_language(choice, window, cx)
+                        })),
+                )
+        }));
+        let update_button = div()
+            .debug_selector(|| "settings-update-check".into())
+            .child(
+                Button::new("update-check")
+                    .small()
+                    .outline()
+                    .label(t!("prefs.check_updates"))
+                    .disabled(!can_check)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(brisa) = this.brisa.upgrade() {
+                            brisa.update(cx, |b, cx| b.check_updates_now(cx));
+                        }
+                    })),
+            );
+        let auto = Switch::new("auto-update")
+            .checked(self.update.auto)
+            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                this.update.auto = *checked;
+                cx.notify();
             }));
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_6()
             .child(
-                div()
-                    .flex()
-                    .gap_6()
-                    .child(field(
-                        t!("prefs.language"),
-                        None,
-                        language.into_any_element(),
-                        cx,
-                    ))
-                    .child(field(
-                        t!("prefs.appearance"),
-                        None,
-                        appearance.into_any_element(),
-                        cx,
-                    ))
-                    .child(field(
-                        t!("start.setting"),
-                        None,
-                        start_view.into_any_element(),
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .mt(px(-10.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("prefs.language_hint")),
-            )
-            .child(section(t!("prefs.fetching"), cx))
-            .child(number_line(
-                t!("prefs.interval"),
-                &self.interval,
-                t!("prefs.minutes"),
-                t!("prefs.interval_hint"),
-                cx,
-            ))
-            .child(number_line(
-                t!("prefs.first_read"),
-                &self.first_read,
-                t!("prefs.days"),
-                t!("prefs.first_read_hint"),
-                cx,
-            ))
-            .child(number_line(
-                t!("prefs.keep_days"),
-                &self.keep,
-                t!("prefs.days_after"),
-                t!("prefs.keep_hint"),
-                cx,
-            ))
-            .child(section(t!("prefs.updates"), cx))
-            .child(
-                div()
-                    .debug_selector(|| "settings-update".into())
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        Switch::new("auto-update")
-                            .checked(self.update.auto)
-                            .label(t!("prefs.auto_update"))
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.update.auto = *checked;
-                                cx.notify();
-                            })),
+                group(Ph::Palette, t!("prefs.view"))
+                    .line(
+                        line(t!("prefs.language"))
+                            .sub(t!("prefs.language_hint"))
+                            .control(language),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .debug_selector(|| "settings-update-check".into())
-                                    .child(
-                                        Button::new("update-check")
-                                            .small()
-                                            .label(t!("prefs.check_updates"))
-                                            .disabled(!can_check)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(brisa) = this.brisa.upgrade() {
-                                                    brisa.update(cx, |b, cx| {
-                                                        b.check_updates_now(cx)
-                                                    });
-                                                }
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "settings-update-line".into())
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(line),
-                            ),
+                    .line(line(t!("prefs.appearance")).control(appearance))
+                    .line(line(t!("start.setting")).control(start_view)),
+            )
+            .child(
+                group(Ph::Rss, t!("prefs.fetching"))
+                    .line(
+                        line(t!("prefs.interval"))
+                            .tip("settings-interval", t!("prefs.interval_hint"))
+                            .control(amount(&self.interval, t!("prefs.minutes"), cx)),
+                    )
+                    .line(
+                        line(t!("prefs.first_read"))
+                            .tip("settings-first-read", t!("prefs.first_read_hint"))
+                            .control(amount(&self.first_read, t!("prefs.days"), cx)),
+                    )
+                    .line(
+                        line(t!("prefs.keep_days"))
+                            .tip("settings-keep", t!("prefs.keep_hint"))
+                            .control(amount(&self.keep, t!("prefs.days_after"), cx)),
                     ),
             )
-            .child(section(t!("prefs.sync"), cx))
-            .child(self.render_sync(cx))
+            .child(
+                div().debug_selector(|| "settings-update".into()).child(
+                    group(Ph::FileArrowDown, t!("prefs.updates"))
+                        .line(line(t!("prefs.auto_update")).control(auto))
+                        .line(
+                            div()
+                                .debug_selector(|| "settings-update-line".into())
+                                .child(line(update_line).control(update_button)),
+                        ),
+                ),
+            )
     }
 
     /// „Sync-Ordner“: where, when last, what went wrong; the question when
@@ -1109,7 +1294,7 @@ impl SettingsView {
         };
         let b = brisa.read(cx);
         let root = b.sync_root();
-        let line = b.sync_line();
+        let status = b.sync_line();
         let asking = b.sync.asking.clone();
         let problems = b.sync.problems.clone();
         let notes = b.sync.notes.clone();
@@ -1120,27 +1305,6 @@ impl SettingsView {
                 self.scroll.scroll_to_bottom();
             }
         }
-        let folder = div()
-            .debug_selector(|| "settings-sync-folder".into())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .when(root.is_none(), |d| d.text_color(theme.muted_foreground))
-                    .child(match &root {
-                        Some(root) => root.display().to_string(),
-                        None => t!("prefs.sync_none").to_string(),
-                    }),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "settings-sync-line".into())
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(line),
-            );
         let buttons = div()
             .flex()
             .gap_2()
@@ -1178,15 +1342,26 @@ impl SettingsView {
                     ),
                 )
             });
+        let folder = div()
+            .debug_selector(|| "settings-sync-folder".into())
+            .child(
+                line(match &root {
+                    Some(root) => root.display().to_string(),
+                    None => t!("prefs.sync_none").to_string(),
+                })
+                .sub(
+                    div()
+                        .debug_selector(|| "settings-sync-line".into())
+                        .child(status),
+                )
+                .control(buttons),
+            );
         let ask = asking.map(|root| {
             div()
                 .debug_selector(|| "settings-sync-ask".into())
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_3()
-                .rounded_md()
-                .bg(theme.secondary)
                 .child(t!("prefs.sync_ask", folder = root.display()))
                 .child(
                     div()
@@ -1238,14 +1413,11 @@ impl SettingsView {
             .flex_col()
             .gap_3()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("prefs.sync_intro")),
+                group(Ph::Folder, t!("prefs.folder"))
+                    .tip("settings-sync", t!("prefs.sync_intro"))
+                    .line(folder)
+                    .lines(ask.map(bare)),
             )
-            .child(folder)
-            .child(buttons)
-            .children(ask)
             .when(!problems.is_empty(), |d| {
                 d.child(note(
                     "settings-sync-problem",
@@ -1264,57 +1436,97 @@ impl SettingsView {
             })
     }
 
-    fn render_profile(&mut self, cx: &mut Context<Self>) -> Div {
+    /// „Radar“: what Brisa needs to know about the user to sort.
+    fn render_radar(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
+        let to_ai = || badge(Ph::Sparkle, t!("prefs.to_ai"), theme.primary);
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_6()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("prefs.profile_intro")),
+                group(Ph::Cpu, t!("prefs.products"))
+                    .tip("settings-products", t!("prefs.products_hint"))
+                    .badge(to_ai())
+                    .line(bare(Textarea::new(&self.products))),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(div().flex_1().child(field(
-                        t!("prefs.products"),
-                        Some(t!("prefs.products_hint").into()),
-                        Textarea::new(&self.products).into_any_element(),
-                        cx,
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .debug_selector(|| "settings-keywords".into())
-                            .child(field(
-                                t!("prefs.keywords"),
-                                Some(t!("prefs.keywords_hint").into()),
-                                Textarea::new(&self.keywords).into_any_element(),
-                                cx,
-                            )),
-                    ),
+                group(Ph::Siren, t!("prefs.priorities"))
+                    .tip("settings-priorities", t!("prefs.priorities_hint"))
+                    .badge(to_ai())
+                    .line(bare(Textarea::new(&self.priorities))),
             )
-            .child(field(
-                t!("prefs.priorities"),
-                Some(t!("prefs.priorities_hint").into()),
-                Textarea::new(&self.priorities).into_any_element(),
-                cx,
-            ))
-            .child(note(
-                "settings-privacy",
-                Ph::ShieldWarning,
-                theme.warning,
-                t!("prefs.privacy"),
-            ))
+            .child(
+                div().debug_selector(|| "settings-keywords".into()).child(
+                    group(Ph::Hash, t!("prefs.keywords"))
+                        .tip("settings-keywords", t!("prefs.keywords_hint"))
+                        .badge(badge(Ph::LockKey, t!("prefs.local"), theme.success))
+                        .line(bare(Textarea::new(&self.keywords))),
+                ),
+            )
+    }
+
+    /// The privacy line under „Radar“, „KI“ and „Weiterfragen“: short,
+    /// „mehr“ shows all.
+    fn render_privacy(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let ask = self.page == Page::Ask;
+        let open = self.privacy_open;
+        let text = match (ask, open) {
+            (true, _) => t!("ask_page.privacy"),
+            (false, true) => t!("prefs.privacy"),
+            (false, false) => t!("prefs.privacy_short"),
+        };
+        div()
+            .debug_selector(move || {
+                if ask {
+                    "settings-ask-privacy".into()
+                } else {
+                    "settings-privacy".into()
+                }
+            })
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .rounded_md()
+            .bg(theme.warning.opacity(0.08))
+            .text_xs()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.warning)
+                    .child(Icon::new(Ph::ShieldWarning).size(px(14.))),
+            )
+            .child(div().flex_1().min_w_0().child(text))
+            .when(!ask, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "settings-privacy-more".into())
+                        .child(
+                            Button::new("settings-privacy-more")
+                                .ghost()
+                                .xsmall()
+                                .label(if open {
+                                    t!("prefs.less")
+                                } else {
+                                    t!("prefs.more")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.privacy_open = !this.privacy_open;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
     }
 
     fn render_ai(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let provider = div().flex().gap_1().children(AiProvider::ALL.map(|p| {
+        let provider = segmented(cx).children(AiProvider::ALL.map(|p| {
             let active = self.provider == p;
             let key = p.key();
             div()
@@ -1323,7 +1535,7 @@ impl SettingsView {
                     Button::new(SharedString::from(format!("settings-provider-{key}")))
                         .small()
                         .label(p.label())
-                        .map(|b| if active { b.primary() } else { b.outline() })
+                        .map(|b| if active { b.primary() } else { b.ghost() })
                         .on_click(cx.listener(move |this, _, _, cx| this.set_provider(p, cx))),
                 )
         }));
@@ -1332,111 +1544,92 @@ impl SettingsView {
             AiProvider::Codex => self.render_codex(&theme, cx),
         };
         let rerate = match &self.rerate {
-            Rerate::None => div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_none()
-                        .debug_selector(|| "settings-rerate".into())
-                        .child(
-                            Button::new("settings-rerate")
-                                .label(t!("prefs.rerate_button"))
-                                .on_click(cx.listener(|this, _, _, cx| this.ask_rerate(cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("prefs.rerate_hint")),
+            Rerate::None => line(t!("prefs.rerate_hint", days = work::DAYS)).control(
+                div().debug_selector(|| "settings-rerate".into()).child(
+                    Button::new("settings-rerate")
+                        .small()
+                        .outline()
+                        .label(t!("prefs.rerate_button"))
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_rerate(cx))),
                 ),
-            Rerate::Asking { articles, cost } => div()
-                .debug_selector(|| "settings-rerate-ask".into())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .rounded_md()
-                .bg(theme.secondary)
-                .child(match cost {
-                    Some(cost) => tn!(
-                        "prefs.rerate_ask",
-                        *articles,
-                        days = work::DAYS,
-                        cost = ai::francs(*cost)
-                    ),
-                    None => tn!("prefs.rerate_ask_codex", *articles, days = work::DAYS),
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            Button::new("settings-rerate-no")
-                                .ghost()
-                                .small()
-                                .label(t!("prefs.cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.rerate = Rerate::None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("settings-rerate-yes")
-                                .primary()
-                                .small()
-                                .label(t!("prefs.rerate"))
-                                .disabled(*articles == 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.rerate(cx))),
-                        ),
-                ),
-            Rerate::Done(n) => div()
-                .text_sm()
-                .text_color(theme.success)
-                .child(tn!("prefs.rerate_done", *n)),
-        };
-        let language = div().flex_1().child(field(
-            t!("prefs.target_language"),
-            Some(t!("prefs.target_language_hint").into()),
-            Input::new(&self.language).into_any_element(),
-            cx,
-        ));
-        let money = match self.provider {
-            AiProvider::Claude => div().w(px(200.)).child(field(
-                t!("prefs.budget"),
-                Some(self.month.clone()),
-                Input::new(&self.budget).into_any_element(),
-                cx,
-            )),
-            AiProvider::Codex => div().w(px(200.)).child(field(
-                t!("prefs.codex_usage"),
-                Some(self.codex_month.clone()),
+            ),
+            Rerate::Asking { articles, cost } => bare(
                 div()
-                    .debug_selector(|| "settings-codex-usage".into())
-                    .py_1p5()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("prefs.codex_cost"))
-                    .into_any_element(),
-                cx,
-            )),
+                    .debug_selector(|| "settings-rerate-ask".into())
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(match cost {
+                        Some(cost) => tn!(
+                            "prefs.rerate_ask",
+                            *articles,
+                            days = work::DAYS,
+                            cost = ai::francs(*cost)
+                        ),
+                        None => tn!("prefs.rerate_ask_codex", *articles, days = work::DAYS),
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("settings-rerate-no")
+                                    .ghost()
+                                    .small()
+                                    .label(t!("prefs.cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.rerate = Rerate::None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-rerate-yes")
+                                    .primary()
+                                    .small()
+                                    .label(t!("prefs.rerate"))
+                                    .disabled(*articles == 0)
+                                    .on_click(cx.listener(|this, _, _, cx| this.rerate(cx))),
+                            ),
+                    ),
+            ),
+            Rerate::Done(n) => bare(
+                div()
+                    .text_color(theme.success)
+                    .child(tn!("prefs.rerate_done", *n)),
+            ),
+        };
+        let money = match self.provider {
+            AiProvider::Claude => div().child(
+                line(t!("prefs.budget"))
+                    .sub(self.month.clone())
+                    .control(amount(&self.budget, t!("prefs.francs"), cx)),
+            ),
+            AiProvider::Codex => div()
+                .debug_selector(|| "settings-codex-usage".into())
+                .child(line(t!("prefs.codex_cost")).sub(self.codex_month.clone())),
         };
         div()
             .flex()
             .flex_col()
-            .gap_4()
-            .child(field(
-                t!("prefs.provider_label"),
-                Some(t!("prefs.provider_hint").into()),
-                provider.into_any_element(),
-                cx,
-            ))
-            .children(access)
-            .child(div().flex().gap_4().child(language).child(money))
-            .child(section(t!("prefs.rerate"), cx))
-            .child(rerate)
+            .gap_6()
+            .child(
+                group(Ph::Key, t!("prefs.access"))
+                    .line(
+                        line(t!("prefs.provider_label"))
+                            .tip("settings-provider", t!("prefs.provider_hint"))
+                            .control(provider),
+                    )
+                    .lines(access),
+            )
+            .child(
+                group(Ph::Translate, t!("prefs.language")).line(
+                    line(t!("prefs.target_language"))
+                        .tip("settings-target-language", t!("prefs.target_language_hint"))
+                        .control(div().w(px(240.)).child(Input::new(&self.language).small())),
+                ),
+            )
+            .child(group(Ph::Coins, t!("prefs.costs")).line(money))
+            .child(group(Ph::ArrowClockwise, t!("prefs.rerate")).line(rerate))
     }
 
     /// Claude: the key field, its status and the way to the Console.
@@ -1444,7 +1637,7 @@ impl SettingsView {
         &mut self,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
-    ) -> Vec<Div> {
+    ) -> Vec<Line> {
         let (key_icon, key_text, key_color) = match (&self.test, self.has_key) {
             _ if self.no_keyring.is_some() => (
                 Ph::WarningCircle,
@@ -1478,12 +1671,15 @@ impl SettingsView {
             .child(
                 div().flex_1().child(
                     Input::new(&self.key)
+                        .small()
                         .mask_toggle()
                         .disabled(self.no_keyring.is_some()),
                 ),
             )
             .child(
                 Button::new("settings-test")
+                    .small()
+                    .outline()
                     .label(t!("prefs.test"))
                     .loading(self.test == Test::Running)
                     .disabled(self.no_keyring.is_some())
@@ -1492,6 +1688,7 @@ impl SettingsView {
             .when(self.has_key, |d| {
                 d.child(
                     Button::new("settings-remove-key")
+                        .small()
                         .ghost()
                         .label(t!("prefs.remove_key"))
                         .on_click(cx.listener(|this, _, window, cx| this.remove_key(window, cx))),
@@ -1526,18 +1723,22 @@ impl SettingsView {
                         .on_click(|_, _, cx| cx.open_url(CONSOLE_URL)),
                 ),
             );
-        vec![field(
-            t!("prefs.key_label"),
-            Some(t!("prefs.key_hint", keyring = secret::keyring_name()).into()),
-            div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(key_row)
-                .child(key_status)
-                .into_any_element(),
-            cx,
-        )]
+        vec![
+            line(t!("prefs.key_label"))
+                .sub(t!("prefs.key_sub"))
+                .tip(
+                    "settings-key",
+                    t!("prefs.key_hint", keyring = secret::keyring_name()),
+                )
+                .below(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(key_row)
+                        .child(key_status),
+                ),
+        ]
     }
 
     /// Codex: the sign-in as Codex left it, a test, the model.
@@ -1545,7 +1746,7 @@ impl SettingsView {
         &mut self,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
-    ) -> Vec<Div> {
+    ) -> Vec<Line> {
         let (icon, text, color) = match (&self.test, &self.codex_login) {
             (Test::Running, _) => (
                 Ph::Key,
@@ -1570,68 +1771,50 @@ impl SettingsView {
             ),
         };
         let status = div()
+            .debug_selector(|| "settings-codex-status".into())
             .flex()
             .items_center()
-            .gap_3()
-            .child(
-                div()
-                    .debug_selector(|| "settings-codex-status".into())
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .text_sm()
-                    .text_color(color)
-                    .child(div().flex_none().child(Icon::new(icon).size(px(14.))))
-                    .child(text),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .debug_selector(|| "settings-test".into())
-                    .child(
-                        Button::new("settings-test")
-                            .label(t!("prefs.test"))
-                            .loading(self.test == Test::Running)
-                            .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
-                    ),
-            );
-        let models = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .children(self.codex_models.iter().map(|m| {
-                let active = self.codex_model == m.slug;
-                let slug = m.slug.clone();
-                let id = format!("settings-model-{slug}");
-                div()
-                    .debug_selector({
-                        let id = id.clone();
-                        move || id.clone()
-                    })
-                    .child(
-                        Button::new(SharedString::from(id))
-                            .small()
-                            .label(m.name.clone())
-                            .map(|b| if active { b.primary() } else { b.outline() })
-                            // The default says why it is one.
-                            .when(m.slug == brisa_core::settings::DEFAULT_CODEX_MODEL, |b| {
-                                b.tooltip(t!("prefs.codex_model_hint"))
-                            })
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.set_codex_model(&slug, cx)),
-                            ),
-                    )
-            }));
+            .gap_1p5()
+            .text_color(color)
+            .child(div().flex_none().child(Icon::new(icon).size(px(13.))))
+            .child(text);
+        let test = div().debug_selector(|| "settings-test".into()).child(
+            Button::new("settings-test")
+                .small()
+                .outline()
+                .label(t!("prefs.test"))
+                .loading(self.test == Test::Running)
+                .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+        );
+        let models = segmented(cx).children(self.codex_models.iter().map(|m| {
+            let active = self.codex_model == m.slug;
+            let slug = m.slug.clone();
+            let id = format!("settings-model-{slug}");
+            div()
+                .debug_selector({
+                    let id = id.clone();
+                    move || id.clone()
+                })
+                .child(
+                    Button::new(SharedString::from(id))
+                        .small()
+                        .label(m.name.clone())
+                        .map(|b| if active { b.primary() } else { b.ghost() })
+                        // The default says why it is one.
+                        .when(m.slug == brisa_core::settings::DEFAULT_CODEX_MODEL, |b| {
+                            b.tooltip(t!("prefs.codex_model_hint"))
+                        })
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.set_codex_model(&slug, cx)),
+                        ),
+                )
+        }));
         vec![
-            field(
-                t!("prefs.codex_login"),
-                Some(t!("prefs.codex_hint").into()),
-                status.into_any_element(),
-                cx,
-            ),
-            field(t!("prefs.codex_model"), None, models.into_any_element(), cx),
+            line(t!("prefs.codex_login"))
+                .tip("settings-codex", t!("prefs.codex_hint"))
+                .sub(status)
+                .control(test),
+            line(t!("prefs.codex_model")).below(div().flex().child(models)),
         ]
     }
 
@@ -1648,16 +1831,14 @@ impl SettingsView {
             .flex_col()
             .gap_3()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("prefs.categories_intro")),
-            )
-            .children(
-                self.categories
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, row)| category_row(ix, row, cx)),
+                group(Ph::SquaresFour, t!("prefs.page_categories"))
+                    .tip("settings-categories", t!("prefs.categories_intro"))
+                    .lines(
+                        self.categories
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, row)| bare(category_row(ix, row, cx))),
+                    ),
             )
             .when(!changed.is_empty(), |d| {
                 d.child(note(
@@ -1670,55 +1851,112 @@ impl SettingsView {
     }
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl SettingsView {
+    /// One entry of the page list (left) or the page row (top).
+    fn page_button(&self, page: Page, side: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        let tabs = div()
+        let active = self.page == page;
+        let key = page.key();
+        div()
+            .id(SharedString::from(format!("settings-tab-{key}")))
+            .debug_selector(move || format!("settings-tab-{key}"))
             .flex()
-            .gap_1()
-            .pb_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .children(Page::ALL.map(|page| {
-                let active = self.page == page;
-                let key = page.key();
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .rounded_md()
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .text_color(if active {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
+            .when(active, |d| d.bg(theme.primary.opacity(0.14)))
+            .when(!active, |d| d.hover(|d| d.bg(theme.secondary)))
+            .when(side, |d| d.w_full())
+            .child(
                 div()
-                    .debug_selector(move || format!("settings-tab-{key}"))
-                    .child(
-                        Button::new(SharedString::from(format!("settings-tab-{key}")))
-                            .small()
-                            .label(page.label())
-                            .map(|b| if active { b.primary() } else { b.ghost() })
-                            .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx))),
-                    )
-            }));
+                    .flex_none()
+                    .when(active, |d| d.text_color(theme.primary))
+                    .child(Icon::new(page.icon()).size(px(16.))),
+            )
+            .child(page.label())
+            .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        // As high as the window allows: the dialog keeps its title and
+        // buttons visible, only the page scrolls.
+        let viewport = window.viewport_size();
+        let height = (viewport.height - px(CHROME)).clamp(px(BODY_MIN), px(BODY_MAX));
+        let side = viewport.width >= px(SIDEBAR_FROM);
         let page = match self.page {
             Page::General => self.render_general(cx),
-            Page::Profile => self.render_profile(cx),
+            Page::Radar => self.render_radar(cx),
             Page::Ai => self.render_ai(cx),
             Page::Categories => self.render_categories(cx),
             Page::Ask => self.render_ask(cx),
+            Page::Sync => self.render_sync(cx),
+        };
+        let body = div()
+            .id("settings-scroll")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .when(side, |d| d.pl_5())
+            .pr_3()
+            .pb_2()
+            .child(page);
+        let pages = Page::ALL.map(|page| self.page_button(page, side, cx));
+        let (top, left) = if side {
+            let list = div()
+                .flex_none()
+                .w(px(176.))
+                .pr_2()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .border_r_1()
+                .border_color(theme.border)
+                .children(pages);
+            (None, Some(list))
+        } else {
+            let row = div()
+                .flex_none()
+                .flex()
+                .gap_1()
+                .pb_2()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(theme.border)
+                .children(pages);
+            (Some(row), None)
         };
         div()
             .debug_selector(|| "settings".into())
+            .h(height)
             .flex()
             .flex_col()
             .gap_3()
             .text_sm()
-            .child(tabs)
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .h(px(470.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .pr_2()
-                    .child(page),
-            )
+            .children(top)
+            .child(div().flex_1().min_h_0().flex().children(left).child(body))
+            .when(self.page.shows_privacy(), |d| {
+                d.child(self.render_privacy(cx))
+            })
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
                         .debug_selector(|| "settings-error".into())
+                        .flex_none()
                         .p_2()
                         .rounded_md()
                         .bg(theme.danger.opacity(0.12))
