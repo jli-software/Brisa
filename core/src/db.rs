@@ -28,6 +28,7 @@
 //! The interface reads on its own connection; a refresh writes on another
 //! one (WAL mode, both wait for each other briefly instead of failing).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -192,11 +193,48 @@ const MIGRATIONS: &[&str] = &[
     UPDATE articles SET summary_state = 'pending', summary_tries = 1
      WHERE summary_state = 'failed'
        AND published >= CAST(strftime('%s', 'now') AS INTEGER) - 7 * 86400;",
+    // 11 (0.17.3): the same article from two feeds (SRF „Das Neueste“ and
+    // „Aktuelle News“) is shown once. The later copy is its twin: kept (the
+    // sync folder knows it by its own feed), hidden, read with the first.
+    // Filled in after the migration (`fill_twins`).
+    "-- `links::same_article_key` of the link.
+    ALTER TABLE articles ADD COLUMN link_key TEXT;
+    -- The first copy from another source; NULL = shown.
+    ALTER TABLE articles ADD COLUMN twin_of INTEGER;
+    CREATE INDEX articles_by_link ON articles (link_key) WHERE link_key IS NOT NULL;
+    CREATE INDEX articles_twins ON articles (twin_of) WHERE twin_of IS NOT NULL;
+    -- Read or unread: the first copy and its twins together.
+    CREATE TRIGGER twin_read_down AFTER UPDATE OF read ON articles
+      WHEN NEW.twin_of IS NULL AND NEW.read != OLD.read
+    BEGIN
+      UPDATE articles SET read = NEW.read WHERE twin_of = NEW.id AND read != NEW.read;
+    END;
+    CREATE TRIGGER twin_read_up AFTER UPDATE OF read ON articles
+      WHEN NEW.twin_of IS NOT NULL AND NEW.read != OLD.read
+    BEGIN
+      UPDATE articles SET read = NEW.read WHERE id = NEW.twin_of AND read != NEW.read;
+    END;
+    -- The first copy goes (its source removed, too old): the oldest twin
+    -- is shown instead.
+    CREATE TRIGGER twin_gone AFTER DELETE ON articles
+      WHEN OLD.twin_of IS NULL AND OLD.link_key IS NOT NULL
+    BEGIN
+      UPDATE articles SET twin_of = NULL
+       WHERE id = (SELECT MIN(id) FROM articles WHERE twin_of = OLD.id);
+      UPDATE articles SET twin_of = (SELECT MIN(p.id) FROM articles p
+                                      WHERE p.link_key = OLD.link_key AND p.twin_of IS NULL)
+       WHERE twin_of = OLD.id;
+    END;",
 ];
 
 /// Articles with their source, the source's category (`sc`) and their
 /// effective category (`c`): the AI's, else the source's.
-pub const ARTICLE_FROM: &str = "FROM articles a JOIN sources s ON s.id = a.source_id
+///
+/// A twin (the same article from another feed, see migration 11) is left
+/// out here, in the join: everything that lists, counts or works on
+/// articles sees each article once.
+pub const ARTICLE_FROM: &str =
+    "FROM articles a JOIN sources s ON s.id = a.source_id AND a.twin_of IS NULL
      JOIN categories sc ON sc.id = s.category_id
      LEFT JOIN categories ac ON ac.id = a.ai_category_id
      JOIN categories c ON c.id = COALESCE(ac.id, s.category_id)";
@@ -588,6 +626,10 @@ impl Db {
             db.fill_exploited()
                 .map_err(|e| format!("Datenbank-Erkennung: {e}"))?;
         }
+        if before > 0 && before < 11 {
+            db.fill_twins()
+                .map_err(|e| format!("Datenbank-Doppelte: {e}"))?;
+        }
         db.fill_topics()
             .map_err(|e| format!("Datenbank-Themen: {e}"))?;
         Ok(db)
@@ -656,6 +698,52 @@ impl Db {
         Ok(hits.len())
     }
 
+    /// Finds the twins among stored articles (after the migration to
+    /// schema 11; new ones are found on storing): the same link from
+    /// another source than its first copy. Read once, read everywhere.
+    /// Returns how many twins it found.
+    pub fn fill_twins(&mut self) -> rusqlite::Result<usize> {
+        let all: Vec<(i64, i64, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, source_id, link FROM articles
+                  WHERE link IS NOT NULL AND link_key IS NULL ORDER BY id",
+            )?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut first: HashMap<String, (i64, i64)> = HashMap::new();
+        let mut twins = 0;
+        let tx = self.conn.transaction()?;
+        {
+            let mut set =
+                tx.prepare("UPDATE articles SET link_key = ?2, twin_of = ?3 WHERE id = ?1")?;
+            for (id, source, link) in all {
+                let Some(key) = crate::links::same_article_key(&link) else {
+                    continue;
+                };
+                let twin_of = match first.get(&key) {
+                    Some(&(p, s)) if s != source => Some(p),
+                    Some(_) => None,
+                    None => {
+                        first.insert(key.clone(), (id, source));
+                        None
+                    }
+                };
+                twins += usize::from(twin_of.is_some());
+                set.execute(params![id, key, twin_of])?;
+            }
+            // Read in one feed: read.
+            tx.execute(
+                "UPDATE articles SET read = 1
+                  WHERE twin_of IS NULL AND read = 0
+                    AND id IN (SELECT twin_of FROM articles WHERE twin_of IS NOT NULL AND read = 1)",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(twins)
+    }
+
     /// Sets the topic of articles that have none (after the migration from
     /// schema 1). Returns how many it set.
     pub fn fill_topics(&mut self) -> rusqlite::Result<usize> {
@@ -716,7 +804,8 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.name,
                     (SELECT COUNT(*) FROM articles a JOIN sources s ON s.id = a.source_id
-                     WHERE COALESCE(a.ai_category_id, s.category_id) = c.id AND a.read = 0)
+                     WHERE COALESCE(a.ai_category_id, s.category_id) = c.id AND a.read = 0
+                       AND a.twin_of IS NULL)
              FROM categories c ORDER BY c.position, c.name",
         )?;
         stmt.query_map([], |r| {
@@ -733,7 +822,8 @@ impl Db {
     pub fn sources(&self) -> rusqlite::Result<Vec<Source>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.category_id, s.title, s.url,
-                    (SELECT COUNT(*) FROM articles a WHERE a.source_id = s.id AND a.read = 0),
+                    (SELECT COUNT(*) FROM articles a
+                      WHERE a.source_id = s.id AND a.read = 0 AND a.twin_of IS NULL),
                     s.last_fetch, s.last_success, s.last_error, s.icon_url, s.icon_state,
                     s.interval_min, s.priority
              FROM sources s JOIN categories c ON c.id = s.category_id
@@ -760,10 +850,11 @@ impl Db {
 
     /// Unread articles in all sources.
     pub fn unread_total(&self) -> rusqlite::Result<i64> {
-        self.conn
-            .query_row("SELECT COUNT(*) FROM articles WHERE read = 0", [], |r| {
-                r.get(0)
-            })
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM articles WHERE read = 0 AND twin_of IS NULL",
+            [],
+            |r| r.get(0),
+        )
     }
 
     /// Articles for the list, newest first.
@@ -939,8 +1030,21 @@ impl Db {
             let mut insert = tx.prepare(
                 "INSERT OR IGNORE INTO articles
                      (source_id, guid, link, title, content, published, fetched, image_url, topic,
-                      read, revised, exploited)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                      read, revised, exploited, link_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            )?;
+            // The same article from another source: a twin, hidden, read
+            // as its first copy is (migration 11).
+            let mut twin = tx.prepare(
+                "UPDATE articles
+                    SET twin_of = (SELECT MIN(p.id) FROM articles p
+                                    WHERE p.link_key = ?2 AND p.twin_of IS NULL
+                                      AND p.source_id != articles.source_id AND p.id < ?1)
+                  WHERE id = ?1",
+            )?;
+            let mut twin_read = tx.prepare(
+                "UPDATE articles SET read = (SELECT p.read FROM articles p WHERE p.id = articles.twin_of)
+                  WHERE id = ?1 AND twin_of IS NOT NULL",
             )?;
             // A known article without image yet (e.g. from before 0.2.0)
             // takes the feed's image.
@@ -964,6 +1068,10 @@ impl Db {
                     continue;
                 }
                 let read = first && published < rules.read_before_on_first;
+                let key = item
+                    .link
+                    .as_deref()
+                    .and_then(crate::links::same_article_key);
                 let new = insert.execute(params![
                     source_id,
                     item.guid,
@@ -977,7 +1085,16 @@ impl Db {
                     read,
                     item.revised,
                     crate::detect::exploited(&item.title, &item.content),
+                    key,
                 ])?;
+                if new == 1 && key.is_some() {
+                    let id = tx.last_insert_rowid();
+                    twin.execute(params![id, key])?;
+                    if twin_read.execute([id])? > 0 {
+                        // A twin: nothing new to see.
+                        continue;
+                    }
+                }
                 added += new;
                 if new == 0
                     && let Some(image) = &item.image
@@ -1045,6 +1162,7 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT id, link FROM articles
              WHERE image_state = 'pending' AND image_url IS NULL AND published >= ?1
+               AND twin_of IS NULL
              ORDER BY published DESC, id DESC LIMIT ?2",
         )?;
         stmt.query_map(params![since, limit as i64], |r| {
@@ -1414,7 +1532,7 @@ impl Db {
     pub fn count_since(&self, since: i64) -> rusqlite::Result<usize> {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM articles WHERE published >= ?1",
+                "SELECT COUNT(*) FROM articles WHERE published >= ?1 AND twin_of IS NULL",
                 [since],
                 |r| r.get::<_, i64>(0),
             )
@@ -1959,6 +2077,106 @@ mod tests {
         assert_eq!(sources[2].title, "Drei");
     }
 
+    /// The same article from two feeds of one site (SRF „Das Neueste“ and
+    /// „Aktuelle News“): shown once, read together, back when its first
+    /// copy goes.
+    #[test]
+    fn gleicher_artikel_aus_zwei_feeds_einmal() {
+        let mut db = seeded();
+        let ids: Vec<i64> = db.sources().unwrap().iter().map(|s| s.id).collect();
+        let (eins, zwei) = (ids[0], ids[1]);
+        let mut a = item("urn:srf:1", Some(100));
+        a.link = Some("https://www.srf.ch/news/belgien".into());
+        let mut b = a.clone();
+        b.link = Some("https://www.srf.ch/news/belgien?utm_source=rss".into());
+        assert_eq!(
+            db.insert_articles(eins, &[a, item("x", Some(90))], 200)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.insert_articles(zwei, &[b], 200).unwrap(),
+            0,
+            "nichts Neues"
+        );
+        let titles = |db: &Db| -> Vec<(i64, String, bool)> {
+            db.articles(Filter::All, 100)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.source_id, r.title, r.read))
+                .collect()
+        };
+        assert_eq!(titles(&db).len(), 2, "einmal");
+        assert_eq!(db.unread_total().unwrap(), 2);
+        assert_eq!(db.articles(Filter::Source(zwei), 100).unwrap().len(), 0);
+        // Gelesen über den Zwilling (der Sync-Ordner kennt ihn so): beide.
+        let twin: i64 = db
+            .conn
+            .query_row(
+                "SELECT id FROM articles WHERE source_id = ?1",
+                [zwei],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.set_read(twin, true).unwrap();
+        assert!(titles(&db).iter().any(|t| t.1 == "Titel urn:srf:1" && t.2));
+        let first = titles(&db)
+            .into_iter()
+            .find(|t| t.0 == eins && t.1 == "Titel urn:srf:1");
+        assert!(first.is_some_and(|t| t.2));
+        db.set_read(twin, false).unwrap();
+        assert_eq!(db.unread_total().unwrap(), 2);
+        // Die erste Quelle geht: der Zwilling ist wieder da.
+        assert!(db.delete_source(eins).unwrap());
+        let left = titles(&db);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].0, zwei);
+        // Ein dritter Feed derselben Seite wird Zwilling des neuen Ersten.
+        let mut c = item("urn:srf:1", Some(100));
+        c.link = Some("http://srf.ch/news/belgien/".into());
+        assert_eq!(db.insert_articles(ids[2], &[c], 300).unwrap(), 0);
+        assert_eq!(titles(&db).len(), 1);
+    }
+
+    /// Stored before 0.17.3: the twins are found after the migration; read
+    /// in one feed counts as read.
+    #[test]
+    fn migration_von_schema_10_findet_zwillinge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..10] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 10).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'News');
+                 INSERT INTO sources (id, category_id, title, url) VALUES
+                   (1, 1, 'Das Neueste', 'https://srf.example/neu'),
+                   (2, 1, 'Aktuelle News', 'https://srf.example/akt');
+                 INSERT INTO articles (source_id, guid, link, title, published, fetched, read) VALUES
+                   (1, 'g1', 'https://www.srf.ch/a', 'A', 100, 100, 0),
+                   (2, 'g1', 'https://www.srf.ch/a', 'A', 100, 100, 1),
+                   (2, 'g2', 'https://www.srf.ch/b', 'B', 100, 100, 0),
+                   (1, 'g3', 'https://www.srf.ch/c', 'C', 100, 100, 0),
+                   (1, 'g4', 'https://www.srf.ch/c', 'C neu', 110, 110, 0);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let rows = db.articles(Filter::All, 100).unwrap();
+        let mut titles: Vec<(&str, bool)> =
+            rows.iter().map(|r| (r.title.as_str(), r.read)).collect();
+        titles.sort();
+        // Gleiche Quelle, gleicher Link (eine Aktualisierung): bleibt.
+        assert_eq!(
+            titles,
+            [("A", true), ("B", false), ("C", false), ("C neu", false)]
+        );
+    }
+
     #[test]
     fn duplikate_werden_ignoriert() {
         let mut db = seeded();
@@ -1970,8 +2188,11 @@ mod tests {
         ];
         assert_eq!(db.insert_articles(1, &items, now).unwrap(), 2);
         assert_eq!(db.insert_articles(1, &items, now + 60).unwrap(), 0);
-        // Dieselbe GUID in einer anderen Quelle ist ein eigener Artikel.
-        assert_eq!(db.insert_articles(2, &items[..1], now).unwrap(), 1);
+        // Dieselbe GUID in einer anderen Quelle ist ein eigener Artikel
+        // (mit eigenem Link; derselbe Link: ein Zwilling, siehe unten).
+        let mut other = items[0].clone();
+        other.link = Some("https://zwei.example/a".into());
+        assert_eq!(db.insert_articles(2, &[other], now).unwrap(), 1);
         assert_eq!(db.unread_total().unwrap(), 3);
     }
 
@@ -3122,7 +3343,6 @@ mod tests {
     /// (the reader offers „Nochmal versuchen“).
     #[test]
     fn migration_von_schema_9() {
-        assert_eq!(SCHEMA_VERSION, 10);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("brisa.db");
         {
@@ -3150,7 +3370,7 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 10);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         let state = |title: &str| {
             let rows = db.ai_rows(0).unwrap();
             let row = rows.iter().find(|r| r.title == title).unwrap();

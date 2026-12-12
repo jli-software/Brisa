@@ -7,6 +7,41 @@ pub fn safe_link(link: &str) -> Option<String> {
     (web && url.host_str().is_some_and(|h| !h.is_empty())).then(|| url.to_string())
 }
 
+/// The same article behind two links: without scheme, `www.`, fragment,
+/// trailing slash and tracking parameters (`utm_…`, `wt_…` …), host in
+/// lower case. Two feeds of one site (SRF „Das Neueste“ and „Aktuelle
+/// News“) give the same article this way (0.17.3). `None`: no web link.
+pub fn same_article_key(link: &str) -> Option<String> {
+    let url = url::Url::parse(link.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let tracking = |k: &str| {
+        let k = k.to_ascii_lowercase();
+        ["utm_", "wt_", "ns_", "at_", "mc_"]
+            .iter()
+            .any(|p| k.starts_with(p))
+            || matches!(
+                k.as_str(),
+                "fbclid" | "gclid" | "cmpid" | "ref" | "source" | "from" | "rss" | "feed"
+            )
+    };
+    let query: Vec<String> = url
+        .query_pairs()
+        .filter(|(k, _)| !tracking(k))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let path = url.path().trim_end_matches('/');
+    let mut key = format!("{host}{path}");
+    if !query.is_empty() {
+        key.push('?');
+        key.push_str(&query.join("&"));
+    }
+    Some(key)
+}
+
 /// Resolves a relative link against the feed address.
 pub fn absolute(link: &str, base: &str) -> Option<String> {
     let link = link.trim();
@@ -269,6 +304,32 @@ fn unwanted(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gleicher_artikel_gleicher_schluessel() {
+        let k = |l: &str| same_article_key(l);
+        let srf = k("https://www.srf.ch/news/international/belgien-regierung");
+        assert_eq!(
+            srf.as_deref(),
+            Some("srf.ch/news/international/belgien-regierung")
+        );
+        assert_eq!(
+            k("http://srf.ch/news/international/belgien-regierung/#top"),
+            srf
+        );
+        // Tracking weg, echte Parameter bleiben.
+        assert_eq!(
+            k("https://www.heise.de/news/x-1.html?wt_mc=rss.red.ho.ho.atom.beitrag.beitrag"),
+            k("https://www.heise.de/news/x-1.html?utm_source=feed&utm_medium=rss")
+        );
+        assert_ne!(
+            k("https://site.test/a.php?id=1"),
+            k("https://site.test/a.php?id=2")
+        );
+        assert_eq!(k("https://Site.TEST/A"), Some("site.test/A".into()));
+        assert_eq!(k("ftp://x.test/a"), None);
+        assert_eq!(k("kein link"), None);
+    }
 
     #[test]
     fn links_im_text() {

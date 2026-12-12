@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.17.3 – 2026-12-12
+
+- **The same article from two feeds comes once.** A site's „latest“ feed
+  and its sections (SRF „Das Neueste“ and „Aktuelle News“, „Kultur“ …)
+  carry the same articles; Brisa showed them twice. Now an article with
+  the same address (without tracking parameters) is shown once –
+  everywhere: Start, categories, list, counts. Read in one feed is read
+  in the other, on every device. Remove one of the feeds and its
+  articles are back through the other. Duplicates already stored are
+  found with the update.
+
 ## 0.17.2 – 2026-12-12
 
 - **„Start“ shows the newest first.** Which tiles come stays as mixed;
