@@ -30,7 +30,7 @@ use brisa_core::{t, tn};
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -169,7 +169,8 @@ struct View<'a> {
     query: &'a str,
     open: &'a [i64],
     start: &'a bands::Open,
-    mix: &'a mix::MixSettings,
+    /// What keeps „Das Wichtigste“ and „Dringend“ still (stage 19).
+    hold: &'a mix::Hold,
 }
 
 /// The search field's placeholder, in the interface language.
@@ -185,7 +186,7 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
     // spaces across all categories mix from it.
     let mut all = db.search(Filter::All, "", LIST_LIMIT).map_err(fail)?;
     ai::arrange(&mut all, Keep::All, ai, now);
-    let urgent = mix::urgent(&all, now);
+    let urgent = mix::urgent_held(&all, now, view.hold);
     let mut info = SpaceInfo::default();
     let mut folded = Vec::new();
     let picked = |picks: &[mix::Pick]| -> Vec<ArticleRow> {
@@ -193,7 +194,7 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
     };
     let (articles, entries) = match (view.space, searching) {
         (Some(Space::Top), false) => {
-            let top = mix::top(&all, now, view.mix);
+            let top = mix::top_held(&all, view.hold);
             info.of = top.of;
             info.note(&all, &top.picks);
             let rows = picked(&top.picks);
@@ -313,8 +314,16 @@ pub struct Brisa {
     pub(crate) bundle_cursor: Option<BundleKey>,
     /// Wand, Liste or Fokus.
     pub(crate) view_mode: StartView,
-    /// The reader beside the wall or the focus is open.
+    /// The reader beside „Leicht“ and „Dringend“ is open; on the wall the
+    /// card over it (stage 19).
     pub(crate) reader_open: bool,
+    /// Width of the card over the wall (from the window's size).
+    pub(crate) card_width: f32,
+    /// What keeps the walls still: read ones stay until something new
+    /// comes in (stage 19, `brisa_core::mix::Hold`).
+    pub(crate) hold: mix::Hold,
+    /// „Technisch erklärt“ / „Kurz erklärt“ opened below the text.
+    pub(crate) extras_open: bool,
     pub(crate) list_state: ListState,
     /// Tiles per line of the wall (from the window's width).
     pub(crate) wall_columns: usize,
@@ -333,14 +342,14 @@ pub struct Brisa {
     pub(crate) loading_images: bool,
     pub(crate) status: SharedString,
     thumbs: Entity<LruImages>,
-    large: Entity<LruImages>,
+    pub(crate) large: Entity<LruImages>,
     /// The pictures of the wall and the focus.
     pub(crate) tiles: Entity<LruImages>,
     /// Tile sizes of older images being made, or made this start.
     pub(crate) medium_task: Option<Task<()>>,
     pub(crate) medium_done: bool,
     pruned: bool,
-    reader_scroll: ScrollHandle,
+    pub(crate) reader_scroll: ScrollHandle,
     pub(crate) focus: FocusHandle,
     measured: bool,
     refresh_task: Option<Task<()>>,
@@ -490,6 +499,9 @@ impl Brisa {
             bundle_cursor: None,
             view_mode: settings.view.start_view(),
             reader_open: false,
+            card_width: 720.,
+            hold: mix::Hold::new(brisa_core::now(), &settings.mix),
+            extras_open: false,
             list_state: ListState::new(0, ListAlignment::Top, px(600.)),
             wall_columns: 3,
             tile_width: 300.,
@@ -562,13 +574,16 @@ impl Brisa {
         let Some(db) = &self.db else {
             return;
         };
+        // A new day or another mix: the walls mix anew.
+        self.hold
+            .renew(brisa_core::now(), &self.settings.mix, false);
         let view = View {
             space: self.space(),
             filter: self.filter,
             query: &self.query,
             open: &self.open_folds,
             start: &self.start_open,
-            mix: &self.settings.mix,
+            hold: &self.hold,
         };
         match load(db, view, &self.settings.ai) {
             Ok(s) => {
@@ -656,6 +671,7 @@ impl Brisa {
             cx.notify();
             return;
         }
+        let result_news = result.as_ref().ok().map(|s| s.new_articles > 0);
         self.status = match result {
             Ok(s) => {
                 let mut text = t!(
@@ -672,6 +688,10 @@ impl Brisa {
             Err(e) => t!("status.refresh_failed", error = e),
         }
         .into();
+        // Something new came in: the walls mix anew, read ones sink.
+        if matches!(&result_news, Some(true)) {
+            self.hold.renew(brisa_core::now(), &self.settings.mix, true);
+        }
         self.reload();
         self.load_images(cx);
         if !self.sync_then_ai(cx) {
@@ -1172,6 +1192,8 @@ impl Brisa {
                 Ok(()) => {
                     row.read = true;
                     now_read = Some(row.id);
+                    // It keeps its place on the wall.
+                    self.hold.note_read(row.id);
                 }
                 Err(e) => self.status = t!("error.database", error = e).into(),
             }
@@ -1189,6 +1211,7 @@ impl Brisa {
             self.reader_open = true;
         }
         self.show_original = false;
+        self.extras_open = false;
         self.reload_counts();
         self.reveal_cursor();
         self.reader_scroll.set_offset(point(px(0.), px(0.)));
@@ -1372,8 +1395,7 @@ impl Brisa {
             window.focus(&self.focus, cx);
             cx.notify();
         } else if self.reader_open && self.layout() != crate::start::Layout::List {
-            self.reader_open = false;
-            cx.notify();
+            self.close_card(cx);
         } else {
             cx.propagate();
         }
@@ -2093,6 +2115,7 @@ impl Brisa {
         let question = self.restyle_question().map(|q| self.render_restyle(q, cx));
         let wall = self.layout() != crate::start::Layout::List;
         let mix = self.render_mix_panel(cx);
+        let card = self.render_card(cx);
         let theme = cx.theme();
         div()
             .debug_selector(|| "content".into())
@@ -2117,6 +2140,7 @@ impl Brisa {
             .children(folds)
             .child(body)
             .children(mix)
+            .children(card)
             .into_any_element()
     }
 
@@ -2337,33 +2361,15 @@ impl Brisa {
         if rating.is_none() && assessment.is_none() && reason.is_none() && !(news && prepared) {
             return None;
         }
-        let theme = cx.theme();
-        let (color, label) = if news {
-            match (article.important, prepared) {
-                (true, _) => (theme.warning, t!("nav.important")),
-                (false, true) => (theme.muted_foreground, t!("style.news")),
-                (false, false) if declined => (theme.muted_foreground, t!("reader.not_rated")),
-                (false, false) => (theme.muted_foreground, t!("reader.not_rated_yet")),
-            }
+        let color = if news {
+            cx.theme().warning
         } else {
-            (
-                rating_color(rating, cx),
-                match rating {
-                    Some(r) => r.label(),
-                    None if declined => t!("reader.not_rated"),
-                    None => t!("reader.not_rated_yet"),
-                },
-            )
+            rating_color(rating, cx)
         };
         Some(AiInfo {
             color,
-            label,
             star: news && article.important,
-            heading: if concerns {
-                t!("reader.for_you")
-            } else {
-                t!("reader.in_short")
-            },
+            concerns,
             assessment,
             technical: article.technical_de.clone().filter(|_| news),
             glossary: article.glossary.clone(),
@@ -2375,71 +2381,6 @@ impl Brisa {
             reason,
             news,
         })
-    }
-
-    /// The rating as a pill: dot and word in the rating color.
-    fn rating_pill(info: &AiInfo) -> Div {
-        div()
-            .debug_selector(|| "ai-rating".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1p5()
-            .h(px(26.))
-            .px_2p5()
-            .rounded_full()
-            .bg(info.color.opacity(0.16))
-            .text_color(info.color)
-            .text_xs()
-            .font_weight(FontWeight::BOLD)
-            .map(|d| {
-                if info.star {
-                    d.child(Icon::new(Ph::Star).size(px(12.)))
-                } else {
-                    d.child(div().size(px(7.)).rounded_full().bg(info.color))
-                }
-            })
-            .child(info.label.to_uppercase())
-    }
-
-    /// „Für dich“ / „Kurz gesagt“ (or the placeholder) as the subtitle
-    /// under the headline, with its small heading.
-    fn assessment_text(sel: &Sel, info: &AiInfo, color: Hsla, cx: &App) -> Option<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        let (text, placeholder) = info.assessment.clone()?;
-        let heading = info.heading;
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .when(!placeholder, |d| {
-                    d.child(
-                        div()
-                            .debug_selector(move || format!("ai-heading-{heading}"))
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(muted)
-                            .child(heading),
-                    )
-                })
-                .child(
-                    div()
-                        .debug_selector(move || {
-                            if placeholder {
-                                "ai-placeholder".into()
-                            } else {
-                                "ai-assessment".into()
-                            }
-                        })
-                        .text_size(px(19.))
-                        .line_height(relative(1.55))
-                        .text_color(color)
-                        .when(placeholder, |d| d.italic().text_color(muted))
-                        .child(sel.text("sel-assessment", text, Sel::ASSESSMENT)),
-                )
-                .into_any_element(),
-        )
     }
 
     /// „Technisch erklärt“ (news): a quiet block like „Kurz erklärt“.
@@ -2528,64 +2469,210 @@ impl Brisa {
         )
     }
 
-    /// „Betrifft dich: …“ in the rating color; for news the reason in
-    /// quieter text, without the flame.
-    fn reason_line(sel: &Sel, info: &AiInfo, cx: &App) -> Option<AnyElement> {
-        let reason = info.reason.clone()?;
-        let color = if info.news {
-            cx.theme().foreground.opacity(0.8)
+    /// The summary as the lead under the headline: a little larger, no
+    /// heading, no „Kurz gesagt:“ in front (or the placeholder, quiet).
+    fn lede_text(sel: &Sel, info: &AiInfo, card: bool, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let (text, placeholder) = info.assessment.clone()?;
+        let text: SharedString = if placeholder {
+            text
         } else {
-            info.color
+            ai::check::lede(&text).into()
         };
         Some(
             div()
+                .debug_selector(move || {
+                    if placeholder {
+                        "ai-placeholder".into()
+                    } else {
+                        "ai-assessment".into()
+                    }
+                })
+                .text_size(px(if card { 17. } else { 18. }))
+                .line_height(relative(1.55))
+                .text_color(theme.foreground.opacity(0.82))
+                .when(placeholder, |d| {
+                    d.italic().text_color(theme.muted_foreground)
+                })
+                .child(sel.text("sel-assessment", text, Sel::ASSESSMENT))
+                .into_any_element(),
+        )
+    }
+
+    /// One calm line: „Betrifft dich: …“ with the red or yellow dot – only
+    /// when it does (🔴/🟡). News: ⭐ and the marks, the reason after them.
+    fn concern_line(sel: &Sel, info: &AiInfo, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let marks: Vec<&'static str> = info.marks.iter().map(|m| m.label()).collect();
+        let lead: Option<AnyElement> = if info.news {
+            if !info.star && marks.is_empty() {
+                return None;
+            }
+            let mut words: Vec<&str> = Vec::new();
+            if info.star {
+                words.push(t!("nav.important"));
+            }
+            words.extend(marks);
+            Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .text_color(if info.star {
+                        theme.warning
+                    } else {
+                        theme.primary
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        Icon::new(if info.star {
+                            Ph::Star.fill()
+                        } else {
+                            Ph::Sparkle.fill()
+                        })
+                        .size(px(13.)),
+                    )
+                    .child(words.join(" · "))
+                    .into_any_element(),
+            )
+        } else if info.concerns {
+            Some(
+                div()
+                    .flex_none()
+                    .mt(px(7.))
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(info.color)
+                    .into_any_element(),
+            )
+        } else {
+            return None;
+        };
+        let reason = info.reason.clone().filter(|_| info.news || info.concerns);
+        // „Betrifft dich:“ in the rating color, the rest calm.
+        let reason = reason.map(|r| {
+            let head = r
+                .find(':')
+                .filter(|&p| p <= 24 && !info.news)
+                .map(|p| p + 1);
+            let mut text = sel.text("sel-reason", r, Sel::REASON);
+            if let Some(end) = head {
+                text = text.highlights([(
+                    0..end,
+                    HighlightStyle {
+                        color: Some(info.color),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    },
+                )]);
+            }
+            div()
                 .debug_selector(|| "ai-reason".into())
+                .flex_1()
+                .min_w_0()
+                .text_color(theme.foreground.opacity(0.86))
+                .child(text)
+        });
+        Some(
+            div()
+                .debug_selector(|| "ai-box".into())
                 .flex()
                 .items_start()
                 .gap_2()
                 .text_sm()
                 .line_height(relative(1.5))
-                .text_color(color)
-                .when(!info.news, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .pt(px(3.))
-                            .child(Icon::new(Ph::Flame).size(px(13.))),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(sel.text("sel-reason", reason, Sel::REASON)),
-                )
+                .children(lead)
+                .children(reason)
                 .into_any_element(),
         )
     }
 
-    /// The picture on top of the reader: the image (16:9), else a banner
-    /// with the topic picture.
-    fn render_hero(&self, article: &Article, color: Hsla) -> AnyElement {
+    /// The links the article names, one line each: the words they were set
+    /// on, the host quieter. A click opens them in the browser.
+    fn links_block(&self, article: &Article, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let links =
+            brisa_core::links::in_text(&article.content, article.link.as_deref(), MAX_LINKS);
+        if links.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let (link, muted) = (theme.link, theme.muted_foreground);
+        let rows = links.into_iter().enumerate().map(|(i, l)| {
+            let url = l.url.clone();
+            let label = l.shown();
+            div()
+                .id(("reader-link", i))
+                .debug_selector(move || format!("reader-link-{i}"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .cursor_pointer()
+                .text_sm()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(muted)
+                        .child(Icon::new(Ph::ArrowSquareOut).size(px(13.))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(link)
+                        .hover(|s| s.underline())
+                        .child(label),
+                )
+                .when(l.label.is_some(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(l.host.clone()),
+                    )
+                })
+                .tooltip({
+                    let url = l.url.clone();
+                    move |window, cx| Tooltip::new(url.clone()).build(window, cx)
+                })
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+        });
+        Some(
+            div()
+                .debug_selector(|| "reader-links".into())
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    /// The picture on top: the image, else a banner with the topic
+    /// picture. In the card it runs to the edges and is lower.
+    fn render_hero(&self, article: &Article, color: Hsla, card: bool) -> AnyElement {
         let topic = article.topic;
         // The topic's name only where it says more than the category.
         let label =
             (!topic.label().eq_ignore_ascii_case(&article.category_name)).then_some(topic.label());
         let banner = move || topic_banner(topic, label, color);
+        let height = (self.card_width * 9. / 16.).min(CARD_PICTURE);
         match (article.image_state, &article.image_url) {
-            // The frame keeps 16:9; the image fills it, cut at the edges.
-            // `overflow_hidden`: a picture of another shape is cut at the
-            // frame instead of painting over the text below it.
+            // The frame keeps its shape; the image fills it, cut at the
+            // edges. `overflow_hidden`: a picture of another shape is cut
+            // at the frame instead of painting over the text below it.
             (ImageState::Ok, Some(url)) => div()
                 .debug_selector(|| "hero-bild".into())
                 .w_full()
-                .aspect_ratio(16. / 9.)
                 .overflow_hidden()
-                .rounded_xl()
+                .when(card, |d| d.flex_none().h(px(height)))
+                .when(!card, |d| d.aspect_ratio(16. / 9.).rounded_xl())
                 .child(
                     img(self.images.large(url))
                         .size_full()
-                        .rounded_xl()
+                        .when(!card, |i| i.rounded_xl())
                         .object_fit(ObjectFit::Cover)
                         .with_fallback(banner),
                 )
@@ -2593,89 +2680,230 @@ impl Brisa {
             _ => div()
                 .debug_selector(|| "hero-thema".into())
                 .w_full()
+                .flex_none()
                 .child(banner())
                 .into_any_element(),
         }
     }
 
-    pub(crate) fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(article) = &self.current else {
-            let theme = cx.theme();
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .bg(theme.background)
-                .child(empty_state(
-                    t!("reader.choose"),
-                    t!("reader.choose_hint", key = crate::shortcut("k")),
-                    cx,
-                ))
-                .into_any_element();
-        };
+    /// A small symbol button of the reader's head line.
+    fn head_button(
+        id: &'static str,
+        icon: Ph,
+        tip: String,
+        on: impl Fn(&mut Brisa, &mut Window, &mut Context<Brisa>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .debug_selector(move || id.into())
+            .child(
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(icon))
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, window, cx| on(this, window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The reader's head line: source with its logo · category · time ·
+    /// reading time, on the right the symbols (browser, weiterfragen,
+    /// language, read) and in the card ×.
+    fn reader_head(
+        &self,
+        article: &Article,
+        color: Hsla,
+        minutes: usize,
+        card: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let has_link = article
             .link
             .as_deref()
             .and_then(brisa_core::links::safe_link)
             .is_some();
-        let read = article.read;
-        let sel = Sel;
-        let open = Button::new("open-browser")
-            .primary()
-            .small()
-            .icon(IconName::ExternalLink)
-            .label(t!("reader.open_browser"))
-            .disabled(!has_link)
-            .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
-        let ask = self.render_ask(cx);
-        let toggle = Button::new("toggle-read")
-            .ghost()
-            .small()
-            .label(if read {
+        let own = self.reading_in_own_language();
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        if has_link {
+            buttons.push(Self::head_button(
+                "open-browser",
+                Ph::ArrowSquareOut,
+                t!("read.open_tip").into(),
+                |this, _, cx| this.open_in_browser(cx),
+                cx,
+            ));
+        }
+        buttons.push(Self::head_button(
+            "ask-ai-head",
+            Ph::ChatCircleDots,
+            t!("read.ask_tip").into(),
+            |this, _, cx| this.ask_ai(None, None, cx),
+            cx,
+        ));
+        if article.reading_de.is_some() {
+            let tip = match (self.show_original, own) {
+                (true, true) => t!("read.to_own"),
+                (true, false) => t!("read.to_version"),
+                (false, _) => t!("read.to_original"),
+            };
+            buttons.push(Self::head_button(
+                "reading-toggle",
+                Ph::Translate,
+                tip.into(),
+                |this, _, cx| this.toggle_original(cx),
+                cx,
+            ));
+        }
+        buttons.push(Self::head_button(
+            "toggle-read",
+            if article.read {
+                Ph::EnvelopeSimple
+            } else {
+                Ph::CheckCircle
+            },
+            if article.read {
                 t!("reader.mark_unread")
             } else {
                 t!("reader.mark_read")
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_read(cx)));
-        let color = crate::theme::category_color(self.category_position(article.category_id), cx);
-        let hero = self.render_hero(article, color);
+            }
+            .into(),
+            |this, _, cx| this.toggle_read(cx),
+            cx,
+        ));
         let source_badge = self
             .source(article.source_id)
             .map(|s| self.source_badge(s, color, 16.));
         let theme = cx.theme();
-        let pill = || {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_1p5()
-                .h(px(26.))
-                .px_2p5()
-                .rounded_full()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-        };
-        let badges = div()
+        let dot = || div().text_color(theme.muted_foreground).child("·");
+        let meta = div()
+            .debug_selector(|| "reader-meta".into())
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_x_2()
+            .gap_y_1()
+            .text_sm()
+            .text_color(theme.muted_foreground)
             .child(
-                pill()
+                div()
                     .debug_selector(|| "badge-source".into())
-                    .bg(theme.secondary)
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
                     .text_color(theme.foreground)
+                    .font_weight(FontWeight::MEDIUM)
                     .children(source_badge)
                     .child(article.source_title.clone()),
             )
+            .child(dot())
             .child(
-                pill()
+                div()
                     .debug_selector(|| "badge-category".into())
-                    .bg(color.opacity(0.14))
                     .text_color(color)
-                    .child(div().size(px(7.)).rounded_full().bg(color))
                     .child(article.category_name.clone()),
-            );
+            )
+            .child(dot())
+            .child(brisa_core::time::date_time(article.published))
+            .child(dot())
+            .child(t!("read.minutes", n = minutes));
+        let border = theme.border;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(meta)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_0p5()
+                    .children(buttons)
+                    .when(card, |d| {
+                        d.child(div().mx_1().w(px(1.)).h(px(18.)).bg(border)).child(
+                            Self::head_button(
+                                "card-close",
+                                Ph::X,
+                                t!("read.close").into(),
+                                |this, _, cx| this.close_card(cx),
+                                cx,
+                            ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// „Technisch erklärt“ and „Kurz erklärt“: one folded line below the
+    /// text, a click opens them.
+    fn reader_extras(
+        &self,
+        sel: &Sel,
+        info: &AiInfo,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let technical = Self::technical_block(sel, info, cx);
+        let glossary = Self::glossary_block(sel, info, cx);
+        if technical.is_none() && glossary.is_none() {
+            return None;
+        }
+        let mut words: Vec<String> = Vec::new();
+        if technical.is_some() {
+            words.push(t!("read.technical").into());
+        }
+        if glossary.is_some() {
+            words.push(t!("read.terms", n = info.glossary.len()));
+        }
+        let open = self.extras_open;
+        let theme = cx.theme();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .id("reader-extras")
+                        .debug_selector(|| "reader-extras".into())
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(
+                            Icon::new(if open { Ph::CaretDown } else { Ph::CaretRight })
+                                .size(px(12.)),
+                        )
+                        .child(words.join(" · "))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.extras_open = !this.extras_open;
+                            cx.notify();
+                        })),
+                )
+                .when(open, |d| d.children(technical).children(glossary))
+                .into_any_element(),
+        )
+    }
+
+    /// The reader's content (stage 19, the same in both sizes): picture,
+    /// head line, headline, the summary as the lead, „Betrifft dich“ if it
+    /// does, the article's links, then the text; the extras folded below,
+    /// at the end „Artikel öffnen“ and „Weiterfragen“. `card`: the card
+    /// over the wall – the picture separate, to run to the edges.
+    pub(crate) fn reader_parts(
+        &self,
+        card: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, Vec<AnyElement>)> {
+        let article = self.current.as_ref()?;
+        let sel = Sel;
+        let color = crate::theme::category_color(self.category_position(article.category_id), cx);
+        let hero = self.render_hero(article, color, card);
         // The text: the German reading version, unless the original is
         // wanted (`t`) or there is none (yet).
         let german = article
@@ -2684,12 +2912,9 @@ impl Brisa {
             .filter(|_| !self.show_original);
         let text = german.unwrap_or(&article.content);
         let minutes = brisa_core::html::reading_minutes(text);
-        let meta = t!(
-            "reader.meta",
-            date = brisa_core::time::date_time(article.published),
-            minutes = minutes
-        );
         let own = self.reading_in_own_language();
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
         let mut body: Vec<AnyElement> = Vec::new();
         if self.reading_pending(article) {
             body.push(
@@ -2700,7 +2925,7 @@ impl Brisa {
                     .gap_2()
                     .text_sm()
                     .italic()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(Icon::new(Ph::Translate).size(px(14.)))
                     .child(if own {
                         t!("reader.version_pending_own")
@@ -2713,7 +2938,7 @@ impl Brisa {
         if text.trim().is_empty() {
             body.push(
                 div()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(t!("reader.no_text"))
                     .into_any_element(),
             );
@@ -2727,154 +2952,115 @@ impl Brisa {
                 div()
                     .text_sm()
                     .italic()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(muted)
                     .child(t!("reader.version_partial"))
                     .into_any_element(),
             );
         }
-        let theme = cx.theme();
         let info = self.ai_info(article, cx);
-        let title = div()
-            .text_size(px(28.))
-            .font_weight(FontWeight::BOLD)
-            .line_height(relative(1.25))
-            .debug_selector(|| "reader-title".into())
-            .child(
-                sel.text(
-                    "sel-title",
-                    article
-                        .title_de
-                        .clone()
-                        .unwrap_or_else(|| article.title.clone()),
-                    Sel::TITLE,
-                ),
-            );
-        let original = article
-            .title_de
-            .as_ref()
-            .is_some_and(|t| *t != article.title)
-            .then(|| {
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .debug_selector(|| "reader-original".into())
-                    .child(sel.text(
-                        "sel-original",
-                        t!("reader.original_title", title = article.title),
-                        Sel::ORIGINAL,
-                    ))
-            });
-        let meta = div()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .debug_selector(|| "reader-meta".into())
-            .child(meta);
-        let language = article.reading_de.is_some().then(|| {
-            div().debug_selector(|| "reading-toggle".into()).child(
-                Button::new("reading-toggle")
-                    .outline()
-                    .small()
-                    .icon(Icon::new(Ph::Translate))
-                    .label(match (self.show_original, own) {
-                        (true, true) => t!("reader.toggle_own"),
-                        (true, false) => t!("reader.toggle_version"),
-                        (false, _) => t!("reader.toggle_original"),
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_original(cx))),
+        let head = self.reader_head(article, color, minutes, card, cx);
+        let links = self.links_block(article, cx);
+        let extras = info.as_ref().and_then(|i| self.reader_extras(&sel, i, cx));
+        let title = if self.show_original {
+            article.title.clone()
+        } else {
+            article
+                .title_de
+                .clone()
+                .unwrap_or_else(|| article.title.clone())
+        };
+        let open = Button::new("open-article")
+            .primary()
+            .small()
+            .icon(Icon::new(Ph::ArrowSquareOut))
+            .label(t!("read.open"))
+            .disabled(
+                article
+                    .link
+                    .as_deref()
+                    .and_then(brisa_core::links::safe_link)
+                    .is_none(),
             )
-        });
-        let buttons = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(div().debug_selector(|| "open-browser".into()).child(open))
-            .child(ask)
-            .children(language)
-            .child(div().debug_selector(|| "toggle-read".into()).child(toggle));
-        let fg = theme.foreground;
-        // Which text follows: only worth saying when there is a choice.
-        let text_label = article.reading_de.is_some().then(|| {
-            div()
-                .debug_selector(|| "reading-label".into())
-                .mb_4()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.muted_foreground)
-                .child(match (german.is_some(), own) {
-                    (true, true) => t!("reader.version_own"),
-                    (true, false) => t!("reader.version"),
-                    (false, _) => t!("reader.original"),
-                })
-        });
-        // The picture on top (0.3.3: text – picture – text was
-        // confusing), then rating and reason, headline, „Für dich“ as the
-        // subtitle, „Kurz erklärt“, source, buttons, and the text.
-        let mut column: Vec<AnyElement> = vec![hero];
-        if let Some(info) = &info {
-            let marks: Vec<AnyElement> = info
-                .marks
-                .iter()
-                .map(|m| mark_badge(*m, true, cx))
-                .collect();
-            let row = div()
-                .mt_6()
-                .debug_selector(|| "ai-box".into())
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(Self::rating_pill(info));
-            column.push(if info.news {
-                // Pill and marks in one line, the reason below.
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(row.children(marks))
-                    .children(Self::reason_line(&sel, info, cx).map(|r| div().mt_3().child(r)))
-                    .into_any_element()
-            } else {
-                row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .children(Self::reason_line(&sel, info, cx)),
-                )
-                .into_any_element()
-            });
-        }
+            .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
+        let ask = self.render_ask(cx);
+        let theme = cx.theme();
+        let mut column: Vec<AnyElement> = Vec::new();
+        let hero = if card {
+            hero
+        } else {
+            column.push(hero);
+            div().into_any_element()
+        };
         column.push(
-            title
-                .when(info.is_some(), |d| d.mt_4())
-                .when(info.is_none(), |d| d.mt_6())
+            div()
+                .mt(px(if card { 0. } else { 20. }))
+                .child(head)
                 .into_any_element(),
         );
-        column.extend(original.map(IntoElement::into_any_element));
-        if let Some(info) = &info {
-            column.extend(
-                Self::assessment_text(&sel, info, fg.opacity(0.86), cx)
-                    .map(|t| div().mt_4().child(t).into_any_element()),
-            );
-            column.extend(
-                Self::technical_block(&sel, info, cx)
-                    .map(|t| div().mt_4().child(t).into_any_element()),
-            );
-            column.extend(
-                Self::glossary_block(&sel, info, cx)
-                    .map(|g| div().mt_4().child(g).into_any_element()),
-            );
-        }
         column.push(
             div()
-                .mt_5()
+                .mt_3()
+                .text_size(px(if card { 24. } else { 26. }))
+                .font_weight(FontWeight::BOLD)
+                .line_height(relative(1.28))
+                .debug_selector(|| "reader-title".into())
+                .child(sel.text("sel-title", title, Sel::TITLE))
+                .into_any_element(),
+        );
+        if let Some(info) = &info {
+            column.extend(
+                Self::lede_text(&sel, info, card, cx)
+                    .map(|t| div().mt_3().child(t).into_any_element()),
+            );
+            column.extend(
+                Self::concern_line(&sel, info, cx)
+                    .map(|l| div().mt_3().child(l).into_any_element()),
+            );
+        }
+        column.extend(links.map(|l| div().mt_4().child(l).into_any_element()));
+        column.push(div().my_6().h(px(1.)).bg(theme.border).into_any_element());
+        column.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(20.))
+                .text_size(px(if card { 16. } else { 17. }))
+                .line_height(relative(1.72))
+                .children(body)
+                .into_any_element(),
+        );
+        column.extend(extras.map(|e| div().mt_6().child(e).into_any_element()));
+        column.push(
+            div()
+                .mt_8()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_3()
-                .child(badges)
-                .child(meta)
+                .gap_2()
+                .child(div().debug_selector(|| "open-article".into()).child(open))
+                .child(ask)
                 .into_any_element(),
         );
-        column.push(buttons.mt_5().into_any_element());
+        Some((hero, column))
+    }
+
+    /// The reader in the list and beside „Leicht“ and „Dringend“.
+    pub(crate) fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, column)) = self.reader_parts(false, cx) else {
+            let theme = cx.theme();
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(theme.background)
+                .child(empty_state(
+                    t!("reader.choose"),
+                    t!("reader.choose_hint", key = crate::shortcut("k")),
+                    cx,
+                ))
+                .into_any_element();
+        };
+        let theme = cx.theme();
         div()
             .image_cache(self.large.clone())
             .id("reader")
@@ -2896,31 +3082,25 @@ impl Brisa {
                     .pb_16()
                     .flex()
                     .flex_col()
-                    .children(column)
-                    .child(div().my_8().h(px(1.)).bg(theme.border))
-                    .children(text_label)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(22.))
-                            .text_size(px(17.))
-                            .line_height(relative(1.75))
-                            .children(body),
-                    ),
+                    .children(column),
             )
-            .context_menu({
-                let focus = self.focus.clone();
-                move |menu, window, cx| {
-                    let none = !TextSelection::has_selection(window, cx);
-                    menu.action_context(focus.clone()).menu_with_disabled(
-                        t!("reader.copy"),
-                        Box::new(CopyText),
-                        none,
-                    )
-                }
-            })
+            .context_menu(self.copy_menu())
             .into_any_element()
+    }
+
+    /// Right click in the reader or the card: „Kopieren“.
+    pub(crate) fn copy_menu(
+        &self,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let focus = self.focus.clone();
+        move |menu, window, cx| {
+            let none = !TextSelection::has_selection(window, cx);
+            menu.action_context(focus.clone()).menu_with_disabled(
+                t!("reader.copy"),
+                Box::new(CopyText),
+                none,
+            )
+        }
     }
 
     fn render_title_bar(&self, cx: &App) -> impl IntoElement {
@@ -3025,13 +3205,18 @@ pub(crate) fn rating_color(rating: Option<Rating>, cx: &App) -> Hsla {
 }
 
 /// What the reader shows from the AI.
+/// Links of an article listed in the reader at most.
+const MAX_LINKS: usize = 5;
+/// The picture of the card at most this high.
+const CARD_PICTURE: f32 = 300.;
+
 pub(crate) struct AiInfo {
+    /// The rating's color (the dot of „Betrifft dich“).
     color: Hsla,
-    label: &'static str,
-    /// The pill shows a star (⭐ news) instead of a dot.
+    /// ⭐ news.
     star: bool,
-    /// „FÜR DICH“ (🔴/🟡) or „KURZ GESAGT“ (⚪ and news).
-    heading: &'static str,
+    /// 🔴/🟡: „Betrifft dich“ shows.
+    concerns: bool,
     /// „Für dich“ / „Kurz gesagt“, and whether it is only a placeholder.
     assessment: Option<(SharedString, bool)>,
     /// „Technisch erklärt“ (news).
@@ -3065,13 +3250,14 @@ struct NavItem {
 pub(crate) struct Sel;
 
 impl Sel {
-    /// Reading order of the parts above the article text.
-    pub const REASON: u64 = 10;
-    pub const TITLE: u64 = 20;
-    pub const ORIGINAL: u64 = 30;
-    pub const ASSESSMENT: u64 = 40;
-    pub const TECHNICAL: u64 = 50;
-    pub const GLOSSARY: u64 = 60;
+    /// Reading order of the parts above the article text (stage 19:
+    /// headline, lead, „Betrifft dich“) …
+    pub const TITLE: u64 = 10;
+    pub const ASSESSMENT: u64 = 20;
+    pub const REASON: u64 = 30;
+    /// … and of the extras below it.
+    pub const TECHNICAL: u64 = 1 << 40;
+    pub const GLOSSARY: u64 = (1 << 40) + 1000;
     /// The article text: block `n`, line `i`.
     pub fn body(n: usize, i: usize) -> u64 {
         1000 + n as u64 * 1000 + i as u64
@@ -3405,7 +3591,8 @@ impl Render for Brisa {
         } else {
             crate::start::RAIL
         };
-        let reader = if self.reader_open {
+        // On the wall the article opens as a card over it, not beside it.
+        let reader = if self.reader_open && self.layout() != crate::start::Layout::Wall {
             crate::start::READER_PANEL
         } else {
             0.
@@ -3415,6 +3602,7 @@ impl Render for Brisa {
         let columns = crate::start::columns_for(width);
         self.tile_width = crate::start::tile_width(width, columns);
         self.focus_width = crate::start::focus_width(width, f32::from(viewport.height));
+        self.card_width = crate::card::card_width(width);
         if columns != self.wall_columns {
             self.wall_columns = columns;
             self.rebuild_items();
@@ -3432,7 +3620,10 @@ impl Render for Brisa {
             ],
             _ => {
                 let mut main = vec![self.render_content(None, cx)];
-                if self.reader_open && self.current.is_some() {
+                if self.reader_open
+                    && self.current.is_some()
+                    && self.layout() != crate::start::Layout::Wall
+                {
                     main.push(self.render_reader_panel(cx));
                 }
                 main

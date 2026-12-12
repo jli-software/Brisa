@@ -105,11 +105,13 @@ fn wand_mit_leiste_und_seitenleiste_zum_hereinholen(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("spaces").is_some(), "Knopfreihe");
     assert!(cx.debug_bounds("article-0").is_some(), "Kachel");
     assert!(cx.debug_bounds("reader").is_none(), "Wand ohne Leser");
-    // Klick auf eine Kachel: der Leser kommt daneben, Esc schliesst ihn.
+    // Klick auf eine Kachel: die Karte kommt über die Wand (Etappe 19),
+    // Esc schliesst sie.
     click(cx, "article-0");
-    assert!(cx.debug_bounds("reader").is_some());
+    assert!(cx.debug_bounds("card").is_some());
+    assert!(cx.debug_bounds("reader").is_none(), "kein Leser daneben");
     cx.simulate_keystrokes("escape");
-    assert!(cx.debug_bounds("reader").is_none());
+    assert!(cx.debug_bounds("card").is_none());
     // Seitenleiste herein und wieder hinaus; bleibt auf dem Gerät.
     click(cx, "show-sidebar");
     assert!(cx.debug_bounds("hide-sidebar").is_some());

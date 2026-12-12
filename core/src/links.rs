@@ -87,9 +87,230 @@ fn local_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// A link the text of an article names (stage 19: listed in the card).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextLink {
+    /// The words it was set on, when they say something on their own
+    /// (not „hier“, not a whole sentence).
+    pub label: Option<String>,
+    pub url: String,
+    /// Its host without `www.`.
+    pub host: String,
+}
+
+impl TextLink {
+    /// What the reader shows: its words, else host and the end of the
+    /// path (`stardock.com › start11`).
+    pub fn shown(&self) -> String {
+        if let Some(label) = &self.label {
+            return label.clone();
+        }
+        let last = url::Url::parse(&self.url)
+            .ok()
+            .and_then(|u| {
+                u.path_segments()
+                    .and_then(|mut p| p.rfind(|s| !s.is_empty()).map(str::to_string))
+            })
+            .unwrap_or_default();
+        if last.is_empty() {
+            self.host.clone()
+        } else {
+            format!("{} › {last}", self.host)
+        }
+    }
+}
+
+/// Words a link is often set on that say nothing without the sentence.
+const EMPTY_LABELS: [&str; 14] = [
+    "hier",
+    "here",
+    "link",
+    "mehr",
+    "more",
+    "this",
+    "dies",
+    "weiterlesen",
+    "read more",
+    "quelle",
+    "source",
+    "via",
+    "mehr dazu",
+    "more info",
+];
+
+/// The links in `text` as [`crate::html::to_text`] writes them (`Wort
+/// (https://…)`) or bare, in order, each once, at most `max`. Left out:
+/// the article's own address (`own`), share buttons, pictures, local
+/// addresses and everything but `http`/`https`.
+pub fn in_text(text: &str, own: Option<&str>, max: usize) -> Vec<TextLink> {
+    let own = own.and_then(safe_link);
+    // „Erschien zuerst auf …“: the start page of the article's own site.
+    let home = own
+        .as_deref()
+        .and_then(|o| url::Url::parse(o).ok())
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_start_matches("www.").to_string())
+        });
+    let own = own.map(|o| same_key(&o));
+    let mut out: Vec<TextLink> = Vec::new();
+    let mut seen: Vec<String> = own.into_iter().collect();
+    for line in text.lines() {
+        let mut from = 0;
+        while out.len() < max {
+            let Some(start) = next_url(line, from) else {
+                break;
+            };
+            let quoted = start > 0 && line.as_bytes()[start - 1] == b'(';
+            let rest = &line[start..];
+            let len = if quoted {
+                rest.find(')').unwrap_or(rest.len())
+            } else {
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                rest[..end]
+                    .trim_end_matches(['.', ',', ';', ':', '!', '?', '“', '”', '»', '"', '\''])
+                    .len()
+            };
+            let raw = &rest[..len];
+            let label = if quoted {
+                label_before(&line[from..start - 1])
+            } else {
+                None
+            };
+            from = start + len.max(1);
+            let Some(url) = safe_link(raw) else {
+                continue;
+            };
+            let key = same_key(&url);
+            if seen.contains(&key) || is_local(&url) || unwanted(&url) || start_page(&url, &home) {
+                continue;
+            }
+            seen.push(key);
+            let host = url::Url::parse(&url)
+                .ok()
+                .and_then(|u| {
+                    u.host_str()
+                        .map(|h| h.trim_start_matches("www.").to_string())
+                })
+                .unwrap_or_default();
+            out.push(TextLink { label, url, host });
+        }
+    }
+    out
+}
+
+/// Where the next `http://` or `https://` in `line` starts, from `from`.
+fn next_url(line: &str, from: usize) -> Option<usize> {
+    let at = line.get(from..)?;
+    let found = [at.find("https://"), at.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    Some(from + found)
+}
+
+/// The words before ` (https://…)`: from the last sentence break, if
+/// short and not empty of meaning.
+fn label_before(before: &str) -> Option<String> {
+    let before = before.trim_end();
+    let cut = [". ", "! ", "? ", ": ", "; ", " – ", " - ", ") "]
+        .iter()
+        .filter_map(|b| before.rfind(b).map(|p| p + b.len()))
+        .max()
+        .unwrap_or(0);
+    let label = before[cut..]
+        .trim_start_matches(['#', '•', '>', '-', '*'])
+        .trim()
+        .trim_matches(['„', '“', '"', '«', '»', ','])
+        .trim();
+    let words = label.split_whitespace().count();
+    let empty = EMPTY_LABELS.iter().any(|e| label.eq_ignore_ascii_case(e));
+    (words > 0 && words <= 8 && !empty).then(|| label.to_string())
+}
+
+/// For comparing addresses: without fragment and trailing slash.
+fn same_key(url: &str) -> String {
+    let url = url.split('#').next().unwrap_or(url);
+    url.trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// The start page of `home` (the article's own site): the footer many
+/// feeds add („erschien zuerst auf …“), says nothing.
+fn start_page(url: &str, home: &Option<String>) -> bool {
+    let (Some(home), Ok(u)) = (home, url::Url::parse(url)) else {
+        return false;
+    };
+    u.host_str().map(|h| h.trim_start_matches("www.")) == Some(home.as_str())
+        && u.path().trim_matches('/').is_empty()
+}
+
+/// Share buttons and pictures.
+fn unwanted(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return true;
+    };
+    let host = u.host_str().unwrap_or("").trim_start_matches("www.");
+    let path = u.path().to_ascii_lowercase();
+    let share = match host {
+        "twitter.com" | "x.com" => path.starts_with("/intent") || path.starts_with("/share"),
+        "facebook.com" => path.starts_with("/sharer") || path.starts_with("/share"),
+        "linkedin.com" => path.starts_with("/share") || path.contains("sharearticle"),
+        "reddit.com" => path.starts_with("/submit"),
+        "t.me" => path.starts_with("/share"),
+        "api.whatsapp.com" | "wa.me" => true,
+        _ => false,
+    };
+    let picture = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".avif"]
+        .iter()
+        .any(|e| path.ends_with(e));
+    share || picture
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_im_text() {
+        let text = "## Start11\n\nMehr auf der Produktseite (https://www.stardock.com/products/start11/). \
+            Teilen: Twitter (https://twitter.com/intent/tweet?u=x) \
+            Bild (https://winfuture.de/a.jpg)\n\
+            Hier (https://winfuture.de/news,1.html) steht der Artikel. Siehe auch https://learn.microsoft.com/x, \
+            und Start11 (https://www.stardock.com/products/start11).\n\
+            Lokal (http://192.168.1.1/) und ftp (ftp://x.test/a)";
+        let links = in_text(text, Some("https://winfuture.de/news,1.html#top"), 10);
+        let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://www.stardock.com/products/start11/",
+                "https://learn.microsoft.com/x"
+            ],
+            "eigener Artikel, Teilen, Bild, doppelt, lokal, ftp fehlen"
+        );
+        assert_eq!(links[0].label.as_deref(), Some("Mehr auf der Produktseite"));
+        assert_eq!(links[0].host, "stardock.com");
+        assert_eq!(links[1].label, None, "nackte Adresse ohne Wort");
+        assert_eq!(links[1].shown(), "learn.microsoft.com › x");
+        assert_eq!(links[0].shown(), "Mehr auf der Produktseite");
+        // Fusszeile „erschien zuerst auf …“ (Startseite der eigenen Seite).
+        let foot = "Text. Der Beitrag erschien zuerst auf The Decoder (https://the-decoder.de/).";
+        assert!(in_text(foot, Some("https://the-decoder.de/artikel-1/"), 5).is_empty());
+        // Leeres Wort und Satz zu lang: ohne Wort.
+        let t = "Hier (https://a.test/1) und das ist ein viel zu langer Satz mit sehr vielen Wörtern (https://b.test/2)";
+        let l = in_text(t, None, 10);
+        assert_eq!((l[0].label.clone(), l[1].label.clone()), (None, None));
+        // Höchstens max.
+        assert_eq!(
+            in_text(
+                "https://a.test/1 https://b.test/2 https://c.test/3",
+                None,
+                2
+            )
+            .len(),
+            2
+        );
+    }
 
     #[test]
     fn nur_http_und_https() {

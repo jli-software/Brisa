@@ -295,3 +295,73 @@ fn dreitausend_artikel_live_am_regler() {
     println!("Mischung + Dringend, 3000 Artikel: {each:?}");
     assert!(each.as_millis() < 200, "{each:?}");
 }
+
+fn ids(rows: &[ArticleRow], top: &Top) -> Vec<i64> {
+    top.picks.iter().map(|p| rows[p.row].id).collect()
+}
+
+#[test]
+fn gelesen_bleibt_stehen_bis_zum_naechsten_abruf() {
+    let mix = MixSettings::default();
+    let mut rows = many();
+    let mut hold = Hold::new(NOW, &mix);
+    let before = ids(&rows, &top_held(&rows, &hold));
+    // Die ersten drei gelesen: Wand bleibt genau gleich.
+    for at in [0, 1, 2] {
+        let id = before[at];
+        rows.iter_mut().find(|r| r.id == id).unwrap().read = true;
+        hold.note_read(id);
+    }
+    assert_eq!(ids(&rows, &top_held(&rows, &hold)), before);
+    // Eine Stunde später, nichts Neues: gleich (Alter zählt ab dem Mischen).
+    assert!(!hold.renew(NOW + HOUR, &mix, false));
+    assert_eq!(ids(&rows, &top_held(&rows, &hold)), before);
+    // Ohne Halten wären sie weg.
+    let plain = ids(&rows, &top(&rows, NOW, &mix));
+    assert!(!plain.contains(&before[0]));
+    // Abruf mit Neuem: neu gemischt, Gelesenes sinkt.
+    rows.push(row(999, 999, KI, 0));
+    assert!(hold.renew(NOW + 2 * HOUR, &mix, true));
+    let after = ids(&rows, &top_held(&rows, &hold));
+    assert!(!after.contains(&before[0]), "{after:?}");
+    assert!(after.contains(&999));
+}
+
+#[test]
+fn neuer_tag_oder_andere_mischung_mischt_neu() {
+    let mix = MixSettings::default();
+    let mut hold = Hold::new(NOW, &mix);
+    hold.note_read(5);
+    // Abruf ohne Neues: bleibt.
+    assert!(!hold.renew(NOW + 60, &mix, false));
+    assert!(hold.holds(5));
+    // Andere Mischung: neu.
+    let mut other = mix.clone();
+    other.tiles = 20;
+    assert!(hold.renew(NOW + 120, &other, false));
+    assert!(!hold.holds(5));
+    assert_eq!(hold.at(), NOW + 120);
+    // Nächster Tag (lokal): neu.
+    hold.note_read(6);
+    assert!(hold.renew(NOW + 120 + 26 * HOUR, &other, false));
+    assert!(!hold.holds(6));
+}
+
+#[test]
+fn dringend_gelesene_karte_rutscht_nicht() {
+    let mut rows = many();
+    for ix in [0, 1, 2] {
+        rows[ix].rating = Some(Rating::Critical);
+    }
+    let hold = {
+        let mut h = Hold::new(NOW, &MixSettings::default());
+        h.note_read(rows[0].id);
+        h
+    };
+    rows[0].read = true;
+    let plain = urgent(&rows, NOW);
+    assert_ne!(rows[plain.cards[0].row].id, rows[0].id, "ohne Halten unten");
+    let held = urgent_held(&rows, NOW, &hold);
+    assert_eq!(rows[held.cards[0].row].id, rows[0].id, "bleibt oben");
+    assert_eq!(held.unread, 2, "Zahl am Knopf zählt echt ungelesene");
+}

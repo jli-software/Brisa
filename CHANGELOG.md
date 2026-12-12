@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.14.0 – 2026-12-12
+
+Reading: a card over the wall instead of a panel beside it.
+
+- **A click on a tile opens a card over the wall:** the picture, a small
+  head line (source · category · time · reading time, icons with a hint
+  and their key), the title, the AI's summary as a lead, one calm line
+  „Betrifft dich: …“ only when it applies, the **links from the article**
+  (up to 5, the word before them as their name, no share buttons or
+  pictures) and then the text the feed gives. „Artikel öffnen“ (o) and
+  „Weiterfragen“ (a) at the end. The wall stays dimmed behind it.
+- **← → page in the order of the wall**, the big story first; past the last
+  one „Du bist durch“ with „Jetzt abrufen“. Esc, × or a click beside goes
+  back to the same place on the wall, the card's story marked.
+- **Read stories stay where they are:** pale with „✓ gelesen“, until a
+  fetch brings something new, the day changes or you change the mix.
+  Before, a read story sank at once and the wall moved under your hand.
+  A tested function in `brisa-core` (`mix::Hold`).
+- **The reader is tidied up**, also beside the list, Leicht and Dringend:
+  no rating chip, no headings, no doubled „Kurz gesagt:“; „Technisch
+  erklärt“ and „Kurz erklärt“ folded below the text.
+- Screenshots: `BRISA_SHOT_STEP=<n>` pages on in the card,
+  `BRISA_SHOT_CLOSE=1` closes it.
+
 ## 0.13.0 – 2026-12-11
 
 The most important first: spaces instead of bands, short titles, calm

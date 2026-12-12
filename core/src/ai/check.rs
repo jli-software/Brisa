@@ -364,6 +364,39 @@ fn entry(item: &RawItem, style: Style) -> Option<Overview> {
     })
 }
 
+/// The summary as the lead of the reader (stage 19): without a heading
+/// the AI sometimes writes in front („Kurz gesagt:“, „Für dich:“, „In
+/// short:“), the first letter upper case again.
+pub fn lede(text: &str) -> String {
+    const HEADS: [&str; 6] = [
+        "kurz gesagt",
+        "für dich",
+        "fuer dich",
+        "in short",
+        "for you",
+        "tl;dr",
+    ];
+    let mut rest = text.trim();
+    loop {
+        let lower = rest.to_lowercase();
+        let Some(head) = HEADS.iter().find(|h| lower.starts_with(*h)) else {
+            break;
+        };
+        // Same length in bytes: the heads are ASCII or keep their length
+        // in lower case („Für“ / „für“).
+        let after = rest[head.len()..].trim_start();
+        match after.strip_prefix([':', '–', '-']) {
+            Some(a) => rest = a.trim_start(),
+            None => break,
+        }
+    }
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// A short title: one line, at most [`MAX_SHORT_WORDS`] words.
 pub fn short_line(text: &str) -> Option<String> {
     line(text, MAX_SHORT_CHARS, false).filter(|s| s.split_whitespace().count() <= MAX_SHORT_WORDS)
@@ -402,6 +435,21 @@ fn line(text: &str, max: usize, paragraphs: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn vorspann_ohne_kurz_gesagt() {
+        assert_eq!(
+            lede("Kurz gesagt: der Stardock Start11 Download passt an."),
+            "Der Stardock Start11 Download passt an."
+        );
+        assert_eq!(lede("FÜR DICH – Patch einspielen."), "Patch einspielen.");
+        assert_eq!(lede("Kurz gesagt: Kurz gesagt: doppelt."), "Doppelt.");
+        assert_eq!(lede("In short: update now."), "Update now.");
+        assert_eq!(lede("Kurz gesagt ist das gut."), "Kurz gesagt ist das gut.");
+        assert_eq!(lede("  Nichts davor. "), "Nichts davor.");
+        assert_eq!(lede(""), "");
+    }
+
     use super::*;
     use crate::ai::Answer;
     use crate::ai::claude::parse_response;

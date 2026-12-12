@@ -411,6 +411,7 @@ impl Brisa {
                 return;
             }
         }
+        let card = self.card_open();
         let movable = |e: &Entry| !matches!(e, Entry::Day(_));
         let next = match self.cursor_entry() {
             None => self.entries.iter().position(movable),
@@ -421,7 +422,10 @@ impl Brisa {
             Some(at) => self.entries[..at].iter().rposition(movable),
         };
         let Some(next) = next else {
-            if delta > 0 && self.layout() == Layout::Focus && self.cursor_entry().is_some() {
+            if delta > 0
+                && (self.layout() == Layout::Focus || card)
+                && self.cursor_entry().is_some()
+            {
                 self.focus_done = true;
                 cx.notify();
             }
@@ -433,6 +437,9 @@ impl Brisa {
                 self.open_index(row, cx);
             }
             Entry::Bundle(b) => {
+                // A bundle lives on the wall: the card closes, the cursor
+                // stands on it (Enter opens it).
+                self.reader_open = false;
                 self.bundle_cursor = Some(b.key());
                 self.reveal_cursor();
                 cx.notify();
@@ -961,6 +968,19 @@ impl Brisa {
                         .size(px(7.))
                         .rounded_full()
                         .bg(theme.primary),
+                )
+            })
+            // Read: it stays on the wall, pale, with a check mark.
+            .when(row.read, |d| {
+                d.child(div().flex_1()).child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(theme.primary)
+                        .child(Icon::new(Ph::CheckCircle).size(px(12.)))
+                        .child(t!("read.read")),
                 )
             })
     }

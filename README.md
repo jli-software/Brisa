@@ -7,13 +7,14 @@ with the JavaScript framework of the same name.
 ![Brisa](docs/screenshot.png)
 
 - Spaces to browse: **Wichtigste** (the top stories, mixed from the AI ratings, the biggest one big – how many and how much of what is yours to set), **Leicht** (one short line per story), **Dringend** (only what concerns you), and one per category – as a wall of tiles, cards with the reader beside them, or one at a time (focus); floods of one source bundled, a priority per source
+- A click on a tile opens the article as a card over the wall: picture, the AI's summary, whether it concerns you, the links from the article and the text the feed gives; ← → page through the wall, Esc or a click beside goes back to the same place. Read stories stay where they are (pale, with a check mark) until something new comes in
 - Your own sources in your own categories: paste a site's address and Brisa finds all its feeds (RSS, Atom, JSON Feed; also YouTube, GitHub, Reddit, Mastodon, Bluesky, Substack, Medium), tick the ones you want; manage them as tiles with their state, OPML import and export (or drop the file on the window)
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
 - In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own profile (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.13.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.14.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a title in your language and a rating –
@@ -360,12 +361,13 @@ this device and leaves the files. Without a sync folder nothing changes.
 |--------------------|------------------------------|
 | Ctrl+R, F5         | Refresh everything (due sources also every 15 min) |
 | j / ↓, k / ↑       | Next / previous article      |
+| → / ←              | On the wall: next / previous card |
 | m                  | Toggle read / unread         |
 | o, Enter           | Open in the browser          |
 | t                  | Reading version / original   |
 | a                  | Weiterfragen: ask the default AI app about the article |
 | Ctrl+C (Cmd+C)     | Copy the selected text (select with the mouse, double/triple click for word/paragraph) |
-| Esc                | Clear the selection          |
+| Esc                | Clear the selection, close the card |
 | Ctrl+K             | Command palette (every command) |
 | Ctrl+F             | Search (Enter opens the first hit, Esc clears) |
 | Ctrl+N             | Add a source                 |

@@ -561,8 +561,9 @@ fn ki_stuft_ein_sortiert_und_filtert(cx: &mut TestAppContext) {
     click(cx, "article-0");
     assert!(cx.debug_bounds("ai-box").is_some());
     assert!(cx.debug_bounds("ai-assessment").is_some());
-    assert!(cx.debug_bounds("ai-heading-FÜR DICH").is_some());
-    assert!(cx.debug_bounds("ai-technical").is_none(), "nur bei News");
+    // Etappe 19: Vorspann ohne Überschrift, „Betrifft dich“ als eine Zeile.
+    assert!(cx.debug_bounds("ai-heading-FÜR DICH").is_none());
+    assert!(cx.debug_bounds("reader-extras").is_none(), "nur bei News");
     assert!(cx.debug_bounds("ai-reason").is_some());
     assert!(cx.debug_bounds("ai-placeholder").is_none());
     assert!(
@@ -606,9 +607,9 @@ fn ki_stuft_ein_sortiert_und_filtert(cx: &mut TestAppContext) {
         assert!(current.assessment_de.is_some());
     });
     assert!(cx.debug_bounds("ai-assessment").is_some());
-    // ⚪: „Kurz gesagt“ statt „Für dich“, keine „Betrifft dich“-Zeile.
-    assert!(cx.debug_bounds("ai-heading-KURZ GESAGT").is_some());
-    assert!(cx.debug_bounds("ai-heading-FÜR DICH").is_none());
+    // ⚪: kein „Betrifft dich“, keine Überschrift.
+    assert!(cx.debug_bounds("ai-heading-KURZ GESAGT").is_none());
+    assert!(cx.debug_bounds("ai-box").is_none());
     assert!(cx.debug_bounds("ai-reason").is_none());
 
     // „Betrifft mich“: nur das 🔴.
@@ -662,7 +663,6 @@ fn lesefassung_und_umschalter(cx: &mut TestAppContext) {
     // Deutsch zuerst: Einschätzung oben, Zwischentitel der Lesefassung.
     assert!(cx.debug_bounds("ai-assessment").is_some());
     assert!(cx.debug_bounds("reading-toggle").is_some());
-    assert!(cx.debug_bounds("reading-label").is_some());
     assert!(
         cx.debug_bounds("block-0-titel").is_some(),
         "## Das Wichtigste"
@@ -914,9 +914,15 @@ fn news_mit_markierungen_und_filtern(cx: &mut TestAppContext) {
     // Technisch erklärt.
     click(cx, "article-0");
     wait_ai(&brisa, cx);
-    assert!(cx.debug_bounds("ai-rating").is_some());
+    assert!(
+        cx.debug_bounds("ai-box").is_some(),
+        "★ Wichtig · Neues Modell"
+    );
     assert!(cx.debug_bounds("ai-reason").is_some());
-    assert!(cx.debug_bounds("ai-heading-KURZ GESAGT").is_some());
+    assert!(cx.debug_bounds("ai-heading-KURZ GESAGT").is_none());
+    // Technisch erklärt: eingeklappt unter dem Text.
+    assert!(cx.debug_bounds("ai-technical").is_none());
+    click(cx, "reader-extras");
     assert!(cx.debug_bounds("ai-technical").is_some());
     assert!(cx.debug_bounds("reading-toggle").is_some(), "englisch");
     cx.update(|_, cx| {
@@ -1583,6 +1589,7 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
 }
 
 mod ask;
+mod card;
 mod codex;
 mod language;
 mod spaces;

@@ -28,7 +28,9 @@
 //! beside the wall again, `BRISA_SHOT_MENU=x,y` right-clicks that window
 //! point (the priority of a source). `BRISA_SHOT_SPACE=wichtigste|leicht|
 //! dringend|<category>` chooses a button of the row on top (stage 18),
-//! `BRISA_SHOT_MIX=1` opens „Mischung“. Before the picture Brisa waits for the AI (with
+//! `BRISA_SHOT_MIX=1` opens „Mischung“. On the wall `BRISA_SHOT_OPEN`
+//! opens the card (stage 19), `BRISA_SHOT_STEP=<n>` pages on in it,
+//! `BRISA_SHOT_CLOSE=1` closes it again. Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
 use std::path::PathBuf;
@@ -144,6 +146,25 @@ pub fn after_open(
                     brisa.update(cx, |this, cx| this.open_index(ix, cx))
                 })?;
                 wait_for_ai(&brisa, cx).await;
+            }
+            // Stage 19: `BRISA_SHOT_STEP=<n>` pages n times (→) in the card
+            // (past the last one: „Du bist durch“), `BRISA_SHOT_CLOSE=1`
+            // goes back to the wall (the read tile marked).
+            if let Some(n) = std::env::var("BRISA_SHOT_STEP")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                for _ in 0..n {
+                    cx.update_window(window, |_, _, cx| {
+                        brisa.update(cx, |this, cx| this.step(1, cx))
+                    })?;
+                }
+                wait_for_ai(&brisa, cx).await;
+            }
+            if std::env::var_os("BRISA_SHOT_CLOSE").is_some() {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| this.close_card(cx))
+                })?;
             }
             if std::env::var("BRISA_SHOT_READER").as_deref() == Ok("0") {
                 cx.update_window(window, |_, _, cx| {

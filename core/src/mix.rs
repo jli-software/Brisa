@@ -13,7 +13,7 @@
 //! categories, the list and the search every article stays on its own
 //! (decision of 11.12.2026, product decision 9).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -242,6 +242,12 @@ pub fn has_image(row: &ArticleRow) -> bool {
 /// How much an article belongs on „Das Wichtigste“. What concerns the user
 /// and big news first, then fresh things; read ones sink.
 pub fn score(row: &ArticleRow, now: i64) -> i64 {
+    score_held(row, now, false)
+}
+
+/// [`score`]; `held`: read since the wall was mixed, still counted as
+/// unread (it keeps its place, see [`Hold`]).
+fn score_held(row: &ArticleRow, now: i64, held: bool) -> i64 {
     let mut s = match row.rating {
         Some(Rating::Critical) => 100,
         Some(Rating::Relevant) => 45,
@@ -273,10 +279,68 @@ pub fn score(row: &ArticleRow, now: i64) -> i64 {
     if row.revised {
         s -= 15;
     }
-    if row.read {
+    if row.read && !held {
         s -= 60;
     }
     s
+}
+
+/// What keeps a wall still (stage 19): an article read on it stays at its
+/// place (pale, with a check mark) until a refresh brings something new,
+/// the day changes or the mix is changed. Then the wall mixes anew and
+/// read ones sink as usual. Ages count from the moment of mixing, so the
+/// order does not creep either.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hold {
+    /// When the wall was mixed: ages and the 7 days count from here.
+    at: i64,
+    /// Its calendar day (local).
+    day: i64,
+    /// The mix it was made with.
+    mix: MixSettings,
+    /// Read since: still mixed as unread.
+    read: HashSet<i64>,
+}
+
+impl Hold {
+    pub fn new(now: i64, mix: &MixSettings) -> Hold {
+        Hold {
+            at: now,
+            day: day_of(now),
+            mix: mix.clone(),
+            read: HashSet::new(),
+        }
+    }
+
+    /// When the wall was mixed.
+    pub fn at(&self) -> i64 {
+        self.at
+    }
+
+    /// Mixes anew (forgets what was held) if a refresh brought new
+    /// articles (`news`), the day changed or the mix differs; `true` if so.
+    pub fn renew(&mut self, now: i64, mix: &MixSettings, news: bool) -> bool {
+        if news || day_of(now) != self.day || *mix != self.mix {
+            *self = Hold::new(now, mix);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The user read `id` on the wall: it keeps its place.
+    pub fn note_read(&mut self, id: i64) {
+        self.read.insert(id);
+    }
+
+    pub fn holds(&self, id: i64) -> bool {
+        self.read.contains(&id)
+    }
+}
+
+/// Calendar day of `ts` in local time (days since 1970).
+fn day_of(ts: i64) -> i64 {
+    crate::time::days_ago(0, ts)
 }
 
 /// A tile (or card): an article and the same message from other sources.
@@ -352,11 +416,21 @@ fn group(rows: &[ArticleRow], members: &[usize], merge: bool) -> Vec<Pick> {
 /// first. Categories with fewer good articles leave their seats to the
 /// others.
 pub fn top(rows: &[ArticleRow], now: i64, mix: &MixSettings) -> Top {
+    top_held(rows, &Hold::new(now, mix))
+}
+
+/// [`top`] as mixed at [`Hold::at`] with its settings: what was read
+/// since keeps its place.
+pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
+    let (now, mix) = (hold.at, &hold.mix);
     let window: Vec<usize> = (0..rows.len())
         .filter(|&ix| in_window(&rows[ix], now))
         .collect();
     let of = window.len();
-    let scores: Vec<i64> = rows.iter().map(|r| score(r, now)).collect();
+    let scores: Vec<i64> = rows
+        .iter()
+        .map(|r| score_held(r, now, hold.holds(r.id)))
+        .collect();
     let mut candidates: Vec<usize> = window
         .into_iter()
         .filter(|&ix| !mix.only_images || has_image(&rows[ix]))
@@ -438,6 +512,13 @@ pub struct Urgent {
 
 /// „Dringend“ from `rows`: within the last 7 days, 🔴 only.
 pub fn urgent(rows: &[ArticleRow], now: i64) -> Urgent {
+    urgent_held(rows, now, &Hold::new(now, &MixSettings::default()))
+}
+
+/// [`urgent`]; the cards of articles read since the wall was mixed keep
+/// their place instead of moving down.
+pub fn urgent_held(rows: &[ArticleRow], now: i64, hold: &Hold) -> Urgent {
+    let unread = |ix: usize| !rows[ix].read || hold.holds(rows[ix].id);
     let mut mine: Vec<usize> = (0..rows.len())
         .filter(|&ix| in_window(&rows[ix], now) && rows[ix].rating == Some(Rating::Critical))
         .collect();
@@ -446,16 +527,21 @@ pub fn urgent(rows: &[ArticleRow], now: i64) -> Urgent {
     mine.sort_by_key(|&ix| {
         let r = &rows[ix];
         (
-            r.read,
+            !unread(ix),
             r.reason.is_none(),
             std::cmp::Reverse(r.published),
             std::cmp::Reverse(r.id),
         )
     });
     let mut cards = group(rows, &mine, true);
+    let card_unread = |p: &Pick| {
+        std::iter::once(p.row)
+            .chain(p.also.iter().copied())
+            .any(unread)
+    };
     cards.sort_by_key(|p| {
         (
-            !p.unread(rows),
+            !card_unread(p),
             std::cmp::Reverse(rows[p.row].published),
             std::cmp::Reverse(rows[p.row].id),
         )
