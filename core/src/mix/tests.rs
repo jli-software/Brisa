@@ -29,6 +29,7 @@ fn row(id: i64, source: i64, category: (i64, &str), age: i64) -> ArticleRow {
         gist: None,
         short: None,
         reason: None,
+        significance: None,
         teaser: String::new(),
     }
 }
@@ -364,4 +365,33 @@ fn dringend_gelesene_karte_rutscht_nicht() {
     let held = urgent_held(&rows, NOW, &hold);
     assert_eq!(rows[held.cards[0].row].id, rows[0].id, "bleibt oben");
     assert_eq!(held.unread, 2, "Zahl am Knopf zählt echt ungelesene");
+}
+
+/// Stage 20: the AI's significance lifts an article in the mix: 1 (or
+/// none) nothing, 2 +25, 3 +50.
+#[test]
+fn bedeutung_hebt_in_der_mischung() {
+    assert_eq!(significance_points(None), 0);
+    assert_eq!(significance_points(Some(1)), 0);
+    assert_eq!(significance_points(Some(2)), 25);
+    assert_eq!(significance_points(Some(3)), 50);
+    let base = row(1, 1, KI, 2 * HOUR);
+    let mut two = base.clone();
+    two.significance = Some(2);
+    let mut three = base.clone();
+    three.significance = Some(3);
+    assert_eq!(score(&two, NOW) - score(&base, NOW), 25);
+    assert_eq!(score(&three, NOW) - score(&base, NOW), 50);
+    // Etwas Wichtiges von gestern vor Kleinkram von eben.
+    let mut fresh = row(2, 2, KI, 0);
+    fresh.significance = Some(1);
+    let mut yesterday = row(3, 3, KI, 24 * HOUR);
+    yesterday.significance = Some(3);
+    assert!(score(&yesterday, NOW) > score(&fresh, NOW));
+    // „Betrifft dich“ (🔴) bleibt über einer 3 ohne Bezug.
+    let mut critical = row(4, 4, SEC, 0);
+    critical.rating = Some(Rating::Critical);
+    let mut big = row(5, 5, KI, 0);
+    big.significance = Some(3);
+    assert!(score(&critical, NOW) > score(&big, NOW));
 }

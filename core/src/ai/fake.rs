@@ -1,6 +1,12 @@
 //! A provider without network for tests and screenshots: it reads the
 //! articles out of the request and invents plausible answers.
 //!
+//! The overview chooses the category (stage 20): a download, tip or guide
+//! from a source in a security category goes to the first news category,
+//! a security title from a news source to the first security category,
+//! everything else stays in its source's; the significance is 3 for 🔴 and
+//! ⭐, 2 for 🟡, else 1.
+//!
 //! „Sicherheit“: a product from the profile plus „aktiv ausgenutzt“/
 //! „zero-day“ (or such words alone) → 🔴; a product or a security word →
 //! 🟡; else ⚪. „News“: a model word in the title → ⭐, marks by keywords.
@@ -63,6 +69,17 @@ const SECURITY: &[&str] = &[
     "angriff",
     "attack",
     "breach",
+];
+/// Downloads, tips and guides: no security report, wherever they come
+/// from.
+const LIGHT: &[&str] = &[
+    "download",
+    "anleitung",
+    "tipp",
+    "so geht",
+    "how to",
+    "angebot",
+    "deal",
 ];
 /// A news article about one of these is ⭐.
 const IMPORTANT: &[&str] = &[
@@ -296,44 +313,73 @@ impl Fake {
         }
     }
 
-    fn item(&self, a: &Seen, products: &[String], style: Style, de: bool) -> serde_json::Value {
+    /// The category for `a` and its style: see the module documentation.
+    fn choose(a: &Seen, style: Style, choices: &[(String, Style)]) -> (String, Style) {
+        let lower = a.title.to_lowercase();
+        let first = |want: Style| choices.iter().find(|(_, s)| *s == want).cloned();
+        let moved = if style == Style::Security && LIGHT.iter().any(|w| lower.contains(w)) {
+            first(Style::News)
+        } else if style == Style::News && super::net::about_security(&a.title) {
+            first(Style::Security)
+        } else {
+            None
+        };
+        moved.unwrap_or_else(|| (a.category.clone(), style))
+    }
+
+    fn item(
+        &self,
+        a: &Seen,
+        products: &[String],
+        style: Style,
+        choices: &[(String, Style)],
+        de: bool,
+    ) -> serde_json::Value {
+        let (category, style) = Self::choose(a, style, choices);
+        let lower = a.title.to_lowercase();
+        let important = IMPORTANT.iter().any(|w| lower.contains(w));
+        let marks: Vec<&str> = MARKS
+            .iter()
+            .filter(|(_, words)| words.iter().any(|w| lower.contains(w)))
+            .map(|(mark, _)| mark.key())
+            .take(2)
+            .collect();
+        let (rating, reason) = self.rate(&a.title, products, de);
+        let base = json!({
+            "id": a.id,
+            "category": category,
+            "title_de": a.title,
+            "short_de": short_of(&a.title),
+            "gist_de": gist_of(a, de),
+            "topic": topic::topic(&a.title, &a.category).key(),
+        });
+        let mut out = base;
         if style == Style::News {
-            let lower = a.title.to_lowercase();
-            let important = IMPORTANT.iter().any(|w| lower.contains(w));
-            let marks: Vec<&str> = MARKS
-                .iter()
-                .filter(|(_, words)| words.iter().any(|w| lower.contains(w)))
-                .map(|(mark, _)| mark.key())
-                .take(2)
-                .collect();
             let reason = match (important, de) {
                 (true, true) => "Neues grosses Modell, wichtig für alle, die KI einsetzen.",
                 (true, false) => "A new large model, important for everyone who uses AI.",
                 (false, true) => "Kleinere Meldung ohne grosse Tragweite.",
                 (false, false) => "A smaller report without much reach.",
             };
-            return json!({
-                "id": a.id,
-                "title_de": a.title,
-                "short_de": short_of(&a.title),
-                "importance": if important { "high" } else { "normal" },
-                "reason_de": reason,
-                "gist_de": gist_of(a, de),
-                "marks": marks,
-                "topic": topic::topic(&a.title, &a.category).key(),
-            });
+            out["rating"] = json!("info");
+            out["exploited"] = json!(false);
+            out["importance"] = json!(if important { "high" } else { "normal" });
+            out["marks"] = json!(marks);
+            out["reason_de"] = json!(reason);
+            out["significance"] = json!(if important { 3 } else { 1 });
+            return out;
         }
-        let (rating, reason) = self.rate(&a.title, products, de);
-        json!({
-            "id": a.id,
-            "title_de": a.title,
-            "short_de": short_of(&a.title),
-            "rating": rating.key(),
-            "reason_de": reason,
-            "gist_de": gist_of(a, de),
-            "exploited": crate::detect::exploited(&a.title, &a.text),
-            "topic": topic::topic(&a.title, &a.category).key(),
-        })
+        out["rating"] = json!(rating.key());
+        out["exploited"] = json!(crate::detect::exploited(&a.title, &a.text));
+        out["importance"] = json!("normal");
+        out["marks"] = json!([]);
+        out["reason_de"] = json!(reason);
+        out["significance"] = json!(match rating {
+            Rating::Critical => 3,
+            Rating::Relevant => 2,
+            Rating::Info => 1,
+        });
+        out
     }
 }
 
@@ -367,13 +413,14 @@ impl Provider for Fake {
                 .any(|a| list.iter().any(|p| a.title.to_lowercase().contains(p)))
         };
         let products = profile_products(&task.system);
+        let choices = profile_categories(&task.system);
         let de = super::prompt::is_german(&task.system);
         let text = match task.kind {
             TaskKind::Ping => "OK".to_string(),
             TaskKind::Overview => json!({
                 "articles": seen
                     .iter()
-                    .map(|a| self.item(a, &products, task.style, de))
+                    .map(|a| self.item(a, &products, task.style, &choices, de))
                     .collect::<Vec<_>>()
             })
             .to_string(),
@@ -392,7 +439,7 @@ impl Provider for Fake {
             TaskKind::Full => {
                 let mut item = seen
                     .first()
-                    .map(|a| self.item(a, &products, task.style, de))
+                    .map(|a| self.item(a, &products, task.style, &choices, de))
                     .unwrap_or_default();
                 self.help(
                     &mut item,
@@ -568,6 +615,33 @@ fn profile_products(system: &str) -> Vec<String> {
         .collect()
 }
 
+/// The categories with their style under „KATEGORIEN“ („CATEGORIES“) in
+/// the system text: `- „Name“: Art „Sicherheit“…`.
+fn profile_categories(system: &str) -> Vec<(String, Style)> {
+    let Some((_, rest)) = system
+        .split_once("\nKATEGORIEN\n")
+        .or_else(|| system.split_once("\nCATEGORIES\n"))
+    else {
+        return Vec::new();
+    };
+    rest.lines()
+        .filter_map(|l| {
+            let l = l.strip_prefix("- ")?;
+            let (name, after) = if let Some(r) = l.strip_prefix('„') {
+                r.split_once('“')?
+            } else {
+                l.strip_prefix('"')?.split_once('"')?
+            };
+            let style = if after.contains("Sicherheit") || after.contains("security") {
+                Style::Security
+            } else {
+                Style::News
+            };
+            Some((name.to_string(), style))
+        })
+        .collect()
+}
+
 /// The `<article>` blocks of a request (see `prompt.rs`).
 fn read_articles(user: &str) -> Vec<Seen> {
     user.split("<article id=\"")
@@ -631,12 +705,13 @@ mod tests {
             ids: vec![1, 2],
             translate: false,
             style: Style::Security,
+            categories: Vec::new(),
         };
         let fake = Fake::inventing();
         let Answer::Text(text) = fake.complete(&task).unwrap().answer else {
             panic!()
         };
-        let items = crate::ai::check::overview(&text, &[1, 2], Style::Security).unwrap();
+        let items = crate::ai::check::overview(&text, &[1, 2], Style::Security, &[]).unwrap();
         assert_eq!(items[0].grade, Grade::Security(Rating::Critical));
         assert_eq!(items[1].grade, Grade::Security(Rating::Info));
         assert_eq!(fake.tasks().len(), 1);
@@ -650,6 +725,7 @@ mod tests {
             ids: vec![3],
             translate: true,
             style: Style::Security,
+            categories: Vec::new(),
         };
         let Answer::Text(text) = fake.complete(&task).unwrap().answer else {
             panic!()
@@ -691,11 +767,12 @@ mod tests {
             ids: vec![1, 2],
             translate: false,
             style: Style::News,
+            categories: Vec::new(),
         };
         let Answer::Text(text) = fake.complete(&task).unwrap().answer else {
             panic!()
         };
-        let items = crate::ai::check::overview(&text, &[1, 2], Style::News).unwrap();
+        let items = crate::ai::check::overview(&text, &[1, 2], Style::News, &[]).unwrap();
         assert_eq!(
             items[0].grade,
             Grade::News {
@@ -719,11 +796,12 @@ mod tests {
             ids: vec![1],
             translate: true,
             style: Style::News,
+            categories: Vec::new(),
         };
         let Answer::Text(text) = fake.complete(&task).unwrap().answer else {
             panic!()
         };
-        let (_, help) = crate::ai::check::full(&text, 1, true, Style::News).unwrap();
+        let (_, help) = crate::ai::check::full(&text, 1, true, Style::News, &[]).unwrap();
         assert!(
             help.assessment
                 .starts_with("Neues Modell: GPT-9 ist da. Das Modell")
@@ -739,6 +817,7 @@ mod tests {
             ids: vec![3],
             translate: false,
             style: Style::Security,
+            categories: Vec::new(),
         };
         let Answer::Text(text) = fake.complete(&task).unwrap().answer else {
             panic!()

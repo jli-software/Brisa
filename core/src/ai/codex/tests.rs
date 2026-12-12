@@ -220,6 +220,7 @@ fn task(kind: TaskKind, style: Style) -> Task {
         ids: vec![1],
         translate: false,
         style,
+        categories: vec!["Security".into(), "KI".into()],
     }
 }
 
@@ -269,7 +270,13 @@ fn anfrage_wie_codex() {
     assert_eq!(format["strict"], true);
     assert_eq!(
         format["schema"],
-        prompt::schema(TaskKind::Overview, Style::Security, false).unwrap()
+        prompt::schema(
+            TaskKind::Overview,
+            Style::Security,
+            false,
+            &["Security".into(), "KI".into()]
+        )
+        .unwrap()
     );
     // Ping ohne Schema.
     let ping = request_body(&task(TaskKind::Ping, Style::Security), MODEL);
@@ -306,20 +313,46 @@ fn schemas_sind_strict_tauglich() {
             _ => {}
         }
     }
+    let categories: Vec<String> = vec!["Security".into(), "Microsoft".into(), "KI".into()];
     let mut checked = 0;
     for kind in [TaskKind::Overview, TaskKind::Reading, TaskKind::Full] {
         for style in [Style::Security, Style::News] {
             for translate in [false, true] {
-                let schema = prompt::schema(kind, style, translate).unwrap();
-                check_object(&schema, &format!("{kind:?}/{style:?}/{translate}"));
-                checked += 1;
+                for cats in [&categories[..], &[]] {
+                    let schema = prompt::schema(kind, style, translate, cats).unwrap();
+                    check_object(&schema, &format!("{kind:?}/{style:?}/{translate}"));
+                    checked += 1;
+                }
             }
         }
     }
-    assert_eq!(checked, 12);
+    assert_eq!(checked, 24);
+    // Kategorie pro Artikel (Etappe 20): Pflichtfeld mit den eigenen Namen als
+    // enum, nie ein leeres enum; Bedeutung 1–3 als Pflichtfeld.
+    for kind in [TaskKind::Overview, TaskKind::Full] {
+        let schema = prompt::schema(kind, Style::News, false, &categories).unwrap();
+        let item = if kind == TaskKind::Overview {
+            &schema["properties"]["articles"]["items"]
+        } else {
+            &schema
+        };
+        assert_eq!(item["properties"]["category"]["enum"], json!(categories));
+        assert_eq!(item["properties"]["significance"]["enum"], json!([1, 2, 3]));
+        let required = item["required"].as_array().unwrap();
+        for key in ["category", "significance", "rating", "importance", "marks"] {
+            assert!(required.contains(&json!(key)), "{kind:?}: {key}");
+        }
+        let empty = prompt::schema(kind, Style::News, false, &[]).unwrap();
+        let item = if kind == TaskKind::Overview {
+            &empty["properties"]["articles"]["items"]
+        } else {
+            &empty
+        };
+        assert!(item["properties"]["category"].get("enum").is_none());
+    }
     // Kurztitel (Etappe 18): in beiden Arten Pflichtfeld, für Claude und Codex.
     for style in [Style::Security, Style::News] {
-        let overview = prompt::schema(TaskKind::Overview, style, false).unwrap();
+        let overview = prompt::schema(TaskKind::Overview, style, false, &categories).unwrap();
         let item = &overview["properties"]["articles"]["items"];
         assert_eq!(
             item["properties"]["short_de"]["type"], "string",
@@ -353,7 +386,7 @@ fn antwort_ok_mit_verbrauch() {
     assert_eq!(reply.usage.input_tokens, 500);
     assert_eq!(reply.usage.cache_read_tokens, 1000);
     assert_eq!(reply.usage.output_tokens, 200);
-    let overview = check::overview(OVERVIEW, &[1], Style::Security).unwrap();
+    let overview = check::overview(OVERVIEW, &[1], Style::Security, &[]).unwrap();
     assert_eq!(overview.len(), 1);
     // Was gesendet wurde: Token, Konto, Absender; kein Token im Body.
     let seen = server.seen();
@@ -405,7 +438,7 @@ fn ohne_oder_mit_falschem_json() {
         let Answer::Text(t) = reply.answer else {
             panic!()
         };
-        let checked = check::overview(&t, &[1], Style::Security);
+        let checked = check::overview(&t, &[1], Style::Security, &[]);
         assert!(checked.is_err() || checked.unwrap().is_empty(), "{text}");
     }
     // Abgebrochener Strom.

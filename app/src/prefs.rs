@@ -1,5 +1,5 @@
 //! The settings dialog (Ctrl+,) in five pages: „Allgemein“ (theme,
-//! fetching, keeping, updates), „Mein Umfeld“ (products, own keywords,
+//! fetching, keeping, updates), „Mein Umfeld“ (products, companies, own keywords,
 //! what is urgent), „KI“ (provider – Claude with key and budget, or the
 //! ChatGPT subscription through Codex with its model –, language,
 //! „Neu einstufen“),
@@ -159,6 +159,8 @@ pub struct SettingsView {
     key: Entity<InputState>,
     language: Entity<InputState>,
     products: Entity<TextareaState>,
+    /// „Firmen, die mich betreffen“ (stage 20).
+    companies: Entity<TextareaState>,
     keywords: Entity<TextareaState>,
     priorities: Entity<TextareaState>,
     budget: Entity<InputState>,
@@ -363,6 +365,12 @@ impl SettingsView {
                 .placeholder(t!("prefs.products_example"))
                 .default_value(ai.products.join("\n"))
         });
+        let companies = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 4)
+                .placeholder(t!("prefs.companies_example"))
+                .default_value(ai.companies.join("\n"))
+        });
         let priorities = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(5, 5)
@@ -397,6 +405,7 @@ impl SettingsView {
             key,
             language,
             products,
+            companies,
             keywords,
             priorities,
             budget,
@@ -527,6 +536,7 @@ impl SettingsView {
         let mut ai = AiSettings {
             language,
             products: AiSettings::parse_products(&self.products.read(cx).value()),
+            companies: AiSettings::parse_products(&self.companies.read(cx).value()),
             keywords: AiSettings::parse_products(&self.keywords.read(cx).value()),
             priorities: self.priorities.read(cx).value().trim().to_string(),
             budget_chf,
@@ -717,6 +727,9 @@ impl SettingsView {
         });
         self.products.update(cx, |s, cx| {
             s.set_placeholder(t!("prefs.products_example"), window, cx)
+        });
+        self.companies.update(cx, |s, cx| {
+            s.set_placeholder(t!("prefs.companies_example"), window, cx)
         });
         self.keywords.update(cx, |s, cx| {
             s.set_placeholder(t!("prefs.keywords_example"), window, cx)
@@ -1449,6 +1462,14 @@ impl SettingsView {
                     .tip("settings-products", t!("prefs.products_hint"))
                     .badge(to_ai())
                     .line(bare(Textarea::new(&self.products))),
+            )
+            .child(
+                div().debug_selector(|| "settings-companies".into()).child(
+                    group(Ph::Buildings, t!("prefs.companies"))
+                        .tip("settings-companies-tip", t!("prefs.companies_hint"))
+                        .badge(to_ai())
+                        .line(bare(Textarea::new(&self.companies))),
+                ),
             )
             .child(
                 group(Ph::Siren, t!("prefs.priorities"))

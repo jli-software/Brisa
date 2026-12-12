@@ -64,7 +64,9 @@ pub fn request_body(task: &Task, model: &str) -> Value {
         "store": false,
         "include": []
     });
-    if let Some(schema) = super::prompt::schema(task.kind, task.style, task.translate) {
+    if let Some(schema) =
+        super::prompt::schema(task.kind, task.style, task.translate, &task.categories)
+    {
         body["text"] = json!({
             "format": {
                 "type": "json_schema",

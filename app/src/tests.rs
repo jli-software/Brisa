@@ -824,6 +824,10 @@ fn einstellungen_oeffnen_und_speichern(cx: &mut TestAppContext) {
     click(cx, "settings-tab-radar");
     assert!(cx.debug_bounds("settings-privacy").is_some());
     assert!(cx.debug_bounds("settings-keywords").is_some());
+    assert!(
+        cx.debug_bounds("settings-companies").is_some(),
+        "Firmen (Etappe 20)"
+    );
     click(cx, "settings-tab-ki");
     assert!(cx.debug_bounds("settings-key-status").is_some());
     // „Neu einstufen“ steht zuunterst: erst hinscrollen.
@@ -842,6 +846,7 @@ fn einstellungen_oeffnen_und_speichern(cx: &mut TestAppContext) {
         brisa.update(cx, |b, cx| {
             let ai = brisa_core::settings::AiSettings {
                 products: vec!["Exchange".into(), "Intune".into()],
+                companies: vec!["Contoso".into()],
                 budget_chf: 2.0,
                 ..Default::default()
             };
@@ -860,6 +865,7 @@ fn einstellungen_oeffnen_und_speichern(cx: &mut TestAppContext) {
     );
     let text = std::fs::read_to_string(dir.path().join("settings.toml")).unwrap();
     assert!(text.contains("Intune"), "{text}");
+    assert!(text.contains("companies = [\"Contoso\"]"), "{text}");
     assert!(text.contains("budget_chf = 2.0"), "{text}");
     assert!(!text.contains("sk-ant"), "Schlüssel nie in der Datei");
     cx.update(|_, cx| {

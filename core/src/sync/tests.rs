@@ -697,6 +697,42 @@ fn ki_ergebnisse_kosten_auf_dem_zweiten_geraet_nichts() {
     );
 }
 
+/// Stage 20: the AI's category (by name) and the significance travel;
+/// the second device takes them in the style of that category.
+#[test]
+fn ki_kategorie_und_bedeutung_reisen_mit() {
+    let (_tmp, root) = folder();
+    let mut a = Device::new("mac", A_SOURCES);
+    let x = a.article("Eins", "x");
+    let now = crate::now();
+    a.db.conn()
+        .execute(
+            "UPDATE articles SET title_de = 'Start11 Download', reason_de = 'Ein Werkzeug.',
+                    importance = 'normal', marks = '', ai_style = 'news',
+                    ai_category_id = (SELECT id FROM categories WHERE name = 'KI'),
+                    significance = 1, overview_state = 'done', overview_at = ?2
+             WHERE id = ?1",
+            rusqlite::params![x, now - 10],
+        )
+        .unwrap();
+    assert_eq!(a.sync(&root, Mode::Normal).logs.ai_exported, 1);
+    let line = std::fs::read_dir(root.join(logs::AI_DIR))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect::<String>();
+    assert!(line.contains("\"category\":\"KI\""), "{line}");
+    assert!(line.contains("\"significance\":1"), "{line}");
+    let mut b = Device::new("laptop", &[]);
+    b.sync(&root, Mode::Adopt);
+    let bx = b.article("Eins", "x");
+    assert_eq!(b.sync(&root, Mode::Normal).logs.ai_imported, 1);
+    let rows = b.db.articles(crate::db::Filter::All, 10).unwrap();
+    let row = rows.iter().find(|r| r.id == bx).unwrap();
+    assert_eq!(row.category, "KI", "nicht mehr Security");
+    assert_eq!(row.significance, Some(1));
+    assert_eq!(row.source_title, "Eins");
+}
+
 #[test]
 fn alte_monatsdateien_gehen() {
     let (_tmp, root) = folder();

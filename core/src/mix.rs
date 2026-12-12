@@ -261,6 +261,8 @@ fn score_held(row: &ArticleRow, now: i64, held: bool) -> i64 {
     if row.marks.contains(&Mark::NewModel) {
         s += 30;
     }
+    // How much it matters, by the AI (stage 20): 1 nothing, 2 +25, 3 +50.
+    s += significance_points(row.significance);
     if row.exploited {
         s += if row.rating == Some(Rating::Critical) {
             15
@@ -283,6 +285,15 @@ fn score_held(row: &ArticleRow, now: i64, held: bool) -> i64 {
         s -= 60;
     }
     s
+}
+
+/// Points for the AI's significance: 1 (small) or none 0, 2 +25, 3 +50.
+pub fn significance_points(significance: Option<u8>) -> i64 {
+    match significance {
+        Some(3) => 50,
+        Some(2) => 25,
+        _ => 0,
+    }
 }
 
 /// What keeps a wall still (stage 19): an article read on it stays at its

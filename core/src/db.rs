@@ -18,6 +18,11 @@
 //! Schema 7 (0.10/0.11, stage 9) adds the priority of a source on the start
 //! view, and per article: a revision of an older entry („aktualisiert“),
 //! „aktiv ausgenutzt“ and the AI's one-sentence gist for the cards.
+//! Schema 8 (stage 18) adds the AI's short title.
+//! Schema 9 (stage 20) adds the category the AI put an article in
+//! (`ai_category_id`; NULL or a deleted one: its source's category counts)
+//! and its significance 1–3 for the mix. Every query that shows an article
+//! joins its **effective** category ([`ARTICLE_FROM`]).
 //! A migration that shipped is never changed: new columns get a new one.
 //!
 //! The interface reads on its own connection; a refresh writes on another
@@ -174,7 +179,20 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE articles ADD COLUMN gist_de TEXT;",
     // 8 (stage 18): the AI's short title for tiles and „Leicht“.
     "ALTER TABLE articles ADD COLUMN short_de TEXT;",
+    // 9 (stage 20): the AI chooses the category per article; how much it
+    // matters (1–3) for the mix.
+    "-- The category the AI put it in; NULL = its source's category.
+    ALTER TABLE articles ADD COLUMN ai_category_id INTEGER;
+    -- 1 small, 2 worth knowing, 3 must know today; NULL = not rated.
+    ALTER TABLE articles ADD COLUMN significance INTEGER;",
 ];
+
+/// Articles with their source, the source's category (`sc`) and their
+/// effective category (`c`): the AI's, else the source's.
+pub const ARTICLE_FROM: &str = "FROM articles a JOIN sources s ON s.id = a.source_id
+     JOIN categories sc ON sc.id = s.category_id
+     LEFT JOIN categories ac ON ac.id = a.ai_category_id
+     JOIN categories c ON c.id = COALESCE(ac.id, s.category_id)";
 
 /// Overview answers an article may be missing from before it fails.
 pub const MAX_TRIES: i64 = 3;
@@ -287,6 +305,7 @@ pub fn clean_name(name: &str) -> Result<String, String> {
 pub struct ArticleRow {
     pub id: i64,
     pub source_id: i64,
+    /// Its effective category: the AI's, else its source's (stage 20).
     pub category_id: i64,
     /// Its category's name: decides the style.
     pub category: String,
@@ -325,6 +344,8 @@ pub struct ArticleRow {
     pub short: Option<String>,
     /// The AI's reason („Betrifft dich: …“), if rated.
     pub reason: Option<String>,
+    /// How much it matters, 1–3 (stage 20); `None` if not rated so.
+    pub significance: Option<u8>,
     /// The start of the text (for a card without gist), at most
     /// [`TEASER_CHARS`] characters.
     pub teaser: String,
@@ -360,8 +381,11 @@ pub const TEASER_CHARS: usize = 240;
 pub struct Article {
     pub id: i64,
     pub source_id: i64,
+    /// Its effective category: the AI's, else its source's (stage 20).
     pub category_id: i64,
     pub category_name: String,
+    /// The category of its source (where it came from).
+    pub source_category: String,
     pub source_title: String,
     pub title: String,
     pub link: Option<String>,
@@ -411,7 +435,11 @@ pub struct AiRow {
     pub title: String,
     pub content: String,
     pub source_title: String,
+    /// Its effective category (the AI's, else the source's): the style of
+    /// its reading help.
     pub category: String,
+    /// Its source's category: the hint and the fallback of the overview.
+    pub source_category: String,
     /// Language of the source's feed.
     pub language: Option<String>,
     pub published: i64,
@@ -677,7 +705,7 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.name,
                     (SELECT COUNT(*) FROM articles a JOIN sources s ON s.id = a.source_id
-                     WHERE s.category_id = c.id AND a.read = 0)
+                     WHERE COALESCE(a.ai_category_id, s.category_id) = c.id AND a.read = 0)
              FROM categories c ORDER BY c.position, c.name",
         )?;
         stmt.query_map([], |r| {
@@ -745,7 +773,7 @@ impl Db {
         let (condition, value) = match filter {
             // „Betrifft mich“ needs the safety net: `ai::arrange` filters.
             Filter::All | Filter::Mine | Filter::Important | Filter::Mark(_) => ("1 = ?1", 1),
-            Filter::Category(id) => ("s.category_id = ?1", id),
+            Filter::Category(id) => ("c.id = ?1", id),
             Filter::Source(id) => ("a.source_id = ?1", id),
         };
         let fts = fts_query(query);
@@ -755,13 +783,13 @@ impl Db {
             "AND ?3 IS NULL"
         };
         let sql = format!(
-            "SELECT a.id, a.source_id, s.category_id, s.title, COALESCE(a.title_de, a.title),
+            "SELECT a.id, a.source_id, c.id, s.title, COALESCE(a.title_de, a.title),
                     a.published, a.read, a.image_url, a.image_state, a.topic,
                     a.title, a.title_de, a.rating, c.name, a.importance, a.marks,
                     a.overview_state = 'done', s.priority, a.revised, a.exploited, a.gist_de,
-                    substr(a.content, 1, {TEASER_CHARS}), a.short_de, a.reason_de
-             FROM articles a JOIN sources s ON s.id = a.source_id
-             JOIN categories c ON c.id = s.category_id
+                    substr(a.content, 1, {TEASER_CHARS}), a.short_de, a.reason_de,
+                    a.significance
+             {ARTICLE_FROM}
              WHERE {condition} {matching}
              ORDER BY a.published DESC, a.id DESC LIMIT ?2"
         );
@@ -793,6 +821,7 @@ impl Db {
                 teaser: r.get(21)?,
                 short: r.get(22)?,
                 reason: r.get(23)?,
+                significance: significance_of(r.get(24)?),
             })
         })?
         .collect()
@@ -802,14 +831,15 @@ impl Db {
     pub fn article(&self, id: i64) -> rusqlite::Result<Option<Article>> {
         self.conn
             .query_row(
-                "SELECT a.id, a.source_id, s.title, a.title, a.link, a.content, a.published,
+                &format!(
+                    "SELECT a.id, a.source_id, s.title, a.title, a.link, a.content, a.published,
                         a.read, a.title_de, a.summary_de, a.rating, a.reason_de,
-                        s.category_id, c.name, a.image_url, a.image_state, a.topic,
+                        c.id, c.name, a.image_url, a.image_state, a.topic,
                         a.overview_state, a.summary_state, a.assessment_de, a.glossary,
                         a.reading_de, s.language, a.ai_style, a.importance, a.marks,
-                        a.technical_de, a.gist_de, a.exploited, a.revised
-                 FROM articles a JOIN sources s ON s.id = a.source_id
-                 JOIN categories c ON c.id = s.category_id WHERE a.id = ?1",
+                        a.technical_de, a.gist_de, a.exploited, a.revised, sc.name
+                 {ARTICLE_FROM} WHERE a.id = ?1"
+                ),
                 [id],
                 |r| {
                     Ok(Article {
@@ -846,6 +876,7 @@ impl Db {
                         gist: r.get(27)?,
                         exploited: r.get(28)?,
                         revised: r.get(29)?,
+                        source_category: r.get(30)?,
                     })
                 },
             )
@@ -1116,9 +1147,7 @@ impl Db {
 
     const AI_COLUMNS: &str = "a.id, a.title, a.content, s.title, c.name, s.language, a.published,
          a.read, a.title_de, a.rating, a.overview_state, a.summary_state, a.ai_style,
-         a.importance
-         FROM articles a JOIN sources s ON s.id = a.source_id
-         JOIN categories c ON c.id = s.category_id";
+         a.importance, sc.name";
 
     fn ai_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AiRow> {
         Ok(AiRow {
@@ -1136,13 +1165,15 @@ impl Db {
             summary: JobState::from_key(&r.get::<_, String>(11)?),
             ai_style: style_of(r.get(12)?),
             important: important_of(r.get(13)?),
+            source_category: r.get(14)?,
         })
     }
 
     /// Articles published since `since`, newest first (for the AI work).
     pub fn ai_rows(&self, since: i64) -> rusqlite::Result<Vec<AiRow>> {
         let sql = format!(
-            "SELECT {} WHERE a.published >= ?1 ORDER BY a.published DESC, a.id DESC",
+            "SELECT {} {ARTICLE_FROM} WHERE a.published >= ?1
+             ORDER BY a.published DESC, a.id DESC",
             Self::AI_COLUMNS
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -1151,18 +1182,17 @@ impl Db {
 
     /// One article for the AI.
     pub fn ai_article(&self, id: i64) -> rusqlite::Result<Option<AiRow>> {
-        let sql = format!("SELECT {} WHERE a.id = ?1", Self::AI_COLUMNS);
+        let sql = format!("SELECT {} {ARTICLE_FROM} WHERE a.id = ?1", Self::AI_COLUMNS);
         self.conn.query_row(&sql, [id], Self::ai_row).optional()
     }
 
     /// What the counters on the left need of every unread article.
     pub fn unread_marks(&self) -> rusqlite::Result<Vec<UnreadMark>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT c.name, a.title, a.title_de, a.rating, a.importance, a.marks,
                     c.id, s.id, a.overview_state = 'done'
-             FROM articles a JOIN sources s ON s.id = a.source_id
-             JOIN categories c ON c.id = s.category_id WHERE a.read = 0",
-        )?;
+             {ARTICLE_FROM} WHERE a.read = 0"
+        ))?;
         stmt.query_map([], |r| {
             Ok(UnreadMark {
                 category: r.get(0)?,
@@ -1184,7 +1214,9 @@ impl Db {
     /// clears importance and marks, a news entry the rating. Prepared in
     /// another style before, „Für dich“/„Kurz gesagt“ and „Technisch
     /// erklärt“ go too (they meant something else); the reading version
-    /// stays until the new one is there.
+    /// stays until the new one is there. The category the AI chose is kept
+    /// by its id (a rename keeps it); none or an unknown one: NULL, the
+    /// source's category counts.
     pub fn save_overview(&self, o: &Overview, keep_title: bool, now: i64) -> rusqlite::Result<()> {
         let (style, rating, importance, marks) = match &o.grade {
             Grade::Security(rating) => (Style::Security, Some(rating.key()), None, None),
@@ -1202,7 +1234,9 @@ impl Db {
                     gist_de = ?11, exploited = exploited OR ?12, short_de = ?13,
                     assessment_de = CASE WHEN ai_style IS ?8 THEN assessment_de END,
                     technical_de = CASE WHEN ai_style IS ?8 THEN technical_de END,
-                    ai_style = ?8, importance = ?9, marks = ?10
+                    ai_style = ?8, importance = ?9, marks = ?10,
+                    ai_category_id = (SELECT id FROM categories WHERE name = ?14),
+                    significance = ?15
              WHERE id = ?1",
             params![
                 o.id,
@@ -1217,7 +1251,9 @@ impl Db {
                 marks,
                 o.gist,
                 o.exploited,
-                o.short
+                o.short,
+                o.category,
+                o.significance
             ],
         )?;
         Ok(())
@@ -1303,13 +1339,11 @@ impl Db {
     /// the style it was made in (for the question when a category changes
     /// its style).
     pub fn style_counts(&self, since: i64) -> rusqlite::Result<Vec<StyleCount>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT c.id, c.name, a.ai_style, COUNT(*)
-             FROM articles a JOIN sources s ON s.id = a.source_id
-             JOIN categories c ON c.id = s.category_id
-             WHERE a.published >= ?1 AND a.overview_state = 'done'
-             GROUP BY c.id, c.name, a.ai_style ORDER BY c.position, c.name",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT c.id, c.name, a.ai_style, COUNT(*) {ARTICLE_FROM}
+                 WHERE a.published >= ?1 AND a.overview_state = 'done'
+                 GROUP BY c.id, c.name, a.ai_style ORDER BY c.position, c.name"
+        ))?;
         stmt.query_map([since], |r| {
             Ok(StyleCount {
                 category_id: r.get(0)?,
@@ -1329,7 +1363,8 @@ impl Db {
             "UPDATE articles SET overview_state = 'pending', overview_tries = 0,
                     summary_state = 'pending'
              WHERE overview_state = 'done' AND ai_style IS NOT ?2 AND published >= ?3
-               AND source_id IN (SELECT id FROM sources WHERE category_id = ?1)",
+               AND COALESCE(ai_category_id,
+                            (SELECT category_id FROM sources WHERE id = source_id)) = ?1",
             params![category_id, style.key(), since],
         )
     }
@@ -1524,6 +1559,12 @@ impl Db {
     /// name (the settings for it go too).
     pub fn delete_category(&self, id: i64) -> rusqlite::Result<Option<String>> {
         let name = self.category_name(id)?;
+        // Articles the AI put here fall back to their source's category (and
+        // never into a later category that gets the same id).
+        self.conn.execute(
+            "UPDATE articles SET ai_category_id = NULL WHERE ai_category_id = ?1",
+            [id],
+        )?;
         self.conn
             .execute("DELETE FROM categories WHERE id = ?1", [id])?;
         Ok(name)
@@ -1714,6 +1755,10 @@ pub fn fts_query(text: &str) -> Option<String> {
 /// A stored rating; unknown values count as none.
 fn rating_of(key: Option<String>) -> Option<Rating> {
     key.as_deref().and_then(Rating::from_key)
+}
+
+fn significance_of(value: Option<i64>) -> Option<u8> {
+    value.filter(|v| (1..=3).contains(v)).map(|v| v as u8)
 }
 
 fn style_of(key: Option<String>) -> Option<Style> {
@@ -2078,6 +2123,8 @@ mod tests {
         let (a, b) = (rows[0].id, rows[1].id);
         let overview = |id, title: &str| Overview {
             id,
+            category: None,
+            significance: None,
             title: title.into(),
             grade: Grade::Security(Rating::Critical),
             reason: "Betrifft dich: Exchange.".into(),
@@ -2164,6 +2211,8 @@ mod tests {
         let (n, m) = (rows[0].id, rows[1].id);
         let security = Overview {
             id: n,
+            category: None,
+            significance: None,
             title: "Neues Modell".into(),
             short: None,
             grade: Grade::Security(Rating::Info),
@@ -2510,6 +2559,8 @@ mod tests {
         let id = by("h").id;
         let mut o = crate::ai::check::Overview {
             id,
+            category: None,
+            significance: None,
             title: "T".into(),
             short: None,
             grade: Grade::Security(Rating::Info),
@@ -2914,6 +2965,7 @@ mod tests {
             gist: None,
             short: None,
             reason: None,
+            significance: None,
             teaser: String::new(),
         };
         assert_eq!(
@@ -2925,5 +2977,137 @@ mod tests {
         row.short = Some("  ".into());
         row.title = "Kurz: genug".into();
         assert_eq!(row.short_title(), "Kurz: genug");
+    }
+
+    /// Stage 20: schema 9 adds the AI's category and the significance;
+    /// earlier migrations stay as they shipped.
+    #[test]
+    fn migration_von_schema_8() {
+        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(
+            MIGRATIONS[7],
+            "ALTER TABLE articles ADD COLUMN short_de TEXT;"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..8] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 8).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed');
+                 INSERT INTO articles (source_id, guid, title, content, published, fetched,
+                                       overview_state, rating, ai_style, short_de)
+                 VALUES (1, 'g1', 'Alt', '', 100, 100, 'done', 'info', 'security', 'Kurz');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 9);
+        let rows = db.articles(Filter::All, 10).unwrap();
+        // Alte Artikel: keine Kategorie der KI → die der Quelle, keine
+        // Bedeutung; nichts wird neu eingestuft.
+        assert_eq!(rows[0].category, "Security");
+        assert_eq!(rows[0].category_id, 1);
+        assert_eq!(rows[0].significance, None);
+        assert!(rows[0].rated);
+        assert_eq!(db.ai_rows(0).unwrap()[0].overview, JobState::Done);
+    }
+
+    /// Stage 20: the AI's category counts everywhere (list, filter,
+    /// counters, reader, AI work); a rename keeps it, an unknown or deleted
+    /// one falls back to the source's.
+    #[test]
+    fn kategorie_der_ki_mit_rueckfall() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        db.insert_articles(1, &[item("start11", Some(now))], now)
+            .unwrap();
+        let id = db.articles(Filter::All, 10).unwrap()[0].id;
+        let ki = db.category_by_name("KI").unwrap().unwrap();
+        let security = db.category_by_name("Security").unwrap().unwrap();
+        let o = |category: Option<&str>| Overview {
+            id,
+            category: category.map(String::from),
+            significance: Some(2),
+            title: "Start11 Download".into(),
+            short: None,
+            grade: Grade::News {
+                important: false,
+                marks: Vec::new(),
+            },
+            reason: "Ein Werkzeug.".into(),
+            topic: Topic::News,
+            gist: None,
+            exploited: false,
+        };
+        db.save_overview(&o(Some("KI")), false, now).unwrap();
+        let row = &db.articles(Filter::All, 10).unwrap()[0];
+        assert_eq!((row.category.as_str(), row.category_id), ("KI", ki));
+        assert_eq!(row.significance, Some(2));
+        assert_eq!(row.source_title, "Eins", "Herkunft bleibt");
+        assert_eq!(db.articles(Filter::Category(ki), 10).unwrap().len(), 1);
+        assert!(
+            db.articles(Filter::Category(security), 10)
+                .unwrap()
+                .is_empty()
+        );
+        let unread = |db: &Db, name: &str| {
+            db.categories()
+                .unwrap()
+                .into_iter()
+                .find(|c| c.name == name)
+                .map(|c| c.unread)
+        };
+        assert_eq!(unread(&db, "KI"), Some(1));
+        assert_eq!(unread(&db, "Security"), Some(0));
+        let a = db.article(id).unwrap().unwrap();
+        assert_eq!(a.category_name, "KI");
+        assert_eq!(a.source_category, "Security");
+        let ai = db.ai_article(id).unwrap().unwrap();
+        assert_eq!(
+            (ai.category.as_str(), ai.source_category.as_str()),
+            ("KI", "Security")
+        );
+        assert_eq!(db.unread_marks().unwrap()[0].category, "KI");
+        assert_eq!(
+            db.search(Filter::Category(ki), "start11", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        // Umbenennen: der Artikel bleibt drin.
+        db.rename_category(ki, "Software").unwrap();
+        assert_eq!(
+            db.articles(Filter::All, 10).unwrap()[0].category,
+            "Software"
+        );
+        // Unbekannte Kategorie: die der Quelle.
+        db.save_overview(&o(Some("Gibt es nicht")), false, now)
+            .unwrap();
+        assert_eq!(
+            db.articles(Filter::All, 10).unwrap()[0].category,
+            "Security"
+        );
+        db.save_overview(&o(None), false, now).unwrap();
+        assert_eq!(
+            db.articles(Filter::All, 10).unwrap()[0].category,
+            "Security"
+        );
+        // Gelöscht: zurück zur Quelle, auch nicht in eine neue Kategorie mit
+        // derselben Nummer.
+        db.save_overview(&o(Some("Software")), false, now).unwrap();
+        assert_eq!(db.delete_category(ki).unwrap().as_deref(), Some("Software"));
+        let row = &db.articles(Filter::All, 10).unwrap()[0];
+        assert_eq!(
+            (row.category.as_str(), row.category_id),
+            ("Security", security)
+        );
+        let again = db.add_category("Neu").unwrap();
+        assert!(db.articles(Filter::Category(again), 10).unwrap().is_empty());
     }
 }

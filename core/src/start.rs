@@ -300,6 +300,7 @@ mod tests {
             teaser: String::new(),
             short: None,
             reason: None,
+            significance: None,
         }
     }
 

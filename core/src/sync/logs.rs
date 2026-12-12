@@ -98,6 +98,13 @@ pub struct AiLine {
     /// The short title for tiles (stage 18).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_de: Option<String>,
+    /// The category the AI put it in, by name (stage 20); ids differ
+    /// between devices. Unknown here: the source's category counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// How much it matters, 1–3 (stage 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub significance: Option<u8>,
     /// Actively exploited, by the AI or the words (stage 9).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exploited: bool,
@@ -167,6 +174,8 @@ impl AiLine {
                 .as_deref()
                 .and_then(crate::ai::check::short_line),
             exploited: self.exploited,
+            category: limit(self.category, 200),
+            significance: self.significance.filter(|s| (1..=3).contains(s)),
             topic: self.topic.map(|t| Topic::from_key(&t).key().into()),
             importance: match (style, self.importance.as_deref()) {
                 (Style::News, Some("high")) => Some("high".into()),
@@ -421,14 +430,14 @@ impl Logs {
         let rows: Vec<AiNeed> = {
             let mut stmt = db
                 .conn()
-                .prepare(
+                .prepare(&format!(
                     "SELECT a.id, s.url, a.guid, c.name, a.overview_state, a.ai_style,
-                            a.summary_state
-                     FROM articles a JOIN sources s ON s.id = a.source_id
-                     JOIN categories c ON c.id = s.category_id
-                     WHERE MAX(a.published, a.fetched) >= ?1
-                       AND (a.overview_state != 'done' OR a.summary_state != 'done')",
-                )
+                                a.summary_state, sc.name
+                         {}
+                         WHERE MAX(a.published, a.fetched) >= ?1
+                           AND (a.overview_state != 'done' OR a.summary_state != 'done')",
+                    crate::db::ARTICLE_FROM
+                ))
                 .map_err(fail)?;
             stmt.query_map([since], |r| {
                 Ok((
@@ -439,6 +448,7 @@ impl Logs {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             })
             .map_err(fail)?
@@ -446,20 +456,38 @@ impl Logs {
             .map_err(fail)?
         };
         let mut imported = 0;
-        for (id, url, guid, category, overview, style, summary) in rows {
+        let known: Vec<String> = db
+            .categories()
+            .map_err(fail)?
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        for (id, url, guid, category, overview, style, summary, source_category) in rows {
             let Some(r) = self.ai.get(&article_key(&url, &guid)) else {
                 continue;
             };
-            let want = ai.style(&category);
             let overview_done = overview == "done";
-            // Done here in its style, nothing to read: nothing to take.
-            if overview_done && (!r.reading || style.as_deref() != Some(want.key())) {
+            // Done here: its category stands; in its style, nothing to
+            // read: nothing to take.
+            if overview_done && (!r.reading || style.as_deref() != Some(ai.style(&category).key()))
+            {
                 continue;
             }
             let Some(line) = Self::load_ai(r) else {
                 continue;
             };
-            if line.style != want.key() {
+            // The category the other device's AI chose, if it is known
+            // here; else the source's (stage 20).
+            let chosen = line
+                .category
+                .as_deref()
+                .and_then(|c| known.iter().find(|k| *k == c));
+            let target = if overview_done {
+                &category
+            } else {
+                chosen.unwrap_or(&source_category)
+            };
+            if line.style != ai.style(target).key() {
                 continue;
             }
             if !overview_done {
@@ -469,7 +497,9 @@ impl Logs {
                                 topic = COALESCE(?5, topic), importance = ?6, marks = ?7,
                                 ai_style = ?8, overview_state = 'done', overview_at = ?9,
                                 overview_tries = 0, gist_de = ?10,
-                                exploited = exploited OR ?11, short_de = ?12
+                                exploited = exploited OR ?11, short_de = ?12,
+                                ai_category_id = (SELECT id FROM categories WHERE name = ?13),
+                                significance = ?14
                          WHERE id = ?1",
                         params![
                             id,
@@ -483,7 +513,9 @@ impl Logs {
                             line.t,
                             line.gist_de,
                             line.exploited,
-                            line.short_de
+                            line.short_de,
+                            chosen,
+                            line.significance
                         ],
                     )
                     .map_err(fail)?;
@@ -529,8 +561,9 @@ impl Logs {
                 "SELECT s.url, a.guid, a.ai_style, a.title_de, a.rating, a.reason_de, a.topic,
                         a.importance, a.marks, a.overview_at, a.summary_state, a.summary_at,
                         a.assessment_de, a.glossary, a.reading_de, a.technical_de,
-                        a.gist_de, a.exploited, a.short_de
+                        a.gist_de, a.exploited, a.short_de, ac.name, a.significance
                  FROM articles a JOIN sources s ON s.id = a.source_id
+                 LEFT JOIN categories ac ON ac.id = a.ai_category_id
                  WHERE a.overview_state = 'done' AND a.ai_style IS NOT NULL
                    AND (a.overview_at > ?1 OR (a.summary_state = 'done' AND a.summary_at > ?1))",
             )
@@ -557,6 +590,11 @@ impl Logs {
                     gist_de: r.get(16)?,
                     exploited: r.get(17)?,
                     short_de: r.get(18)?,
+                    category: r.get(19)?,
+                    significance: r
+                        .get::<_, Option<i64>>(20)?
+                        .filter(|s| (1..=3).contains(s))
+                        .map(|s| s as u8),
                     reading: summary_done
                         .then(|| -> rusqlite::Result<ReadingLine> {
                             Ok(ReadingLine {
@@ -660,7 +698,16 @@ fn key_of(db: &Db, id: i64) -> rusqlite::Result<Option<String>> {
 
 /// An article that still needs AI work here: id, feed URL, guid,
 /// category, overview state, style, summary state.
-type AiNeed = (i64, String, String, String, String, Option<String>, String);
+type AiNeed = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+);
 
 /// Articles of the last days: published or fetched since `since` (a feed
 /// may carry old dates; what was fetched recently still counts): (id, key, read).

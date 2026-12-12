@@ -5,9 +5,11 @@
 //! 1. the article the user just opened (`priority`): overview and reading
 //!    help in one request if it has no overview yet, else its reading help;
 //! 2. the overview: articles of the last 7 days without one, Security
-//!    first, then the newest, in packets of 25 of one style („Sicherheit“
-//!    first, then „News“), two packets at the same time. A declined packet
-//!    is halved until the single article; a single declined article is
+//!    first, then the newest, in packets of 25 of one style of their
+//!    source („Sicherheit“ first, then „News“), two packets at the same
+//!    time. The AI chooses each article's category from the user's (stage
+//!    20; the source's is a hint and the fallback). A declined packet is
+//!    halved until the single article; a single declined article is
 //!    marked and never asked again;
 //! 3. reading help for 🔴, 🟡 and ⭐ (🔴 first), two at the same time: „Für
 //!    dich“ or „Kurz gesagt“ (news: with „Technisch erklärt“), „Kurz
@@ -144,12 +146,19 @@ pub fn step(
         report.stop = Some(Stop::Budget);
         return Ok(report);
     }
-    let system = system_text(db, settings)?;
+    let categories = category_names(db)?;
+    let system = prompt::system(settings, &categories);
+    let choices: Vec<(String, Style)> = categories
+        .iter()
+        .map(|name| (name.clone(), settings.style(name)))
+        .collect();
     let ctx = Ctx {
         db,
         provider,
         settings,
         system: &system,
+        categories: &categories,
+        choices: &choices,
         now,
     };
     if let Some(id) = priority
@@ -164,14 +173,16 @@ pub fn step(
         .iter()
         .filter(|r| r.overview == JobState::Pending)
         .collect();
-    // Style „Sicherheit“ first (whatever the category is called), then the
-    // newest (`ai_rows` is newest first). A packet holds one style (one
-    // schema).
-    pending.sort_by_key(|r| settings.style(&r.category) != Style::Security);
+    // Style „Sicherheit“ of the source first (whatever the category is
+    // called), then the newest (`ai_rows` is newest first). A packet holds
+    // one style of the sources: the fallback when the AI names no known
+    // category.
+    pending.sort_by_key(|r| settings.style(&r.source_category) != Style::Security);
+    let ask = ctx.ask();
     if !pending.is_empty() {
         let mut packets: Vec<Vec<Input>> = Vec::new();
         for row in pending {
-            let input = ctx.input(row);
+            let input = ctx.overview_input(row);
             let fits = packets
                 .last()
                 .is_some_and(|last| last.len() < PACKET && last[0].style == input.style);
@@ -185,7 +196,7 @@ pub fn step(
         }
         let outcomes = crate::parallel_n(&packets, PARALLEL, |inputs| {
             let mut out = PacketOutcome::default();
-            run_packet(provider, &system, inputs, &mut out);
+            run_packet(provider, &ask, inputs, &mut out);
             out
         });
         for out in outcomes {
@@ -198,7 +209,7 @@ pub fn step(
     if !jobs.is_empty() {
         let take: Vec<Input> = jobs.iter().take(PARALLEL).map(|r| ctx.input(r)).collect();
         let replies = crate::parallel_n(&take, PARALLEL, |input| {
-            let task = reading_task(&system, input, false);
+            let task = reading_task(&ask, input, false);
             (
                 input.id,
                 task.translate,
@@ -223,6 +234,7 @@ pub fn ping(db: &Db, provider: &dyn Provider, now: i64) -> Result<(), AiError> {
         ids: Vec::new(),
         translate: false,
         style: Style::Security,
+        categories: Vec::new(),
     })?;
     let kind = provider.kind();
     let _ = db.add_usage(
@@ -236,15 +248,22 @@ pub fn ping(db: &Db, provider: &dyn Provider, now: i64) -> Result<(), AiError> {
     }
 }
 
-/// The system text for the categories as they are now.
-fn system_text(db: &Db, settings: &AiSettings) -> Result<String, String> {
-    let categories: Vec<String> = db
+/// The names of the categories as they are now.
+fn category_names(db: &Db) -> Result<Vec<String>, String> {
+    Ok(db
         .categories()
         .map_err(fail)?
         .into_iter()
         .map(|c| c.name)
-        .collect();
-    Ok(prompt::system(settings, &categories))
+        .collect())
+}
+
+/// What every request of a step carries: the system text and the
+/// categories to choose from (with their style, for the check).
+struct Ask<'a> {
+    system: &'a str,
+    categories: &'a [String],
+    choices: &'a check::Choices,
 }
 
 /// A category whose articles of the last days were prepared in another
@@ -283,18 +302,19 @@ pub fn restyles(db: &Db, settings: &AiSettings, now: i64) -> Result<Vec<Restyle>
 
 /// The request for the reading help of `input` (`full`: with its
 /// overview). A source in the target language gets no reading version.
-fn reading_task(system: &str, input: &Input, full: bool) -> Task {
+fn reading_task(ask: &Ask<'_>, input: &Input, full: bool) -> Task {
     Task {
         kind: if full {
             TaskKind::Full
         } else {
             TaskKind::Reading
         },
-        system: system.to_string(),
-        user: prompt::reading(input, full, prompt::is_german(system)),
+        system: ask.system.to_string(),
+        user: prompt::reading(input, full, prompt::is_german(ask.system)),
         ids: vec![input.id],
         translate: !input.same_language,
         style: input.style,
+        categories: ask.categories.to_vec(),
     }
 }
 
@@ -340,7 +360,7 @@ fn summary_jobs<'a>(rows: &'a [AiRow], settings: &AiSettings) -> Vec<&'a AiRow> 
 
 /// Asks for an overview of `inputs`; halves on a refusal or a cut-off
 /// answer down to the single article.
-fn run_packet(provider: &dyn Provider, system: &str, inputs: &[Input], out: &mut PacketOutcome) {
+fn run_packet(provider: &dyn Provider, ask: &Ask<'_>, inputs: &[Input], out: &mut PacketOutcome) {
     if out.error.is_some() || inputs.is_empty() {
         return;
     }
@@ -348,11 +368,12 @@ fn run_packet(provider: &dyn Provider, system: &str, inputs: &[Input], out: &mut
     let style = inputs[0].style;
     let task = Task {
         kind: TaskKind::Overview,
-        system: system.to_string(),
-        user: prompt::overview(inputs, prompt::is_german(system)),
+        system: ask.system.to_string(),
+        user: prompt::overview(inputs, prompt::is_german(ask.system)),
         ids: ids.clone(),
         translate: false,
         style,
+        categories: ask.categories.to_vec(),
     };
     let reply = match provider.complete(&task) {
         Ok(reply) => reply,
@@ -364,7 +385,7 @@ fn run_packet(provider: &dyn Provider, system: &str, inputs: &[Input], out: &mut
     out.usages.push(reply.usage);
     let refused = matches!(reply.answer, Answer::Refused(_));
     let checked = match reply.answer {
-        Answer::Text(text) => check::overview(&text, &ids, style).ok(),
+        Answer::Text(text) => check::overview(&text, &ids, style, ask.choices).ok(),
         Answer::Refused(_) | Answer::Truncated(_) => None,
     };
     match checked {
@@ -382,8 +403,8 @@ fn run_packet(provider: &dyn Provider, system: &str, inputs: &[Input], out: &mut
         }
         None => {
             let (left, right) = inputs.split_at(inputs.len().div_ceil(2));
-            run_packet(provider, system, left, out);
-            run_packet(provider, system, right, out);
+            run_packet(provider, ask, left, out);
+            run_packet(provider, ask, right, out);
         }
     }
 }
@@ -406,10 +427,31 @@ struct Ctx<'a> {
     provider: &'a dyn Provider,
     settings: &'a AiSettings,
     system: &'a str,
+    categories: &'a [String],
+    choices: &'a check::Choices,
     now: i64,
 }
 
 impl Ctx<'_> {
+    fn ask(&self) -> Ask<'_> {
+        Ask {
+            system: self.system,
+            categories: self.categories,
+            choices: self.choices,
+        }
+    }
+
+    /// For the overview: the source's category (a hint for the AI) and
+    /// its style (the fallback).
+    fn overview_input(&self, row: &AiRow) -> Input {
+        Input {
+            category: row.source_category.clone(),
+            style: self.settings.style(&row.source_category),
+            ..self.input(row)
+        }
+    }
+
+    /// For the reading help: the article's effective category and style.
     fn input(&self, row: &AiRow) -> Input {
         Input {
             id: row.id,
@@ -453,13 +495,13 @@ impl Ctx<'_> {
         let other_style = row.ai_style != Some(input.style);
         match (row.overview, row.summary) {
             (JobState::Pending, _) | (JobState::Done, JobState::Pending) if other_style => {
-                let task = reading_task(self.system, &input, true);
+                let task = reading_task(&self.ask(), &input, true);
                 let reply = self.provider.complete(&task);
                 self.save_full(row, task.translate, input.style, reply, report)?;
                 Ok(true)
             }
             (JobState::Done, JobState::Pending) => {
-                let task = reading_task(self.system, &input, false);
+                let task = reading_task(&self.ask(), &input, false);
                 let reply = self.provider.complete(&task);
                 self.save_reading(row.id, task.translate, input.style, reply, report)?;
                 Ok(true)
@@ -520,7 +562,7 @@ impl Ctx<'_> {
             // shows the original (not asked again: it would be cut again).
             Answer::Truncated(text) => text
                 .as_deref()
-                .and_then(|t| check::salvage(t, None, style))
+                .and_then(|t| check::salvage(t, None, style, self.choices))
                 .map(|(_, help)| help),
             Answer::Refused(_) => {
                 report.refused += 1;
@@ -561,10 +603,10 @@ impl Ctx<'_> {
         report.requests += 1;
         self.count(reply.usage)?;
         let checked = match reply.answer {
-            Answer::Text(text) => check::full(&text, row.id, translate, style).ok(),
+            Answer::Text(text) => check::full(&text, row.id, translate, style, self.choices).ok(),
             Answer::Truncated(text) => text
                 .as_deref()
-                .and_then(|t| check::salvage(t, Some(row.id), style))
+                .and_then(|t| check::salvage(t, Some(row.id), style, self.choices))
                 .and_then(|(overview, help)| Some((overview?, help))),
             Answer::Refused(_) => {
                 self.db
@@ -582,9 +624,18 @@ impl Ctx<'_> {
                 self.db
                     .save_overview(&overview, self.same_language(row), self.now)
                     .map_err(fail)?;
-                self.db
-                    .save_reading(row.id, &help, self.now)
-                    .map_err(fail)?;
+                // The AI put it into a category of the other style: the
+                // reading help was asked in the wrong one; it comes again
+                // in the right one (the article is still open).
+                if overview.grade.style() == style {
+                    self.db
+                        .save_reading(row.id, &help, self.now)
+                        .map_err(fail)?;
+                } else {
+                    self.db
+                        .set_summary_state(row.id, JobState::Pending, self.now)
+                        .map_err(fail)?;
+                }
                 report.saved += 1;
             }
             None => {
@@ -699,7 +750,8 @@ mod tests {
         step(&db, &fake, &settings(), None, NOW).unwrap();
         let tasks = fake.tasks();
         assert!(tasks[2..].iter().all(|t| t.style == Style::News));
-        assert!(tasks[2].user.contains("Art „News“"));
+        assert!(tasks[2].user.contains("source_category=\"KI\""));
+        assert!(tasks.iter().all(|t| t.categories == ["KI", "Security"]));
         let mut sizes: Vec<usize> = tasks[2..].iter().map(|t| t.ids.len()).collect();
         sizes.sort();
         assert_eq!(sizes, [15, 25]);
@@ -981,17 +1033,23 @@ mod tests {
         assert!(a.technical_de.is_some());
         assert_eq!(a.rating, None);
         assert_eq!(by_title("Studie zu Chatbots").summary, JobState::Pending);
-        // News kennen kein Profil und kein Sicherheitsnetz.
+        // Eine Lücke aus einer News-Quelle legt die KI nach Security
+        // (Etappe 20): dort gilt das Profil, 🔴 bekommt die Lesehilfe.
         let exchange = by_title("Exchange: Lücke wird aktiv ausgenutzt");
-        assert_eq!(exchange.rating, None);
-        assert_eq!(exchange.summary, JobState::Pending);
+        assert_eq!(exchange.category, "Security");
+        assert_eq!(exchange.source_category, "KI");
+        assert_eq!(exchange.ai_style, Some(Style::Security));
+        assert_eq!(exchange.rating, Some(Rating::Critical));
+        assert_eq!(exchange.summary, JobState::Done);
         let readings: Vec<Task> = fake
             .tasks()
             .into_iter()
             .filter(|t| t.kind == TaskKind::Reading)
             .collect();
-        assert_eq!(readings.len(), 1);
-        assert_eq!(readings[0].style, Style::News);
+        assert_eq!(readings.len(), 2);
+        let style_of = |id: i64| readings.iter().find(|t| t.ids == [id]).unwrap().style;
+        assert_eq!(style_of(model.id), Style::News);
+        assert_eq!(style_of(exchange.id), Style::Security);
     }
 
     #[test]
@@ -1046,5 +1104,138 @@ mod tests {
                 .filter(|r| r.category == "Security")
                 .all(|r| r.ai_style == Some(Style::Security))
         );
+    }
+
+    /// The lead case of stage 20: „Start11 Download – Startmenü von Windows
+    /// 11 anpassen“ from a downloads feed filed under Security. The AI puts
+    /// it into the news category „Software“: no rating, no „betrifft dich“,
+    /// although „Windows 11“ is a product in use; a real vulnerability from
+    /// the same feed stays in Security.
+    #[test]
+    fn start11_landet_in_news_ohne_betrifft_dich() {
+        const SEED: &[SeedCategory] = &[
+            SeedCategory {
+                name: "Security",
+                sources: &[("WinFuture Neueste Downloads", "https://wf.example/feed")],
+            },
+            SeedCategory {
+                name: "Software",
+                sources: &[("Software-Blog", "https://sw.example/feed")],
+            },
+        ];
+        let mut db = Db::open_in_memory().unwrap();
+        db.seed(SEED).unwrap();
+        db.insert_articles(
+            1,
+            &[
+                article(
+                    1,
+                    "Start11 Download – Startmenü von Windows 11 anpassen",
+                    60,
+                ),
+                article(2, "Windows 11: Lücke wird aktiv ausgenutzt", 120),
+            ],
+            NOW,
+        )
+        .unwrap();
+        let mut settings = AiSettings {
+            products: vec!["Windows 11".into()],
+            ..AiSettings::default()
+        };
+        settings.set_category("Software", Style::News, "");
+        let fake = Fake::inventing();
+        run_all(&db, &fake, &settings, NOW, 10).unwrap();
+        // Die Anfrage: Kategorie als Auswahl, die der Quelle als Hinweis.
+        let overview = fake
+            .tasks()
+            .into_iter()
+            .find(|t| t.kind == TaskKind::Overview)
+            .unwrap();
+        assert_eq!(overview.categories, ["Security", "Software"]);
+        assert!(overview.user.contains("source_category=\"Security\""));
+        let mut rows = db.articles(crate::db::Filter::All, 10).unwrap();
+        super::super::arrange(&mut rows, super::super::Keep::All, &settings, NOW);
+        let by = |t: &str| {
+            rows.iter()
+                .find(|r| r.original_title.starts_with(t))
+                .unwrap()
+        };
+        let start11 = by("Start11");
+        assert_eq!(start11.category, "Software");
+        assert_eq!(start11.source_title, "WinFuture Neueste Downloads");
+        assert_eq!(start11.rating, None, "kein 🟡 durch „Windows 11“");
+        assert!(!start11.important);
+        assert_eq!(start11.significance, Some(1));
+        let a = db.article(start11.id).unwrap().unwrap();
+        assert_eq!(a.ai_style, Some(Style::News));
+        assert_eq!(
+            a.reason_de.as_deref(),
+            Some("Kleinere Meldung ohne grosse Tragweite.")
+        );
+        // Keine Lesehilfe auf Vorrat (nicht ⭐, nicht 🔴/🟡).
+        assert_eq!(a.summary, JobState::Pending);
+        let mut mine = db.articles(crate::db::Filter::All, 10).unwrap();
+        super::super::arrange(&mut mine, super::super::Keep::Mine, &settings, NOW);
+        assert_eq!(mine.len(), 1);
+        let lucke = by("Windows 11: Lücke");
+        assert_eq!(mine[0].id, lucke.id);
+        assert_eq!(lucke.category, "Security");
+        assert_eq!(lucke.rating, Some(Rating::Critical));
+        assert_eq!(lucke.significance, Some(3));
+    }
+
+    /// Without AI the source's category counts, and the safety net only
+    /// raises titles about security.
+    #[test]
+    fn ohne_ki_gilt_die_quelle() {
+        let mut db = db_with(0, 0);
+        db.insert_articles(
+            2,
+            &[
+                article(1, "Start11 Download für Windows 11", 60),
+                article(2, "Exchange: kritische Lücke", 60),
+            ],
+            NOW,
+        )
+        .unwrap();
+        let mut rows = db.articles(crate::db::Filter::All, 10).unwrap();
+        super::super::arrange(&mut rows, super::super::Keep::All, &settings(), NOW);
+        rows.retain(|r| r.title != "Alt");
+        assert!(rows.iter().all(|r| r.category == "Security" && !r.rated));
+        let rating = |t: &str| {
+            rows.iter()
+                .find(|r| r.original_title.starts_with(t))
+                .unwrap()
+                .rating
+        };
+        assert_eq!(rating("Exchange"), Some(Rating::Relevant));
+        assert_eq!(rating("Start11"), None);
+    }
+
+    /// The AI moves an article into the other style in a full request (the
+    /// user opened it before its overview): the reading help asked in the
+    /// old style is dropped and comes again in the new one.
+    #[test]
+    fn ganze_anfrage_mit_anderer_art_fragt_die_lesehilfe_neu() {
+        let mut db = db_with(0, 0);
+        db.insert_articles(2, &[article(1, "Tool-Download: Editor 3.0", 60)], NOW)
+            .unwrap();
+        let id = db.articles(crate::db::Filter::All, 1).unwrap()[0].id;
+        let fake = Fake::inventing();
+        step(&db, &fake, &settings(), Some(id), NOW).unwrap();
+        let a = db.article(id).unwrap().unwrap();
+        assert_eq!(a.category_name, "KI");
+        assert_eq!(a.ai_style, Some(Style::News));
+        assert_eq!(a.summary, JobState::Pending);
+        assert_eq!(fake.tasks()[0].kind, TaskKind::Full);
+        assert_eq!(fake.tasks()[0].style, Style::Security);
+        step(&db, &fake, &settings(), Some(id), NOW).unwrap();
+        let tasks = fake.tasks();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[1].kind, TaskKind::Reading);
+        assert_eq!(tasks[1].style, Style::News);
+        let a = db.article(id).unwrap().unwrap();
+        assert_eq!(a.summary, JobState::Done);
+        assert!(a.assessment_de.is_some(), "Kurz gesagt");
     }
 }

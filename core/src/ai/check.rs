@@ -8,6 +8,9 @@
 //!
 //! Each answer is checked for the style it was asked in: „Sicherheit“
 //! needs a rating, „News“ an importance and at most two known marks.
+//! Since stage 20 the overview names the article's category (one of the
+//! user's): its style decides which grade counts. An unknown category
+//! falls back to the source's (the style the article was asked in).
 
 use serde::Deserialize;
 
@@ -46,6 +49,12 @@ pub struct Overview {
     /// The short title for tiles and „Leicht“ (stage 18); `None` if missing
     /// or too long – the interface shortens the title then.
     pub short: Option<String>,
+    /// The category the AI put it in (stage 20), as the user named it;
+    /// `None`: none or an unknown one – the source's category counts.
+    pub category: Option<String>,
+    /// How much it matters for a well-informed IT administrator with this
+    /// profile: 1 (small), 2, 3 (must know today); `None` if missing.
+    pub significance: Option<u8>,
     /// How the article was graded – depends on the style of its category.
     pub grade: Grade,
     pub reason: String,
@@ -103,6 +112,10 @@ pub struct Reading {
 #[derive(Deserialize)]
 struct RawItem {
     id: i64,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    significance: Option<i64>,
     title_de: String,
     #[serde(default)]
     short_de: Option<String>,
@@ -141,9 +154,18 @@ struct RawHelp {
     reading_de: Option<String>,
 }
 
+/// The user's categories with their style: what the AI may choose from.
+pub type Choices = [(String, Style)];
+
 /// The checked entries of an overview answer for `asked` ids, asked in
-/// `style`. `Err` if the answer is not the JSON of the schema at all.
-pub fn overview(text: &str, asked: &[i64], style: Style) -> Result<Vec<Overview>, String> {
+/// `style` (the style of their sources' category), with the categories
+/// in `choices`. `Err` if the answer is not the JSON of the schema at all.
+pub fn overview(
+    text: &str,
+    asked: &[i64],
+    style: Style,
+    choices: &Choices,
+) -> Result<Vec<Overview>, String> {
     let raw: RawOverview =
         serde_json::from_str(text).map_err(|_| crate::t!("ai_check.not_json").to_string())?;
     let mut out: Vec<Overview> = Vec::new();
@@ -151,7 +173,7 @@ pub fn overview(text: &str, asked: &[i64], style: Style) -> Result<Vec<Overview>
         if !asked.contains(&item.id) || out.iter().any(|o| o.id == item.id) {
             continue;
         }
-        if let Some(entry) = entry(&item, style) {
+        if let Some(entry) = entry(&item, style, choices) {
             out.push(entry);
         }
     }
@@ -167,16 +189,19 @@ pub fn reading(text: &str, translate: bool, style: Style) -> Result<Reading, Str
 }
 
 /// The checked answer of a full request (overview + reading help of one
-/// article).
+/// article). The reading help is checked in `style` (asked for); the
+/// overview may name a category of another style – then its grade is of
+/// that style and the reading help does not fit (the caller asks again).
 pub fn full(
     text: &str,
     id: i64,
     translate: bool,
     style: Style,
+    choices: &Choices,
 ) -> Result<(Overview, Reading), String> {
     let raw: RawItem =
         serde_json::from_str(text).map_err(|_| crate::t!("ai_check.not_json").to_string())?;
-    full_item(&raw, id, translate, style)
+    full_item(&raw, id, translate, style, choices)
 }
 
 /// What can be saved of an answer cut off at `max_tokens`: everything in
@@ -187,6 +212,7 @@ pub fn salvage(
     partial: &str,
     id: Option<i64>,
     style: Style,
+    choices: &Choices,
 ) -> Option<(Option<Overview>, Reading)> {
     let at = partial.rfind("\"reading_de\"")?;
     let head = partial[..at].trim_end().strip_suffix(',')?;
@@ -194,7 +220,7 @@ pub fn salvage(
     match id {
         Some(id) => {
             let raw: RawItem = serde_json::from_str(&closed).ok()?;
-            full_item(&raw, id, false, style)
+            full_item(&raw, id, false, style, choices)
                 .ok()
                 .map(|(overview, help)| (Some(overview), help))
         }
@@ -207,11 +233,12 @@ fn full_item(
     id: i64,
     translate: bool,
     style: Style,
+    choices: &Choices,
 ) -> Result<(Overview, Reading), String> {
     if raw.id != id {
         return Err(crate::t!("ai_check.other_article").into());
     }
-    let overview = entry(raw, style).ok_or(crate::t!("ai_check.overview_incomplete"))?;
+    let overview = entry(raw, style, choices).ok_or(crate::t!("ai_check.overview_incomplete"))?;
     Ok((overview, help(&raw.help, translate, style)?))
 }
 
@@ -333,7 +360,20 @@ fn has_html(text: &str) -> bool {
     })
 }
 
-fn entry(item: &RawItem, style: Style) -> Option<Overview> {
+/// The category the AI named, as the user wrote it (case does not
+/// matter), with its style; `None` if it is none of `choices`.
+pub fn category<'a>(named: Option<&str>, choices: &'a Choices) -> Option<&'a (String, Style)> {
+    let named = named?.trim();
+    choices.iter().find(|(name, _)| name == named).or_else(|| {
+        choices
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(named))
+    })
+}
+
+fn entry(item: &RawItem, fallback: Style, choices: &Choices) -> Option<Overview> {
+    let chosen = category(item.category.as_deref(), choices);
+    let style = chosen.map_or(fallback, |(_, style)| *style);
     let grade = match style {
         Style::Security => Grade::Security(Rating::from_key(item.rating.as_deref()?.trim())?),
         Style::News => Grade::News {
@@ -348,6 +388,11 @@ fn entry(item: &RawItem, style: Style) -> Option<Overview> {
     };
     Some(Overview {
         id: item.id,
+        category: chosen.map(|(name, _)| name.clone()),
+        significance: item
+            .significance
+            .filter(|s| (1..=3).contains(s))
+            .map(|s| s as u8),
         title: line(&item.title_de, MAX_TITLE_CHARS, false)?,
         short: item.short_de.as_deref().and_then(short_line),
         grade,
@@ -469,7 +514,7 @@ mod tests {
 
     #[test]
     fn gute_antwort() {
-        let items = overview(&text_of("ok.json"), &[1, 2], Style::Security).unwrap();
+        let items = overview(&text_of("ok.json"), &[1, 2], Style::Security, &[]).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].grade, Grade::Security(Rating::Critical));
         assert_eq!(items[0].topic, Topic::Vulnerability);
@@ -477,7 +522,7 @@ mod tests {
         assert_eq!(items[1].grade, Grade::Security(Rating::Info));
         // Als News gefragt, als Sicherheit beantwortet: nichts gilt.
         assert!(
-            overview(&text_of("ok.json"), &[1, 2], Style::News)
+            overview(&text_of("ok.json"), &[1, 2], Style::News, &[])
                 .unwrap()
                 .is_empty()
         );
@@ -485,14 +530,14 @@ mod tests {
 
     #[test]
     fn fremde_doppelte_und_leere_fliegen_raus() {
-        let items = overview(&text_of("fremde-id.json"), &[1, 2], Style::Security).unwrap();
+        let items = overview(&text_of("fremde-id.json"), &[1, 2], Style::Security, &[]).unwrap();
         // 99 nicht gefragt, 1 doppelt (erster gilt), 2 mit leerem Titel.
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, 1);
         assert_eq!(items[0].title, "Exchange: Lücke wird aktiv ausgenutzt");
         // Nur Artikel 2 gefragt: nichts Brauchbares.
         assert!(
-            overview(&text_of("fremde-id.json"), &[2], Style::Security)
+            overview(&text_of("fremde-id.json"), &[2], Style::Security, &[])
                 .unwrap()
                 .is_empty()
         );
@@ -500,9 +545,9 @@ mod tests {
 
     #[test]
     fn kaputtes_json_ist_ein_fehler() {
-        assert!(overview(&text_of("kaputt.json"), &[1, 2], Style::Security).is_err());
+        assert!(overview(&text_of("kaputt.json"), &[1, 2], Style::Security, &[]).is_err());
         assert!(reading("{\"assessment_de\":1}", true, Style::Security).is_err());
-        assert!(full("[]", 1, true, Style::News).is_err());
+        assert!(full("[]", 1, true, Style::News, &[]).is_err());
     }
 
     #[test]
@@ -516,7 +561,7 @@ mod tests {
               {{"id":4,"title_de":"  Grosse\n  Strasse ","rating":"relevant","reason_de":"Gross","topic":"news"}}
             ]}}"#
         );
-        let items = overview(&json, &[1, 2, 3, 4], Style::Security).unwrap();
+        let items = overview(&json, &[1, 2, 3, 4], Style::Security, &[]).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Grosse Strasse");
         assert_eq!(items[0].reason, "Gross");
@@ -533,7 +578,7 @@ mod tests {
               {{"id":4,"title_de":"t","rating":"info","reason_de":"r","topic":"ai"}}
             ]}}"#
         );
-        let items = overview(&json, &[1, 2, 3, 4], Style::Security).unwrap();
+        let items = overview(&json, &[1, 2, 3, 4], Style::Security, &[]).unwrap();
         assert_eq!(items.len(), 4, "ohne Kurztitel bleibt der Eintrag gültig");
         assert_eq!(
             items[0].short.as_deref(),
@@ -652,39 +697,97 @@ mod tests {
     #[test]
     fn ganze_anfrage_und_abgeschnittene() {
         let one = r#"{"id":5,"title_de":"T","rating":"relevant","reason_de":"Betrifft dich: Intune.","topic":"microsoft","assessment_de":"Für dich.","glossary":[],"reading_de":"Satz eins.\n\nSatz zwei."}"#;
-        let (o, help) = full(one, 5, true, Style::Security).unwrap();
+        let (o, help) = full(one, 5, true, Style::Security, &[]).unwrap();
         assert_eq!(o.grade, Grade::Security(Rating::Relevant));
         assert_eq!(help.assessment, "Für dich.");
         assert_eq!(help.reading.as_deref(), Some("Satz eins.\n\nSatz zwei."));
-        assert!(full(one, 6, true, Style::Security).is_err(), "andere id");
-        let (_, help) = full(one, 5, false, Style::Security).unwrap();
+        assert!(
+            full(one, 6, true, Style::Security, &[]).is_err(),
+            "andere id"
+        );
+        let (_, help) = full(one, 5, false, Style::Security, &[]).unwrap();
         assert_eq!(help.reading, None, "deutsche Quelle");
         // Abgeschnitten in der Lesefassung: Überblick und „Für dich“ bleiben.
         let cut = &one[..one.find("Satz zwei").unwrap()];
-        assert!(full(cut, 5, true, Style::Security).is_err());
-        let (o, help) = salvage(cut, Some(5), Style::Security).unwrap();
+        assert!(full(cut, 5, true, Style::Security, &[]).is_err());
+        let (o, help) = salvage(cut, Some(5), Style::Security, &[]).unwrap();
         assert_eq!(o.unwrap().id, 5);
         assert_eq!(help.assessment, "Für dich.");
         assert_eq!(help.reading, None);
         assert!(
-            salvage(cut, Some(6), Style::Security).is_none(),
+            salvage(cut, Some(6), Style::Security, &[]).is_none(),
             "andere id"
         );
         // Nur Lesehilfe, mit Leerraum.
         let cut =
             "{\"assessment_de\": \"Für dich.\",\n  \"glossary\": [],\n  \"reading_de\": \"## Was";
-        let (o, help) = salvage(cut, None, Style::Security).unwrap();
+        let (o, help) = salvage(cut, None, Style::Security, &[]).unwrap();
         assert!(o.is_none());
         assert_eq!(help.assessment, "Für dich.");
         // Früher abgeschnitten: nichts zu retten.
-        assert!(salvage("{\"assessment_de\": \"Für", None, Style::Security).is_none());
+        assert!(salvage("{\"assessment_de\": \"Für", None, Style::Security, &[]).is_none());
         assert!(
             salvage(
                 "{\"articles\":[{\"id\":1,\"title_de\":\"Exch",
                 None,
-                Style::Security
+                Style::Security,
+                &[]
             )
             .is_none()
+        );
+    }
+
+    /// Stage 20: the category decides which grade counts; unknown → the
+    /// style asked in (the source's); significance only 1–3.
+    #[test]
+    fn kategorie_bestimmt_die_art() {
+        let choices = [
+            ("Security".to_string(), Style::Security),
+            ("Software".to_string(), Style::News),
+        ];
+        let item = |id: i64, category: &str, significance: i64| {
+            format!(
+                r#"{{"id":{id},"category":"{category}","title_de":"T","short_de":"K",
+                "rating":"relevant","exploited":true,"importance":"high",
+                "marks":["feature","kaputt"],"reason_de":"r","gist_de":"g",
+                "significance":{significance},"topic":"news"}}"#
+            )
+        };
+        let json = format!(
+            r#"{{"articles":[{},{},{},{}]}}"#,
+            item(1, "Software", 1),
+            item(2, "Security", 3),
+            item(3, "Gibt es nicht", 7),
+            item(4, " software ", 2)
+        );
+        let items = overview(&json, &[1, 2, 3, 4], Style::Security, &choices).unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].category.as_deref(), Some("Software"));
+        assert_eq!(
+            items[0].grade,
+            Grade::News {
+                important: true,
+                marks: vec![Mark::Feature]
+            }
+        );
+        assert!(!items[0].exploited, "News: nie ausgenutzt");
+        assert_eq!(items[0].significance, Some(1));
+        assert_eq!(items[1].category.as_deref(), Some("Security"));
+        assert_eq!(items[1].grade, Grade::Security(Rating::Relevant));
+        assert!(items[1].exploited);
+        assert_eq!(items[1].significance, Some(3));
+        // Unbekannt: Rückfall auf die Art der Quelle, keine Kategorie.
+        assert_eq!(items[2].category, None);
+        assert_eq!(items[2].grade, Grade::Security(Rating::Relevant));
+        assert_eq!(items[2].significance, None, "nur 1–3");
+        // Gross/klein und Leerzeichen: der Name, wie der Nutzer ihn schrieb.
+        assert_eq!(items[3].category.as_deref(), Some("Software"));
+        // Alte Antwort ohne Kategorie: wie bisher.
+        let old = overview(&text_of("ok.json"), &[1, 2], Style::Security, &choices).unwrap();
+        assert_eq!(old.len(), 2);
+        assert!(
+            old.iter()
+                .all(|o| o.category.is_none() && o.significance.is_none())
         );
     }
 
@@ -697,7 +800,7 @@ mod tests {
           {"id":4,"title_de":"Falsch","importance":"urgent","reason_de":"r","marks":[],"topic":"ai"},
           {"id":5,"title_de":"Als Sicherheit","rating":"critical","reason_de":"r","topic":"ai"}
         ]}"#;
-        let items = overview(json, &[1, 2, 3, 4, 5], Style::News).unwrap();
+        let items = overview(json, &[1, 2, 3, 4, 5], Style::News, &[]).unwrap();
         assert_eq!(items.len(), 2);
         // Unbekannte und doppelte fallen weg, höchstens zwei.
         assert_eq!(
@@ -716,7 +819,7 @@ mod tests {
             }
         );
         // Als Sicherheit gefragt: Wichtigkeit zählt nicht, Einstufung fehlt.
-        let items = overview(json, &[1, 2, 3, 4, 5], Style::Security).unwrap();
+        let items = overview(json, &[1, 2, 3, 4, 5], Style::Security, &[]).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, 5);
     }
@@ -760,7 +863,7 @@ mod tests {
         assert!(reading(both, true, Style::News).is_err(), "facts_de fehlt");
         // Ganze Anfrage als News, abgeschnitten in der Lesefassung.
         let one = r#"{"id":7,"title_de":"T","importance":"high","reason_de":"Neu.","marks":["feature"],"topic":"ai","facts_de":"Fakten.","technical_de":"Technik.","glossary":[],"reading_de":"Satz eins. Satz"}"#;
-        let (o, help) = full(one, 7, true, Style::News).unwrap();
+        let (o, help) = full(one, 7, true, Style::News, &[]).unwrap();
         assert_eq!(
             o.grade,
             Grade::News {
@@ -770,7 +873,7 @@ mod tests {
         );
         assert_eq!(help.technical.as_deref(), Some("Technik."));
         let cut = &one[..one.find("Satz eins. Satz").unwrap() + 5];
-        let (o, help) = salvage(cut, Some(7), Style::News).unwrap();
+        let (o, help) = salvage(cut, Some(7), Style::News, &[]).unwrap();
         assert!(o.is_some());
         assert_eq!(help.assessment, "Fakten.");
         assert_eq!(help.technical.as_deref(), Some("Technik."));

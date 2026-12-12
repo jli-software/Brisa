@@ -471,6 +471,10 @@ pub struct AiSettings {
     /// „Eigene Stichwörter“: like the products for the safety net, but
     /// never sent to the AI.
     pub keywords: Vec<String>,
+    /// „Firmen, die mich betreffen“ (stage 20): service providers,
+    /// partners, makers. An incident at one of them is urgent; goes to the
+    /// AI and to the safety net.
+    pub companies: Vec<String>,
     /// „Was für mich brisant ist“: free text.
     pub priorities: String,
     /// Monthly budget in Swiss francs; used up → no more requests.
@@ -490,6 +494,7 @@ impl Default for AiSettings {
             language: DEFAULT_LANGUAGE.into(),
             products: Vec::new(),
             keywords: Vec::new(),
+            companies: Vec::new(),
             priorities: String::new(),
             budget_chf: DEFAULT_BUDGET_CHF,
             categories: BTreeMap::new(),
@@ -623,15 +628,19 @@ impl AiSettings {
         self.categories.remove(name);
     }
 
-    /// Products and own keywords: what the safety net looks for.
-    pub fn watch_list(&self) -> Vec<String> {
-        let mut all = self.products.clone();
+    /// Products and own keywords, and the companies: what the safety net
+    /// looks for.
+    pub fn watch_list(&self) -> crate::ai::net::Watch {
+        let mut products = self.products.clone();
         for k in &self.keywords {
-            if !all.iter().any(|p| p.eq_ignore_ascii_case(k)) {
-                all.push(k.clone());
+            if !products.iter().any(|p| p.eq_ignore_ascii_case(k)) {
+                products.push(k.clone());
             }
         }
-        all
+        crate::ai::net::Watch {
+            products,
+            companies: self.companies.clone(),
+        }
     }
 
     /// Products from a text with one per line (or separated by commas):
@@ -743,6 +752,12 @@ pub fn to_toml(settings: &Settings) -> String {
         table.insert(
             "keywords".into(),
             toml::Value::Array(ai.keywords.iter().cloned().map(Into::into).collect()),
+        );
+    }
+    if ai.companies != defaults.companies {
+        table.insert(
+            "companies".into(),
+            toml::Value::Array(ai.companies.iter().cloned().map(Into::into).collect()),
         );
     }
     if ai.priorities != defaults.priorities {
@@ -872,6 +887,7 @@ impl Settings {
         ai.language = ai.language.trim().to_string();
         ai.products = AiSettings::parse_products(&ai.products.join("\n"));
         ai.keywords = AiSettings::parse_products(&ai.keywords.join("\n"));
+        ai.companies = AiSettings::parse_products(&ai.companies.join("\n"));
         if !ai.budget_chf.is_finite() || ai.budget_chf < 0.0 {
             ai.budget_chf = DEFAULT_BUDGET_CHF;
         }
@@ -1151,7 +1167,14 @@ mod tests {
             keywords: vec!["exchange".into(), "Log4j".into()],
             ..AiSettings::default()
         };
-        assert_eq!(ai.watch_list(), ["Exchange", "Log4j"]);
+        assert_eq!(ai.watch_list().products, ["Exchange", "Log4j"]);
+        // Firmen (Etappe 20): eigene Liste, gespeichert nur wenn gesetzt.
+        let mut s = Settings::default();
+        assert!(!to_toml(&s).contains("companies"));
+        s.ai.companies = vec!["Contoso".into(), "  ".into(), "contoso".into()];
+        let back: Settings = toml::from_str(&to_toml(&s)).unwrap();
+        assert_eq!(back.sanitized().ai.companies, ["Contoso"]);
+        assert_eq!(s.ai.watch_list().companies.len(), 3);
     }
 
     #[test]

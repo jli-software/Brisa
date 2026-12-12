@@ -45,7 +45,9 @@ pub fn max_tokens(kind: TaskKind, translate: bool) -> u32 {
 /// The request body for `task`.
 pub fn request_body(task: &Task) -> Value {
     let mut output_config = json!({ "effort": "low" });
-    if let Some(schema) = super::prompt::schema(task.kind, task.style, task.translate) {
+    if let Some(schema) =
+        super::prompt::schema(task.kind, task.style, task.translate, &task.categories)
+    {
         output_config["format"] = json!({ "type": "json_schema", "schema": schema });
     }
     json!({
@@ -223,6 +225,7 @@ mod tests {
             ids: vec![1],
             translate: false,
             style: super::super::Style::Security,
+            categories: vec!["Security".into()],
         }
     }
 

@@ -269,9 +269,11 @@ pub fn cost_chf(usage: Usage) -> f64 {
 /// changes its style.
 pub fn estimate_chf(articles: usize) -> f64 {
     // Per request: the higher prices apply per prompt, not in total.
+    // Since stage 20 every entry carries the fields of both styles, its
+    // category and significance: about 500 tokens more per packet.
     let packet = cost_chf(Usage {
         input_tokens: 8_000,
-        output_tokens: 2_500,
+        output_tokens: 3_000,
         ..Usage::default()
     });
     // An English article: about 3000 tokens in, 2000 out (plan, „Nachtrag
@@ -495,6 +497,9 @@ pub struct Task {
     pub translate: bool,
     /// The style asked in (schema and check).
     pub style: Style,
+    /// The user's categories: the overview chooses one per article (an
+    /// enum in the schema, stage 20).
+    pub categories: Vec<String>,
 }
 
 /// An answer that was billed.
@@ -742,6 +747,7 @@ mod tests {
             teaser: String::new(),
             short: None,
             reason: None,
+            significance: None,
         };
         let news = |id: i64, title: &str, age: i64, important: bool, marks: Vec<Mark>| ArticleRow {
             category: "KI".into(),
@@ -757,12 +763,12 @@ mod tests {
             row(3, "Vor 3 Tagen, kritisch", 3 * day, Some(Rating::Critical)),
             row(4, "Alt, kritisch", 10 * day, Some(Rating::Critical)),
             row(5, "Neu, ohne KI", 120, None),
-            row(6, "Veeam-Update, KI sagt info", 2 * day, Some(Rating::Info)),
+            row(6, "Veeam-Lücke, KI sagt info", 2 * day, Some(Rating::Info)),
             row(7, "Älter", 9 * day, None),
             news(8, "Neues Modell", 30, true, vec![Mark::NewModel]),
             news(9, "Kleine Studie", 90, false, vec![Mark::Research]),
             // News kennt kein Sicherheitsnetz: Veeam im Titel zählt nicht.
-            news(10, "Veeam setzt auf KI", 100, false, Vec::new()),
+            news(10, "Veeam-Lücke betrifft KI-Server", 100, false, Vec::new()),
             news(11, "Altes Modell", 8 * day, true, vec![Mark::NewModel]),
         ];
         let settings = AiSettings {
@@ -805,7 +811,9 @@ mod tests {
             rated: rating.is_some(),
         };
         let list = vec![
-            unread("Security", "Veeam", None, false, ""),
+            unread("Security", "Veeam-Lücke", None, false, ""),
+            // Produkt ohne Sicherheit im Titel: kein Netz (Etappe 20).
+            unread("Security", "Veeam v13 ist da", None, false, ""),
             unread("Security", "x", Some(Rating::Critical), false, ""),
             unread("Security", "y", Some(Rating::Info), false, ""),
             unread("KI", "Veeam-Modell", None, true, "new_model,business"),
@@ -826,7 +834,7 @@ mod tests {
         folding.keywords = vec!["Log4j".into()];
         folding.set_fold("Security", true);
         let mut list = list;
-        list.push(unread("Security", "Log4j again", None, false, ""));
+        list.push(unread("Security", "Log4j exploit again", None, false, ""));
         let c = counts(&list, &folding);
         assert_eq!(c.mine, 3);
         assert_eq!(c.folded_in_category(1), 1, "nur y (⚪)");
