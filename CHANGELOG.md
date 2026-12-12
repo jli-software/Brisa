@@ -1,7 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.17.1 – 2026-12-12
 
+Feeds that are not news stay out, and the reading help gets a second try.
+
+- **Pasting a site ticks only its news.** Side feeds – videos, picture
+  galleries („Screenshots“), downloads, comments, podcasts, top lists,
+  deals – and feeds whose entries are only a title are marked in the list
+  („Videos“, „Bilder“, „nur Titel“ …), sorted last and never ticked. If a
+  feed of the site is already a source, nothing is ticked: you add what is
+  missing. A new feed of a site you already read goes to that source's
+  category.
+- **„Quellen verwalten“** shows a source that gives only titles with a
+  yellow dot and „nur Titel“.
+- **An entry that is only a title** (like WinFuture's galleries: „iOS 27.3
+  (Weiter lesen)“) gets no reading help from the AI – there is nothing to
+  explain; the card says „Der Feed liefert nur den Titel“.
+- **A reading help that failed is asked once more by itself**; after the
+  second unusable answer the card offers **„Nochmal versuchen“**. Those
+  that failed in the last 7 days get their second try with the update.
+- **The card is calmer:** for news the line with „Wichtig · Neues Modell“
+  and the one-line gist is gone (it repeated the text); ⭐ sits first in
+  the head line. „Betrifft dich“ for security stays.
 - Settings: the update line no longer runs under „Nach Updates suchen“ –
   the version is the name, the state a small line below it.
 

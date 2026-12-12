@@ -1,5 +1,6 @@
 //! Recognizing things in a feed entry without AI: an actively exploited
-//! vulnerability and a revision of an older advisory.
+//! vulnerability, a revision of an older advisory and an entry that is
+//! only a title.
 //!
 //! Both are pure functions over text, tested here; the AI may add its own
 //! verdict on top (`exploited` in the security overview), never take one
@@ -59,6 +60,35 @@ pub fn later_version(version: &str) -> bool {
     let major: u64 = major.parse().unwrap_or(1);
     let minor_is_zero = minor.trim().chars().all(|c| c == '0');
     major > 1 || (major == 1 && !minor_is_zero)
+}
+
+/// Letters and digits an entry needs beyond its title to have something
+/// to read: a short sentence. Low on purpose – only an entry with next to
+/// nothing counts as a title alone, a short teaser is text.
+pub const MIN_TEXT_CHARS: usize = 15;
+
+/// The entry is only its title: besides the title, a „Weiter lesen“ and
+/// links there is next to nothing (WinFuture's picture galleries: „iOS
+/// 27.3 (Weiter lesen)“). Nothing for the AI to explain – Brisa does not
+/// ask it for a reading help.
+pub fn title_only(title: &str, content: &str) -> bool {
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| Regex::new(r"\(?https?://\S*").expect("valid pattern"));
+    let more = MORE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:weiter\s*lesen|weiterlesen|mehr\s+lesen|zum\s+artikel|read\s+more|continue\s+reading|read\s+the\s+full\s+(?:article|story)|comments?|kommentare?|mehr|more)\b",
+        )
+        .expect("valid pattern")
+    });
+    let text = crate::html::to_line(content);
+    let text = link.replace_all(&text, " ");
+    let mut text = more.replace_all(&text, " ").to_lowercase();
+    let title = crate::html::to_line(title).to_lowercase();
+    if !title.trim().is_empty() {
+        text = text.replace(title.trim(), " ");
+    }
+    text.chars().filter(|c| c.is_alphanumeric()).count() < MIN_TEXT_CHARS
 }
 
 #[cfg(test)]
@@ -124,6 +154,29 @@ mod tests {
         assert!(!revised_text(
             "Chrome update for Android",
             "We updated the docs."
+        ));
+    }
+
+    #[test]
+    fn nur_titel_erkannt() {
+        // WinFuture „Neueste Screenshots“: title, „Weiter lesen“, link.
+        assert!(title_only(
+            "iOS 27.3",
+            "iOS 27.3\t\t\t(<a href=\"https://winfuture.de/screenshots/iOS-27.3-32564-1.html\">Weiter lesen</a>)"
+        ));
+        assert!(title_only(
+            "Show HN: a tool",
+            "<a href=\"https://news.example/item?id=1\">Comments</a>"
+        ));
+        assert!(title_only("Nur ein Titel", ""));
+        // A short teaser is text.
+        assert!(!title_only(
+            "GPT-6.3 Astra",
+            "OpenAI stellt sein neues Spitzenmodell vor, es soll pro Aufgabe weniger kosten."
+        ));
+        assert!(!title_only(
+            "iOS 27.3 kommt",
+            "<p>Adaptiver Dunkelmodus und Gesichtsentsperrung: Apple will iOS 27.3 am 14. Dezember veröffentlichen.</p> <a href=\"https://winfuture.de/news,163255.html\">Weiter lesen</a>"
         ));
     }
 }

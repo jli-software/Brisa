@@ -185,6 +185,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE articles ADD COLUMN ai_category_id INTEGER;
     -- 1 small, 2 worth knowing, 3 must know today; NULL = not rated.
     ALTER TABLE articles ADD COLUMN significance INTEGER;",
+    // 10 (0.17.1): a reading help that failed is asked once more; those of
+    // the last 7 days that failed with one answer get their second try.
+    "-- Unusable reading-help answers; at `READING_TRIES` it fails.
+    ALTER TABLE articles ADD COLUMN summary_tries INTEGER NOT NULL DEFAULT 0;
+    UPDATE articles SET summary_state = 'pending', summary_tries = 1
+     WHERE summary_state = 'failed'
+       AND published >= CAST(strftime('%s', 'now') AS INTEGER) - 7 * 86400;",
 ];
 
 /// Articles with their source, the source's category (`sc`) and their
@@ -196,6 +203,10 @@ pub const ARTICLE_FROM: &str = "FROM articles a JOIN sources s ON s.id = a.sourc
 
 /// Overview answers an article may be missing from before it fails.
 pub const MAX_TRIES: i64 = 3;
+
+/// Unusable reading-help answers before it fails: one more try, then
+/// „Nochmal versuchen“ is the user's.
+pub const READING_TRIES: i64 = 2;
 
 /// How long a connection waits for the other one before giving up.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1323,13 +1334,43 @@ impl Db {
         Ok(())
     }
 
+    /// The reading-help answer was unusable: once more; at
+    /// [`READING_TRIES`] it fails. Returns the state it has now.
+    pub fn missed_reading(&self, id: i64, now: i64) -> rusqlite::Result<JobState> {
+        self.conn.execute(
+            "UPDATE articles SET summary_tries = summary_tries + 1,
+                    summary_state = CASE WHEN summary_tries + 1 >= ?2 THEN 'failed'
+                                         ELSE 'pending' END,
+                    summary_at = ?3
+             WHERE id = ?1",
+            params![id, READING_TRIES, now],
+        )?;
+        let state: String = self.conn.query_row(
+            "SELECT summary_state FROM articles WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(JobState::from_key(&state))
+    }
+
+    /// „Nochmal versuchen“ on a failed reading help: asked again, with
+    /// fresh tries.
+    pub fn retry_reading(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE articles SET summary_state = 'pending', summary_tries = 0
+             WHERE id = ?1 AND summary_state = 'failed'",
+            [id],
+        )?;
+        Ok(())
+    }
+
     /// „Neu einstufen“: every article since `since` gets overview and
     /// reading help again. The old texts stay visible until the new ones are
     /// there. Returns how many.
     pub fn reset_ai(&self, since: i64) -> rusqlite::Result<usize> {
         self.conn.execute(
             "UPDATE articles SET overview_state = 'pending', overview_tries = 0,
-                    summary_state = 'pending'
+                    summary_state = 'pending', summary_tries = 0
              WHERE published >= ?1",
             [since],
         )
@@ -1361,7 +1402,7 @@ impl Db {
     pub fn restyle(&self, category_id: i64, style: Style, since: i64) -> rusqlite::Result<usize> {
         self.conn.execute(
             "UPDATE articles SET overview_state = 'pending', overview_tries = 0,
-                    summary_state = 'pending'
+                    summary_state = 'pending', summary_tries = 0
              WHERE overview_state = 'done' AND ai_style IS NOT ?2 AND published >= ?3
                AND COALESCE(ai_category_id,
                             (SELECT category_id FROM sources WHERE id = source_id)) = ?1",
@@ -1663,6 +1704,39 @@ impl Db {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?.max(0) as usize))
         })?;
         rows.collect()
+    }
+
+    /// Sources whose newest entries (up to 10, at least 3) are, four of
+    /// five, only titles (`detect::title_only`): „nur Titel“ in „Quellen
+    /// verwalten“.
+    pub fn title_only_sources(&self) -> rusqlite::Result<std::collections::HashSet<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source_id, title, substr(content, 1, 2000) FROM (
+                 SELECT source_id, title, content,
+                        ROW_NUMBER() OVER (PARTITION BY source_id
+                                           ORDER BY published DESC, id DESC) AS n
+                   FROM articles)
+              WHERE n <= 10",
+        )?;
+        let mut count: std::collections::HashMap<i64, (usize, usize)> = Default::default();
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (source, title, content) = row?;
+            let entry = count.entry(source).or_default();
+            entry.0 += 1;
+            entry.1 += usize::from(crate::detect::title_only(&title, &content));
+        }
+        Ok(count
+            .into_iter()
+            .filter(|(_, (all, thin))| *all >= 3 && thin * 5 >= all * 4)
+            .map(|(source, _)| source)
+            .collect())
     }
 
     /// Deletes a source with its articles. Their images and the icon leave
@@ -2983,7 +3057,6 @@ mod tests {
     /// earlier migrations stay as they shipped.
     #[test]
     fn migration_von_schema_8() {
-        assert_eq!(SCHEMA_VERSION, 9);
         assert_eq!(
             MIGRATIONS[7],
             "ALTER TABLE articles ADD COLUMN short_de TEXT;"
@@ -3007,7 +3080,7 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 9);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         let rows = db.articles(Filter::All, 10).unwrap();
         // Alte Artikel: keine Kategorie der KI → die der Quelle, keine
         // Bedeutung; nichts wird neu eingestuft.
@@ -3016,6 +3089,83 @@ mod tests {
         assert_eq!(rows[0].significance, None);
         assert!(rows[0].rated);
         assert_eq!(db.ai_rows(0).unwrap()[0].overview, JobState::Done);
+    }
+
+    #[test]
+    fn quellen_nur_mit_titeln() {
+        let mut db = seeded();
+        let now = 1_800_000_000;
+        let entry = |n: usize, content: &str| NewArticle {
+            guid: format!("g{n}"),
+            link: None,
+            title: format!("Galerie {n}"),
+            content: content.into(),
+            published: Some(now - n as i64),
+            image: None,
+            revised: false,
+        };
+        let gallery: Vec<_> = (0..4)
+            .map(|n| entry(n, "(<a href=\"https://x.example/1\">Weiter lesen</a>)"))
+            .collect();
+        let news: Vec<_> = (10..14)
+            .map(|n| entry(n, "Ein ganzer Satz mit Inhalt, wie ihn ein Feed liefert."))
+            .collect();
+        db.insert_articles(1, &gallery, now).unwrap();
+        db.insert_articles(2, &news, now).unwrap();
+        let thin = db.title_only_sources().unwrap();
+        assert!(thin.contains(&1));
+        assert!(!thin.contains(&2));
+    }
+
+    /// 0.17.1: schema 10 counts the reading-help tries; one that failed
+    /// in the last 7 days gets its second try, an older one stays failed
+    /// (the reader offers „Nochmal versuchen“).
+    #[test]
+    fn migration_von_schema_9() {
+        assert_eq!(SCHEMA_VERSION, 10);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..9] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 9).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed');
+                 INSERT INTO articles (source_id, guid, title, content, published, fetched,
+                                       overview_state, summary_state, rating, ai_style)
+                 VALUES (1, 'g1', 'Alt', '', 100, 100, 'done', 'failed', 'critical', 'security');",
+            )
+            .unwrap();
+            let fresh = crate::now() - 3600;
+            conn.execute(
+                "INSERT INTO articles (source_id, guid, title, content, published, fetched,
+                                       overview_state, summary_state, rating, ai_style)
+                 VALUES (1, 'g2', 'Neu', '', ?1, ?1, 'done', 'failed', 'critical', 'security')",
+                [fresh],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 10);
+        let state = |title: &str| {
+            let rows = db.ai_rows(0).unwrap();
+            let row = rows.iter().find(|r| r.title == title).unwrap();
+            (row.id, row.summary)
+        };
+        assert_eq!(state("Neu").1, JobState::Pending, "zweiter Versuch");
+        // Its next unusable answer is the last one.
+        assert_eq!(
+            db.missed_reading(state("Neu").0, 1).unwrap(),
+            JobState::Failed
+        );
+        let (old, summary) = state("Alt");
+        assert_eq!(summary, JobState::Failed);
+        db.retry_reading(old).unwrap();
+        assert_eq!(state("Alt").1, JobState::Pending);
     }
 
     /// Stage 20: the AI's category counts everywhere (list, filter,

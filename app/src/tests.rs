@@ -929,15 +929,20 @@ fn news_mit_markierungen_und_filtern(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert!(brisa.read(cx).articles.is_empty()));
     click(cx, "nav-mark-new_model");
     cx.update(|_, cx| assert_eq!(brisa.read(cx).articles.len(), 1));
-    // Leser: Wichtig, Markierung, sachliche Begründung, Kurz gesagt,
-    // Technisch erklärt.
+    // Leser: ⭐ vorne in der Kopfzeile, keine Zeile mit Markierungen und
+    // Begründung mehr (wiederholte nur den Text), Kurz gesagt, Technisch
+    // erklärt.
     click(cx, "article-0");
     wait_ai(&brisa, cx);
     assert!(
-        cx.debug_bounds("ai-box").is_some(),
-        "★ Wichtig · Neues Modell"
+        cx.debug_bounds("reader-star").is_some(),
+        "⭐ in der Kopfzeile"
     );
-    assert!(cx.debug_bounds("ai-reason").is_some());
+    assert!(
+        cx.debug_bounds("ai-box").is_none(),
+        "keine Markierungszeile"
+    );
+    assert!(cx.debug_bounds("ai-reason").is_none());
     assert!(cx.debug_bounds("ai-heading-KURZ GESAGT").is_none());
     // Technisch erklärt: eingeklappt unter dem Text.
     assert!(cx.debug_bounds("ai-technical").is_none());
@@ -1790,4 +1795,112 @@ fn zustand_einer_quelle() {
         state(source(Some(now), Some("HTTP 404"))),
         "Fehler: HTTP 404"
     );
+}
+
+/// A site like winfuture.de: one news feed, galleries (only titles),
+/// videos and a top list.
+fn side_feeds_fetch() -> FetchFn {
+    fn feed(title: &str, text: &str) -> Vec<u8> {
+        let items: String = (0..4)
+            .map(|i| {
+                format!(
+                    "<item><title>{title} {i}</title><guid>{title}-{i}</guid><link>https://wf.example/{i}</link><description><![CDATA[{text}]]></description></item>"
+                )
+            })
+            .collect();
+        format!(r#"<?xml version="1.0"?><rss version="2.0"><channel><title>{title}</title>{items}</channel></rss>"#)
+            .into_bytes()
+    }
+    const TEXT: &str =
+        "Apple will das grosse Update am 14. Dezember veröffentlichen, mit neuen Funktionen.";
+    const GALLERY: &str = "(<a href=\"https://wf.example/screenshots/1.html\">Weiter lesen</a>)";
+    let base = fake_fetch();
+    Arc::new(move |url: &str, kind: Kind| {
+        match url {
+        "https://wf.example/" => ok(
+            br#"<html><head><title>WF</title>
+<link rel="alternate" type="application/rss+xml" title="WF Neueste Videos" href="/feeds/WF-Neueste-Videos.xml">
+<link rel="alternate" type="application/rss+xml" title="WF Neueste Screenshots" href="/feeds/WF-Neueste-Screenshots.xml">
+<link rel="alternate" type="application/rss+xml" title="WF Top News" href="/feeds/WF-Top-News.xml">
+<link rel="alternate" type="application/rss+xml" title="WF News" href="/feeds/WF-News.xml">
+</head><body></body></html>"#
+                .to_vec(),
+            "text/html",
+        ),
+        "https://wf.example/feeds/WF-News.xml" => ok(feed("WF News", TEXT), "application/rss+xml"),
+        "https://wf.example/feeds/WF-Neueste-Videos.xml" => {
+            ok(feed("WF Neueste Videos", TEXT), "application/rss+xml")
+        }
+        "https://wf.example/feeds/WF-Neueste-Screenshots.xml" => {
+            ok(feed("WF Neueste Screenshots", GALLERY), "application/rss+xml")
+        }
+        "https://wf.example/feeds/WF-Top-News.xml" => {
+            ok(feed("WF Top News", TEXT), "application/rss+xml")
+        }
+        _ => base(url, kind),
+    }
+    })
+}
+
+#[gpui_kit::test]
+fn einfuegen_kreuzt_nur_die_news_an(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window_with(dir.path(), side_feeds_fetch(), cx);
+    let before = cx.update(|_, cx| brisa.read(cx).sources.len());
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("wf.example".into())));
+    cx.simulate_keystrokes(&primary("v"));
+    wait_for(cx, "add-source-feed-3");
+    // Die News zuoberst, ohne Marke; Videos, Bilder, Top-Liste markiert.
+    assert!(cx.debug_bounds("add-source-side-0").is_none());
+    for ix in 1..=3 {
+        assert!(
+            cx.debug_bounds(selector(format!("add-source-side-{ix}")))
+                .is_some(),
+            "{ix}"
+        );
+    }
+    // Nur die News ist angekreuzt.
+    click(cx, "add-source-ok");
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        assert_eq!(b.sources.len(), before + 1, "{}", b.status);
+        assert!(
+            b.sources
+                .iter()
+                .any(|s| s.url == "https://wf.example/feeds/WF-News.xml")
+        );
+    });
+    // Nochmals: ein Feed der Seite ist schon da – nichts angekreuzt.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&primary("v"));
+    wait_for(cx, "add-source-feed-3");
+    click(cx, "add-source-ok");
+    wait_for(cx, "add-source-error");
+    cx.update(|_, cx| assert_eq!(brisa.read(cx).sources.len(), before + 1));
+}
+
+#[gpui_kit::test]
+fn lesehilfe_nochmal_versuchen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write_settings(dir.path(), "");
+    // Zweimal unbrauchbar: aufgegeben; der dritte Versuch (Knopf) klappt.
+    let ai = Ai::with_key(Fake::inventing().garbage_reading("Neues Modell", 2));
+    let (brisa, cx) = window_ai(dir.path(), ai_fetch(), &ai, cx);
+    refresh(&brisa, cx);
+    wait_ai(&brisa, cx);
+    let ix = position(&brisa, cx, "Neues Modell & alte Fragen");
+    click(cx, selector(format!("article-{ix}")));
+    wait_ai(&brisa, cx);
+    assert!(cx.debug_bounds("retry-reading").is_some());
+    click(cx, "retry-reading");
+    wait_ai(&brisa, cx);
+    assert!(cx.debug_bounds("retry-reading").is_none());
+    cx.update(|_, cx| {
+        let b = brisa.read(cx);
+        let a = b.current.as_ref().unwrap();
+        assert_eq!(a.summary, JobState::Done);
+        assert!(a.assessment_de.is_some());
+    });
 }

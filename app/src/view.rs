@@ -1292,6 +1292,22 @@ impl Brisa {
         cx.notify();
     }
 
+    /// „Nochmal versuchen“: the failed reading help of the open article is
+    /// asked again, first.
+    pub(crate) fn retry_reading(&mut self, cx: &mut Context<Self>) {
+        let (Some(article), Some(db)) = (self.current.as_mut(), &self.db) else {
+            return;
+        };
+        if let Err(e) = db.retry_reading(article.id) {
+            self.status = t!("error.database", error = e).into();
+            return;
+        }
+        article.summary = JobState::Pending;
+        self.ai_priority = Some(article.id);
+        self.run_ai(cx);
+        cx.notify();
+    }
+
     /// Original ↔ German reading version (only if there is one).
     pub(crate) fn toggle_original(&mut self, cx: &mut Context<Self>) {
         if self
@@ -2382,6 +2398,10 @@ impl Brisa {
         {
             Some(text) => Some((text.clone().into(), false)),
             None if declined => Some((t!("reader.declined").into(), true)),
+            // Nothing to explain: no reading help is asked (`summary_jobs`).
+            None if brisa_core::detect::title_only(&article.title, &article.content) => {
+                Some((t!("reader.title_only").into(), true))
+            }
             None if article.summary == JobState::Failed => Some((t!("reader.failed").into(), true)),
             None if self.ai.has_key && !blocked => Some((
                 if news {
@@ -2425,8 +2445,15 @@ impl Brisa {
         } else {
             rating_color(rating, cx)
         };
+        let retry = article.assessment_de.is_none()
+            && !declined
+            && article.summary == JobState::Failed
+            && !brisa_core::detect::title_only(&article.title, &article.content)
+            && self.ai.has_key
+            && !blocked;
         Some(AiInfo {
             color,
+            retry,
             star: news && article.important,
             concerns,
             assessment,
@@ -2561,6 +2588,11 @@ impl Brisa {
     /// One calm line: „Betrifft dich: …“ with the red or yellow dot – only
     /// when it does (🔴/🟡). News: ⭐ and the marks, the reason after them.
     fn concern_line(sel: &Sel, info: &AiInfo, cx: &App) -> Option<AnyElement> {
+        // News: ⭐ sits in the head line, the marks and the gist would only
+        // repeat the text (Jonas, 12.12.2026).
+        if info.news {
+            return None;
+        }
         let theme = cx.theme();
         let marks: Vec<&'static str> = info.marks.iter().map(|m| m.label()).collect();
         let lead: Option<AnyElement> = if info.news {
@@ -2833,6 +2865,12 @@ impl Brisa {
         let source_badge = self
             .source(article.source_id)
             .map(|s| self.source_badge(s, color, 16.));
+        // ⭐ news: first in the line, nothing else of the AI up here.
+        let star = article.important
+            && article
+                .ai_style
+                .unwrap_or_else(|| self.settings.ai.style(&article.category_name))
+                == Style::News;
         let theme = cx.theme();
         let dot = || div().text_color(theme.muted_foreground).child("·");
         let meta = div()
@@ -2846,6 +2884,14 @@ impl Brisa {
             .gap_y_1()
             .text_sm()
             .text_color(theme.muted_foreground)
+            .when(star, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "reader-star".into())
+                        .text_color(theme.warning)
+                        .child(Icon::new(Ph::Star.fill()).size(px(14.))),
+                )
+            })
             .child(
                 div()
                     .debug_selector(|| "badge-source".into())
@@ -3075,6 +3121,22 @@ impl Brisa {
                 Self::concern_line(&sel, info, cx)
                     .map(|l| div().mt_3().child(l).into_any_element()),
             );
+            if info.retry {
+                column.push(
+                    div()
+                        .mt_3()
+                        .debug_selector(|| "retry-reading".into())
+                        .child(
+                            Button::new("retry-reading")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(Ph::ArrowClockwise))
+                                .label(t!("reader.retry"))
+                                .on_click(cx.listener(|this, _, _, cx| this.retry_reading(cx))),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
         column.extend(links.map(|l| div().mt_4().child(l).into_any_element()));
         column.push(div().my_6().h(px(1.)).bg(theme.border).into_any_element());
@@ -3274,6 +3336,8 @@ pub(crate) struct AiInfo {
     color: Hsla,
     /// ⭐ news.
     star: bool,
+    /// The reading help failed: „Nochmal versuchen“.
+    retry: bool,
     /// 🔴/🟡: „Betrifft dich“ shows.
     concerns: bool,
     /// „Für dich“ / „Kurz gesagt“, and whether it is only a placeholder.

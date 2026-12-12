@@ -325,6 +325,8 @@ fn summary_jobs<'a>(rows: &'a [AiRow], settings: &AiSettings) -> Vec<&'a AiRow> 
     let mut jobs: Vec<(u8, &AiRow)> = rows
         .iter()
         .filter(|r| r.overview == JobState::Done && r.summary == JobState::Pending)
+        // Only a title: nothing to explain (the reader says so).
+        .filter(|r| !crate::detect::title_only(&r.title, &r.content))
         .filter_map(|r| {
             let style = settings.style(&r.category);
             if r.ai_style != Some(style) {
@@ -491,6 +493,11 @@ impl Ctx<'_> {
     /// another style and still without reading help: both again in the
     /// style it has now (the user opened it).
     fn priority(&self, row: &AiRow, report: &mut StepReport) -> Result<bool, String> {
+        // Only a title: the overview comes with the others, a reading help
+        // never (nothing to explain).
+        if crate::detect::title_only(&row.title, &row.content) {
+            return Ok(false);
+        }
         let input = self.input(row);
         let other_style = row.ai_style != Some(input.style);
         match (row.overview, row.summary) {
@@ -578,9 +585,11 @@ impl Ctx<'_> {
                 report.saved += 1;
                 Ok(())
             }
+            // Unusable: once more, then it fails (see `missed_reading`).
             None => self
                 .db
-                .set_summary_state(id, JobState::Failed, self.now)
+                .missed_reading(id, self.now)
+                .map(|_| ())
                 .map_err(fail),
         }
     }
@@ -914,6 +923,78 @@ mod tests {
             .unwrap();
         assert_eq!(row.overview, JobState::Failed);
         assert_eq!(fake.tasks().len(), crate::db::MAX_TRIES as usize);
+    }
+
+    #[test]
+    fn unbrauchbare_lesehilfe_einmal_wiederholt() {
+        // „Modell 0“ is ⭐ (fake: every KI article is important): reading help.
+        let db = db_with(1, 0);
+        let fake = Fake::inventing().garbage_reading("Modell 0", 1);
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let id = db
+            .ai_rows(0)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.title == "Modell 0")
+            .unwrap()
+            .id;
+        let a = db.article(id).unwrap().unwrap();
+        assert_eq!(a.summary, JobState::Done, "zweiter Versuch klappt");
+        let readings = fake
+            .tasks()
+            .iter()
+            .filter(|t| t.kind == TaskKind::Reading)
+            .count();
+        assert_eq!(readings, 2);
+
+        // Twice unusable: it fails, no third request by itself.
+        let db = db_with(1, 0);
+        let fake = Fake::inventing().garbage_reading("Modell 0", 5);
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let a = db.article(id).unwrap().unwrap();
+        assert_eq!(a.summary, JobState::Failed);
+        let readings = fake
+            .tasks()
+            .iter()
+            .filter(|t| t.kind == TaskKind::Reading)
+            .count();
+        assert_eq!(readings, crate::db::READING_TRIES as usize);
+        // „Nochmal versuchen“: once more.
+        db.retry_reading(id).unwrap();
+        assert_eq!(db.article(id).unwrap().unwrap().summary, JobState::Pending);
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let readings = fake
+            .tasks()
+            .iter()
+            .filter(|t| t.kind == TaskKind::Reading)
+            .count();
+        assert_eq!(readings, 2 * crate::db::READING_TRIES as usize);
+    }
+
+    #[test]
+    fn nur_titel_ohne_lesehilfe() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.seed(SEED).unwrap();
+        let mut gallery = article(1, "iOS 27.3", 60);
+        gallery.content =
+            "iOS 27.3 (<a href=\"https://wf.example/screenshots/1.html\">Weiter lesen</a>)".into();
+        db.insert_articles(1, &[gallery], NOW).unwrap();
+        let fake = Fake::inventing();
+        run_all(&db, &fake, &settings(), NOW, 10).unwrap();
+        let row = db
+            .ai_rows(0)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.title == "iOS 27.3")
+            .unwrap();
+        // Rated like every article, but no reading help asked – opened or not.
+        assert_eq!(row.overview, JobState::Done);
+        step(&db, &fake, &settings(), Some(row.id), NOW).unwrap();
+        assert!(
+            fake.tasks().iter().all(|t| t.kind == TaskKind::Overview),
+            "{:?}",
+            fake.tasks().iter().map(|t| t.kind).collect::<Vec<_>>()
+        );
     }
 
     #[test]

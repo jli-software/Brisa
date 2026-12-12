@@ -443,18 +443,18 @@ fn kategorie_vorschlagen() {
         "Golem.de - Security",
         &[],
     );
-    assert_eq!(suggest_category(&golem_sec, &cats, Some(4)), Some(1));
+    assert_eq!(suggest_category(&golem_sec, &cats, None, Some(4)), Some(1));
     let decoder = make("https://the-decoder.de/feed/", "THE DECODER", &[]);
-    assert_eq!(suggest_category(&decoder, &cats, None), Some(2));
+    assert_eq!(suggest_category(&decoder, &cats, None, None), Some(2));
     let azure = make(
         "https://azure.status.microsoft/en-us/status/feed/",
         "Azure Status",
         &[],
     );
-    assert_eq!(suggest_category(&azure, &cats, None), Some(3));
+    assert_eq!(suggest_category(&azure, &cats, None, None), Some(3));
     let verge = make("https://www.theverge.com/rss/index.xml", "The Verge", &[]);
     assert_eq!(
-        suggest_category(&verge, &cats, None),
+        suggest_category(&verge, &cats, None, None),
         Some(4),
         "„Technik & IT“ passt"
     );
@@ -468,12 +468,15 @@ fn kategorie_vorschlagen() {
             "Phishing-Welle",
         ],
     );
-    assert_eq!(suggest_category(&blog, &cats, Some(4)), Some(1));
+    assert_eq!(suggest_category(&blog, &cats, None, Some(4)), Some(1));
     // Nichts passt: der Ersatz.
     let koch = make("https://koch.example/feed", "Kochrezepte", &["Risotto"]);
-    assert_eq!(suggest_category(&koch, &cats, Some(4)), Some(4));
+    assert_eq!(suggest_category(&koch, &cats, None, Some(4)), Some(4));
     // Passende Gruppe, aber keine solche Kategorie: der Ersatz.
-    assert_eq!(suggest_category(&decoder, &cats[..1], Some(1)), Some(1));
+    assert_eq!(
+        suggest_category(&decoder, &cats[..1], None, Some(1)),
+        Some(1)
+    );
 }
 
 #[test]
@@ -505,4 +508,100 @@ fn xml_bombe_und_fremde_entitaeten() {
             "javascript:/file: verworfen"
         );
     }
+}
+
+/// Like [`rss`], with a text of `text` in every entry.
+fn rss_text(title: &str, dates: &[i64], text: &str) -> Vec<u8> {
+    let items: String = dates
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let date = chrono::DateTime::from_timestamp(*d, 0).unwrap().to_rfc2822();
+            format!(
+                "<item><title>{title} {i}</title><guid>{title}-{i}</guid><pubDate>{date}</pubDate><description><![CDATA[{text}]]></description></item>"
+            )
+        })
+        .collect();
+    format!(r#"<?xml version="1.0"?><rss version="2.0"><channel><title>{title}</title>{items}</channel></rss>"#)
+        .into_bytes()
+}
+
+#[test]
+fn nebenfeeds_der_seite_erkannt() {
+    // Like winfuture.de: one news feed and many side feeds.
+    const PAGE: &str = r#"<html><head>
+        <link rel="alternate" type="application/rss+xml" title="WinFuture Neueste Videos" href="https://static.wf.example/feeds/WinFuture-Neueste-Videos-rss2.0.xml">
+        <link rel="alternate" type="application/rss+xml" title="WinFuture Neueste Screenshots" href="https://static.wf.example/feeds/WinFuture-Neueste-Screenshots-rss2.0.xml">
+        <link rel="alternate" type="application/rss+xml" title="WinFuture Top News" href="https://static.wf.example/feeds/WinFuture-Top-News-rss2.0.xml">
+        <link rel="alternate" type="application/rss+xml" title="WinFuture Downloads Top 20" href="https://static.wf.example/feeds/WinFuture-Downloads-Top-20-rss2.0.xml">
+        <link rel="alternate" type="application/rss+xml" title="WinFuture Kurzmeldungen" href="https://static.wf.example/feeds/WinFuture-Kurz-rss2.0.xml">
+        <link rel="alternate" type="application/rss+xml" title="WinFuture News" href="https://static.wf.example/feeds/WinFuture-News-rss2.0.xml">
+        </head></html>"#;
+    const TEXT: &str = "Apple will das grosse Update voraussichtlich am 14. Dezember veröffentlichen, mit neuen Funktionen.";
+    const GALLERY: &str = "(<a href=\"https://wf.example/screenshots/x-1.html\">Weiter lesen</a>)";
+    let net = Net::new(|u| {
+        let feed =
+            |t: &str, body: &str| Some((rss_text(t, &[NOW, NOW - 3600, NOW - 7200], body), None));
+        let (text, gallery) = (TEXT, GALLERY);
+        match u {
+            "https://wf.example/" => Some((PAGE.as_bytes().to_vec(), None)),
+            "https://static.wf.example/feeds/WinFuture-News-rss2.0.xml" => {
+                feed("WinFuture News", text)
+            }
+            "https://static.wf.example/feeds/WinFuture-Neueste-Videos-rss2.0.xml" => {
+                feed("WinFuture Neueste Videos", text)
+            }
+            "https://static.wf.example/feeds/WinFuture-Neueste-Screenshots-rss2.0.xml" => {
+                feed("WinFuture Neueste Screenshots", gallery)
+            }
+            "https://static.wf.example/feeds/WinFuture-Top-News-rss2.0.xml" => {
+                feed("WinFuture Top News", text)
+            }
+            "https://static.wf.example/feeds/WinFuture-Downloads-Top-20-rss2.0.xml" => {
+                feed("WinFuture Downloads Top 20", text)
+            }
+            // Entries without a word of text: only titles.
+            "https://static.wf.example/feeds/WinFuture-Kurz-rss2.0.xml" => {
+                feed("WinFuture Kurzmeldungen", gallery)
+            }
+            _ => None,
+        }
+    });
+    let site = net.discover("https://wf.example/").unwrap();
+    assert_eq!(titles(&site)[0], "WinFuture News");
+    let kind = |t: &str| side(site.feeds.iter().find(|f| f.title == t).unwrap());
+    assert_eq!(kind("WinFuture News"), None);
+    assert_eq!(kind("WinFuture Neueste Videos"), Some(Side::Videos));
+    assert_eq!(kind("WinFuture Neueste Screenshots"), Some(Side::Pictures));
+    assert_eq!(kind("WinFuture Top News"), Some(Side::Selection));
+    assert_eq!(kind("WinFuture Downloads Top 20"), Some(Side::Downloads));
+    assert_eq!(kind("WinFuture Kurzmeldungen"), Some(Side::TitleOnly));
+}
+
+#[test]
+fn gleiche_seite_gleiche_kategorie() {
+    assert!(same_site(
+        "https://static.winfuture.de/feeds/a.xml",
+        "https://winfuture.de/"
+    ));
+    assert!(same_site(
+        "https://www.heise.de/rss/heise.rdf",
+        "https://heise.de"
+    ));
+    assert!(!same_site("https://golem.de/", "https://heise.de/"));
+    let cats: Vec<(i64, String)> = vec![(1, "Security".into()), (4, "Technik".into())];
+    let found = Found {
+        url: "https://static.wf.example/feeds/WinFuture-Neueste-Videos-rss2.0.xml".into(),
+        title: "WinFuture Neueste Videos".into(),
+        origin: Origin::Page,
+        per_day: None,
+        feed: Parsed {
+            title: None,
+            language: None,
+            items: Vec::new(),
+        },
+    };
+    // A source of the site sits in Technik: the new feed goes there too.
+    assert_eq!(suggest_category(&found, &cats, Some(4), Some(1)), Some(4));
+    assert_eq!(suggest_category(&found, &cats, None, Some(1)), Some(1));
 }

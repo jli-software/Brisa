@@ -34,6 +34,9 @@ pub struct Fake {
     refuse: Vec<String>,
     truncate: Vec<String>,
     truncate_reading: Vec<String>,
+    /// Reading helps answered with something unusable, how many times.
+    garbage_reading: Vec<String>,
+    garbage_left: Mutex<usize>,
     busy_on_reading: bool,
     /// Counts like this provider (Codex: requests, no francs).
     kind: AiProvider,
@@ -155,6 +158,14 @@ impl Fake {
     /// in its reading version („Für dich“ is complete).
     pub fn truncate_reading(mut self, part: &str) -> Self {
         self.truncate_reading.push(part.to_lowercase());
+        self
+    }
+
+    /// The reading help of an article whose title contains `part` is
+    /// unusable (no JSON), the next `times` times it is asked.
+    pub fn garbage_reading(mut self, part: &str, times: usize) -> Self {
+        self.garbage_reading.push(part.to_lowercase());
+        self.garbage_left = Mutex::new(times);
         self
     }
 
@@ -462,7 +473,16 @@ impl Provider for Fake {
                 item.to_string()
             }
         };
-        let answer = if matches(&self.refuse) {
+        let garbage = task.kind == TaskKind::Reading
+            && matches(&self.garbage_reading)
+            && self.garbage_left.lock().is_ok_and(|mut left| {
+                let hit = *left > 0;
+                *left = left.saturating_sub(1);
+                hit
+            });
+        let answer = if garbage {
+            Answer::Text("Hier ist die Lesehilfe: leider kein JSON".into())
+        } else if matches(&self.refuse) {
             Answer::Refused(Some("cyber".into()))
         } else if matches(&self.truncate) {
             let cut: String = text.chars().take(text.chars().count() / 3).collect();

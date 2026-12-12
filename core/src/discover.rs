@@ -459,17 +459,111 @@ fn usual_paths(address: &str) -> Vec<Candidate> {
         .collect()
 }
 
-/// Best first: feeds with entries before empty ones, comment and podcast
-/// feeds last, else the directory's order, announced feeds, services,
+/// Best first: feeds with entries before empty ones, side feeds
+/// ([`side`]) last, else the directory's order, announced feeds, services,
 /// links and guesses.
 fn sort(feeds: &mut [Found]) {
-    fn side(f: &Found) -> bool {
-        let words = format!("{} {}", f.title, f.url).to_lowercase();
-        ["comment", "kommentar", "podcast", "audio"]
-            .iter()
-            .any(|w| words.contains(w))
+    feeds.sort_by_key(|f| (f.feed.items.is_empty(), side(f).is_some(), f.origin));
+}
+
+/// What makes a feed a side feed of its site: not the news itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Videos,
+    Pictures,
+    Downloads,
+    Comments,
+    Podcast,
+    /// „Top News“, „Downloads Top 20“, „Meistgelesen“: a pick from
+    /// another feed of the site.
+    Selection,
+    Deals,
+    /// The entries are only titles (see [`crate::detect::title_only`]).
+    TitleOnly,
+}
+
+impl Side {
+    /// Short name for the sheet („Videos“, „nur Titel“ …).
+    pub fn label(self) -> String {
+        match self {
+            Side::Videos => crate::t!("discover.side.videos"),
+            Side::Pictures => crate::t!("discover.side.pictures"),
+            Side::Downloads => crate::t!("discover.side.downloads"),
+            Side::Comments => crate::t!("discover.side.comments"),
+            Side::Podcast => crate::t!("discover.side.podcast"),
+            Side::Selection => crate::t!("discover.side.selection"),
+            Side::Deals => crate::t!("discover.side.deals"),
+            Side::TitleOnly => crate::t!("discover.side.title_only"),
+        }
+        .to_string()
     }
-    feeds.sort_by_key(|f| (f.feed.items.is_empty(), side(f), f.origin));
+}
+
+/// A feed of the site that is not its news: videos, picture galleries,
+/// downloads, comments, podcasts, top lists, deals – by the words of its
+/// title and address –, or one whose entries are only titles. A feed the
+/// user typed or one of a service (a YouTube channel is videos) is what
+/// they asked for: only „nur Titel“ counts there.
+pub fn side(found: &Found) -> Option<Side> {
+    if !matches!(found.origin, Origin::Typed | Origin::Service) {
+        let words = format!("{} {}", found.title, found.url).to_lowercase();
+        let tokens: Vec<&str> = words
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let starts = |list: &[&str]| tokens.iter().any(|t| list.iter().any(|w| t.starts_with(w)));
+        let is = |list: &[&str]| tokens.iter().any(|t| list.contains(t));
+        let kind = if starts(&["comment", "kommentar"]) {
+            Some(Side::Comments)
+        } else if starts(&["podcast", "audio"]) {
+            Some(Side::Podcast)
+        } else if starts(&["video"]) {
+            Some(Side::Videos)
+        } else if starts(&[
+            "screenshot",
+            "bilder",
+            "galerie",
+            "gallery",
+            "galleries",
+            "foto",
+            "photo",
+            "infografik",
+        ]) {
+            Some(Side::Pictures)
+        } else if starts(&["download"]) {
+            Some(Side::Downloads)
+        } else if is(&["top", "charts", "popular", "beliebt", "beliebteste"])
+            || starts(&["meistgelesen", "bestenliste"])
+            || words.contains("most read")
+            || words.contains("most-read")
+        {
+            Some(Side::Selection)
+        } else if starts(&[
+            "deal",
+            "angebot",
+            "schnäppchen",
+            "gutschein",
+            "preisvergleich",
+        ]) {
+            Some(Side::Deals)
+        } else {
+            None
+        };
+        if kind.is_some() {
+            return kind;
+        }
+    }
+    title_only(found).then_some(Side::TitleOnly)
+}
+
+/// Most entries (at least 3, four of five) are only titles.
+fn title_only(found: &Found) -> bool {
+    let items = &found.feed.items;
+    let thin = items
+        .iter()
+        .filter(|i| crate::detect::title_only(&i.title, &i.content))
+        .count();
+    items.len() >= 3 && thin * 5 >= items.len() * 4
 }
 
 fn found(url: String, link_title: Option<String>, origin: Origin, feed: Parsed, now: i64) -> Found {
@@ -647,10 +741,13 @@ fn names_for(group: Group) -> &'static [&'static str] {
 }
 
 /// The category a new feed should go to: the one whose name fits its
-/// [`group`], else `fallback`. Only a suggestion; the user may change it.
+/// group in the [`directory`], else the category of a source of the same
+/// site (`same_site`), else the one whose name fits its [`group`], else
+/// `fallback`. Only a suggestion; the user may change it.
 pub fn suggest_category(
     found: &Found,
     categories: &[(i64, String)],
+    same_site: Option<i64>,
     fallback: Option<i64>,
 ) -> Option<i64> {
     let fits = |group: Group| {
@@ -662,7 +759,28 @@ pub fn suggest_category(
                 .then_some(*id)
         })
     };
-    group(found).and_then(fits).or(fallback)
+    directory::group_of(&found.url)
+        .and_then(fits)
+        .or(same_site)
+        .or_else(|| group(found).and_then(fits))
+        .or(fallback)
+}
+
+/// The host of a feed or page without `www.`: feeds of one site share it
+/// (`static.winfuture.de` and `winfuture.de` do not, see [`same_site`]).
+pub fn site_of(url: &str) -> String {
+    host_of(url).trim_start_matches("www.").to_string()
+}
+
+/// Two addresses belong to the same site: the same host, or one host ends
+/// in the other's last two labels (`static.winfuture.de`, `winfuture.de`).
+pub fn same_site(a: &str, b: &str) -> bool {
+    fn base(host: &str) -> String {
+        let labels: Vec<&str> = host.split('.').collect();
+        labels[labels.len().saturating_sub(2)..].join(".")
+    }
+    let (a, b) = (site_of(a), site_of(b));
+    !a.is_empty() && base(&a) == base(&b)
 }
 
 /// „Hinzufügen“: stores the found source in `category_id` under `title`

@@ -329,6 +329,15 @@ struct Choice {
     known: bool,
 }
 
+/// What „Quellen verwalten“ shows per source besides its state.
+#[derive(Default)]
+struct SourceStats {
+    /// Articles of the last 7 days.
+    per_week: std::collections::HashMap<i64, usize>,
+    /// Sources that give only titles (`Db::title_only_sources`).
+    title_only: std::collections::HashSet<i64>,
+}
+
 /// Entries per day from which a feed counts as a flood („viel“).
 const FLOOD_PER_DAY: f64 = 40.0;
 
@@ -584,7 +593,8 @@ impl AddSourceView {
     fn checked(&mut self, result: Result<discover::Site, String>, cx: &mut Context<Self>) {
         self.probe = match result {
             Ok(site) => {
-                let (categories, fallback, known) = self
+                let address = site.address.clone();
+                let (categories, fallback, known, same_site) = self
                     .brisa
                     .read_with(cx, |b, _| {
                         let categories: Vec<(i64, String)> = b
@@ -594,7 +604,13 @@ impl AddSourceView {
                             .collect();
                         let known: Vec<String> =
                             b.sources.iter().map(|s| same_feed(&s.url)).collect();
-                        (categories, b.default_category(), known)
+                        // A source of this site already there: its category.
+                        let same_site = b
+                            .sources
+                            .iter()
+                            .find(|s| discover::same_site(&s.url, &address))
+                            .map(|s| s.category_id);
+                        (categories, b.default_category(), known, same_site)
                     })
                     .unwrap_or_default();
                 self.choices = site
@@ -602,18 +618,16 @@ impl AddSourceView {
                     .iter()
                     .map(|found| Choice {
                         on: false,
-                        category: discover::suggest_category(found, &categories, fallback),
+                        category: discover::suggest_category(
+                            found,
+                            &categories,
+                            same_site,
+                            fallback,
+                        ),
                         known: known.contains(&same_feed(&found.url)),
                     })
                     .collect();
-                // The best new feed is ticked, the others wait; a flood
-                // only when there is nothing else.
-                let new = |flood: bool| {
-                    site.feeds.iter().zip(&self.choices).position(|(f, c)| {
-                        !c.known && flood == f.per_day.is_some_and(|d| d >= FLOOD_PER_DAY)
-                    })
-                };
-                if let Some(ix) = new(false).or_else(|| new(true)) {
+                if let Some(ix) = preselect(&site.feeds, &self.choices) {
                     self.choices[ix].on = true;
                 }
                 Probe::Found(Box::new(site))
@@ -678,6 +692,28 @@ impl AddSourceView {
             cx.notify();
         }
     }
+}
+
+/// The feed ticked for the user: the best news feed of the site, never a
+/// side feed (videos, galleries, downloads, top lists, only titles), a
+/// flood only when there is nothing else – and nothing when a feed of the
+/// site is already a source (the user ticks what is missing). A feed they
+/// typed themselves is ticked as long as it is new.
+fn preselect(feeds: &[Found], choices: &[Choice]) -> Option<usize> {
+    if choices.iter().any(|c| c.known) {
+        return None;
+    }
+    if let [found] = feeds
+        && found.origin == discover::Origin::Typed
+    {
+        return Some(0);
+    }
+    let pick = |flood: bool| {
+        feeds.iter().position(|f| {
+            discover::side(f).is_none() && flood == f.per_day.is_some_and(|d| d >= FLOOD_PER_DAY)
+        })
+    };
+    pick(false).or_else(|| pick(true))
 }
 
 /// A feed address without scheme, `www.` and closing slash: `http://x/feed/`
@@ -842,6 +878,7 @@ impl AddSourceView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let flood = found.per_day.is_some_and(|d| d >= FLOOD_PER_DAY);
+        let side = discover::side(found);
         let rate = rate_label(found.per_day);
         let position = choice
             .category
@@ -937,6 +974,16 @@ impl AddSourceView {
                         theme.muted_foreground
                     })
                     .when(flood, |d| d.child(Icon::new(Ph::Warning).size(px(12.))))
+                    .when_some(side.filter(|_| !choice.known), |d, side| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("add-source-side-{ix}"))
+                                .px_1p5()
+                                .rounded(px(4.))
+                                .bg(theme.muted)
+                                .child(side.label()),
+                        )
+                    })
                     .child(if choice.known {
                         t!("manage.already_there").to_string()
                     } else {
@@ -1398,12 +1445,20 @@ impl Render for ManageView {
             });
         }
         let now = brisa_core::now();
-        let Ok((categories, sources, per_week)) = self.brisa.read_with(cx, |b, _| {
+        let Ok((categories, sources, stats)) = self.brisa.read_with(cx, |b, _| {
             let per_week =
                 b.db.as_ref()
                     .and_then(|db| db.articles_per_week(now).ok())
                     .unwrap_or_default();
-            (b.categories.clone(), b.sources.clone(), per_week)
+            let thin =
+                b.db.as_ref()
+                    .and_then(|db| db.title_only_sources().ok())
+                    .unwrap_or_default();
+            let stats = SourceStats {
+                per_week,
+                title_only: thin,
+            };
+            (b.categories.clone(), b.sources.clone(), stats)
         }) else {
             return div();
         };
@@ -1413,7 +1468,7 @@ impl Render for ManageView {
             .filter(|id| categories.iter().any(|c| c.id == *id))
             .or_else(|| categories.first().map(|c| c.id));
         let left = self.render_categories(&categories, &sources, selected, cx);
-        let right = self.render_sources(&categories, &sources, &per_week, selected, now, cx);
+        let right = self.render_sources(&categories, &sources, &stats, selected, now, cx);
         div()
             .debug_selector(|| "manage".into())
             .h(px(540.))
@@ -1570,7 +1625,7 @@ impl ManageView {
         &self,
         categories: &[brisa_core::db::Category],
         sources: &[brisa_core::db::Source],
-        per_week: &std::collections::HashMap<i64, usize>,
+        stats: &SourceStats,
         selected: Option<i64>,
         now: i64,
         cx: &mut Context<Self>,
@@ -1601,7 +1656,7 @@ impl ManageView {
         let last = categories.len().saturating_sub(1);
         let own: Vec<&brisa_core::db::Source> =
             sources.iter().filter(|s| s.category_id == id).collect();
-        let week: usize = own.iter().filter_map(|s| per_week.get(&s.id)).sum();
+        let week: usize = own.iter().filter_map(|s| stats.per_week.get(&s.id)).sum();
         let header = match &self.edit {
             Edit::Category { id: editing, name } if *editing == id => div()
                 .flex()
@@ -1665,7 +1720,11 @@ impl ManageView {
         let color = crate::theme::category_color(position, cx);
         let tiles: Vec<AnyElement> = own
             .iter()
-            .map(|source| self.tile(source, per_week.get(&source.id).copied(), color, now, cx))
+            .map(|source| {
+                let week = stats.per_week.get(&source.id).copied();
+                let title_only = stats.title_only.contains(&source.id);
+                self.tile(source, week, title_only, color, now, cx)
+            })
             .collect();
         let empty = tiles.is_empty();
         let mut panel: Option<AnyElement> = self.edit_panel(categories, sources, cx);
@@ -1735,6 +1794,7 @@ impl ManageView {
         &self,
         source: &brisa_core::db::Source,
         week: Option<usize>,
+        title_only: bool,
         color: Hsla,
         now: i64,
         cx: &mut Context<Self>,
@@ -1747,8 +1807,14 @@ impl ManageView {
             .unwrap_or_else(|_| div().into_any_element());
         let editing = matches!(&self.edit, Edit::Source { id, .. } if *id == sid)
             || matches!(&self.edit, Edit::DeleteSource { id, .. } if *id == sid);
-        let (dot, state) = health(source, now, &theme);
+        let (mut dot, mut state) = health(source, now, &theme);
         let mut line = t!("manage.per_week_short", n = week.unwrap_or(0)).to_string();
+        // Only titles, no text (a gallery or video feed): yellow, said why.
+        if title_only && source.last_error.is_none() {
+            dot = theme.warning;
+            state = t!("manage.state_title_only").into();
+            line = format!("{line} · {}", t!("discover.side.title_only"));
+        }
         if let Some(m) = source.interval_min {
             line = format!("{line} · {}", interval_label(m));
         }
