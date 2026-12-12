@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Settings: the update line no longer runs under „Nach Updates suchen“ –
+  the version is the name, the state a small line below it.
+
 ## 0.17.0 – 2026-12-12
 
 Walls: a calm front page, endless categories, news behind a pill.
