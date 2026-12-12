@@ -103,9 +103,9 @@ fn zu_wenig_in_einer_kategorie_fuellen_die_anderen() {
 }
 
 #[test]
-fn das_groesste_zuerst() {
+fn neueste_zuerst_das_wichtigste_gross() {
     let mut rows = many();
-    // Ein ⭐ Neues Modell von gestern und ein 🔴, sonst nur Frische.
+    // Ein ⭐ Neues Modell von vor 10 Stunden und ein 🔴, sonst nur Frische.
     rows[40].important = true;
     rows[40].marks = vec![Mark::NewModel];
     rows[10].rating = Some(Rating::Critical);
@@ -114,12 +114,31 @@ fn das_groesste_zuerst() {
         rows[top.picks[0].row].id, rows[40].id,
         "⭐ Neues Modell gross"
     );
-    assert_eq!(rows[top.picks[1].row].id, rows[10].id);
-    // Gelesenes sinkt.
-    let mut read = many();
-    read[0].read = true;
+    // Dahinter streng nach Zeit, neueste zuerst.
+    let times: Vec<i64> = top.picks[1..]
+        .iter()
+        .map(|p| rows[p.row].published)
+        .collect();
+    assert!(times.windows(2).all(|w| w[0] >= w[1]), "{times:?}");
+    assert_eq!(NOW - rows[top.picks[1].row].published, 0);
+    // Gelesen: weg von oben, an seinem Platz in der Zeit.
+    let mut read = rows.clone();
+    read[40].read = true;
     let t = super::top(&read, NOW, &MixSettings::default());
-    assert_ne!(read[t.picks[0].row].id, read[0].id);
+    assert_eq!(read[t.picks[0].row].id, read[10].id, "nun das 🔴");
+    let at = t.picks.iter().position(|p| read[p.row].id == read[40].id);
+    let before = t.picks[1..]
+        .iter()
+        .take_while(|p| (read[p.row].published, read[p.row].id) > (read[40].published, read[40].id))
+        .count();
+    assert_eq!(at, Some(before + 1), "gelesen an seinem Zeitplatz");
+    // Älter als 12 Stunden: nicht mehr gross, die neueste ist es.
+    let mut old = many();
+    old[45].important = true;
+    old[45].marks = vec![Mark::NewModel];
+    let t = super::top(&old, NOW, &MixSettings::default());
+    assert_ne!(old[t.picks[0].row].id, old[45].id);
+    assert_eq!(NOW - old[t.picks[0].row].published, 0, "die neueste gross");
 }
 
 #[test]
@@ -553,11 +572,12 @@ fn start_mischt_neu_wenn_die_ki_die_wand_einordnet() {
     let mut hold = Hold::new(NOW, &mix);
     hold.settle(&rows);
     let before = ids(&rows, &top_frozen(&rows, &mut hold));
-    // Die KI ordnet alle ein; einer ist ⭐ wichtig.
+    // Die KI ordnet alle ein; einer weiter hinten (unter 12 Stunden) ist
+    // ⭐ wichtig.
     for r in &mut rows {
         r.rated = true;
     }
-    let star = *before.last().unwrap();
+    let star = before[5];
     rows.iter_mut().find(|r| r.id == star).unwrap().important = true;
     let after = ids(&rows, &top_frozen(&rows, &mut hold));
     assert_eq!(after[0], star, "nach der Einordnung oben");

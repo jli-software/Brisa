@@ -27,7 +27,8 @@ use crate::topic::Topic;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Space {
     /// „Start“ (until 0.16 „Das Wichtigste“): everything fresh of the
-    /// last two days, each source at least once, the biggest first.
+    /// last two days, each source at least once; newest first, the most
+    /// important unread one of the last 12 hours big in front (0.17.2).
     #[default]
     Top,
     /// „Leicht“: short lines, no red.
@@ -44,6 +45,9 @@ pub const MIN_TILES: u32 = 4;
 pub const MAX_TILES: u32 = 150;
 /// „Start“ shows only this fresh: nothing older than two days (stage 21).
 pub const TOP_WINDOW_SECS: i64 = 48 * 3600;
+/// The big tile of „Start“ is the most important unread one this fresh
+/// (0.17.2); none: the newest.
+pub const BIG_SECS: i64 = 12 * 3600;
 /// A vulnerability is „brisant und neu“ (red frame) this long.
 pub const ALARM_SECS: i64 = 48 * 3600;
 
@@ -449,7 +453,7 @@ impl Pick {
 /// „Start“.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Top {
-    /// The biggest first.
+    /// The big tile first, then newest first (see [`top_held`]).
     pub picks: Vec<Pick>,
     /// Articles of the last two days („60 von 212“).
     pub of: usize,
@@ -532,7 +536,8 @@ fn group(rows: &[ArticleRow], members: &[usize], merge: bool) -> Vec<Pick> {
 /// „Start“ from `rows`: [`MixSettings::tiles`] tiles of the last two
 /// days, each category its share by „wie viel davon“ (largest quotient,
 /// like seats in a parliament), within a category the best first; then
-/// the biggest first. Categories with fewer good articles leave their
+/// newest first, the most important unread one of the last
+/// [`BIG_SECS`] in front (the big tile). Categories with fewer good articles leave their
 /// seats to the others. The sources take turns: first every source with
 /// something fresh gets a tile, then (with [`MixSettings::two_per_source`])
 /// a second one, and so on – a quiet Linux feed is there as much as the
@@ -625,12 +630,29 @@ pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
         taken[q] += 1;
         picks.push(pick);
     }
+    // Newest first (0.17.2, Jonas: „zuoberst die neuesten“); the big tile
+    // in front: the most important unread one of the last 12 hours, else
+    // the newest. Read means away from the top: once read it stands at its
+    // time like any other (from the next mixing; the wall holds still).
     picks.sort_by_key(|p| {
         (
-            std::cmp::Reverse(scores[p.row]),
             std::cmp::Reverse(rows[p.row].published),
+            std::cmp::Reverse(rows[p.row].id),
         )
     });
+    let big = picks
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            let row = &rows[p.row];
+            (!row.read || hold.holds(row.id)) && now - row.published <= BIG_SECS
+        })
+        .max_by_key(|&(ix, p)| (scores[p.row], std::cmp::Reverse(ix)))
+        .map(|(ix, _)| ix);
+    if let Some(ix) = big {
+        let pick = picks.remove(ix);
+        picks.insert(0, pick);
+    }
     Top { picks, of }
 }
 

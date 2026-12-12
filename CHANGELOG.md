@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.2 – 2026-12-12
+
+- **„Start“ shows the newest first.** Which tiles come stays as mixed;
+  they now run from new to old. The big tile in front is the most
+  important story you have not read yet, at most 12 hours old – none: the
+  newest. Once read, a story leaves the top at the next mixing and stands
+  at its time like any other; while you look nothing moves.
+
 ## 0.17.1 – 2026-12-12
 
 Feeds that are not news stay out, and the reading help gets a second try.
