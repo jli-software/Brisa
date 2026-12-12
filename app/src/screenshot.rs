@@ -10,7 +10,9 @@
 //! the original instead of the reading version, `BRISA_SHOT_SCROLL=<px>`
 //! scrolls the reader down, `BRISA_SHOT_SETTINGS=1`
 //! opens the settings (`allgemein`, `radar`, `ki`, `kategorien`, `weiterfragen`, `sync`: that page;
-//! `BRISA_SHOT_STYLE=<category>` switches its style there, unsaved),
+//! `BRISA_SHOT_STYLE=<category>` switches its style there, unsaved;
+//! `BRISA_SHOT_UPDATE=<version>`: that update counts as installed,
+//! `BRISA_SHOT_SETTINGS_END=1`: the page scrolled to its end),
 //! `BRISA_SHOT_SEARCH=<words>` searches, `BRISA_SHOT_ASK=1` opens the
 //! menu of „Weiterfragen“ (`=<target>`: with that target chosen), `BRISA_SHOT_DIALOG=palette`
 //! opens the command palette (`verwalten`: „Quellen verwalten“, `quelle`:
@@ -237,6 +239,9 @@ pub fn after_open(
                 })?;
             }
             wait_for_sync(&brisa, cx).await;
+            if let Ok(version) = std::env::var("BRISA_SHOT_UPDATE") {
+                brisa.update(cx, |this, _| this.update.installed = Some(version));
+            }
             if std::env::var_os("BRISA_SHOT_SETTINGS").is_some() {
                 cx.update_window(window, |_, window, cx| {
                     brisa.update(cx, |this, cx| this.open_settings(window, cx))

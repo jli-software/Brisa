@@ -259,6 +259,13 @@ impl Brisa {
             view.update(cx, |v, cx| v.show_page(page, cx));
         }
         #[cfg(feature = "screenshot")]
+        if std::env::var_os("BRISA_SHOT_SETTINGS_END").is_some() {
+            // Screenshot: the page scrolled to its end.
+            view.update(cx, |v, _| {
+                v.scroll.set_offset(gpui_kit::point(px(0.), px(-5000.)))
+            });
+        }
+        #[cfg(feature = "screenshot")]
         if std::env::var_os("BRISA_SHOT_SYNC").is_some() {
             // Screenshot: the page „Sync“.
             view.update(cx, |v, cx| v.show_page(Page::Sync, cx));
@@ -1071,11 +1078,12 @@ impl RenderOnce for Line {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(label)
+                                .min_w_0()
+                                .child(div().min_w_0().child(label))
                                 .when_some(self.tip, |d, (id, tip)| d.child(info(id, tip))),
                         )
                         .when_some(self.sub, |d, sub| {
-                            d.child(div().text_xs().text_color(muted).child(sub))
+                            d.child(div().min_w_0().text_xs().text_color(muted).child(sub))
                         }),
                 )
                 .children(
@@ -1292,7 +1300,18 @@ impl SettingsView {
                         .line(
                             div()
                                 .debug_selector(|| "settings-update-line".into())
-                                .child(line(update_line).control(update_button)),
+                                .child({
+                                    // „Brisa 0.16.0“ as the name, the state below.
+                                    let (name, state) = update_line
+                                        .split_once(" · ")
+                                        .map(|(n, s)| (n.to_string(), Some(s.to_string())))
+                                        .unwrap_or((update_line.to_string(), None));
+                                    let l = line(name).control(update_button);
+                                    match state {
+                                        Some(s) => l.sub(s),
+                                        None => l,
+                                    }
+                                }),
                         ),
                 ),
             )
