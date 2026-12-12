@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.16.0 – 2026-12-12
+
+Sorting: every article in the right place, „Betrifft dich“ only when it does.
+
+- **The AI chooses the category** of every article in the same request as
+  its rating (no extra cost): a download, a tip, a guide or an offer from a
+  feed filed under security lands under news; a vulnerability from a news
+  feed under security. The source's category stays the fallback (no AI,
+  an unknown name, a deleted category). Lists, spaces, counts and the
+  wall all use the chosen category; the reader still names the source.
+- **„Betrifft dich“ only for real security news:** the safety net lifts a
+  product from „Produkte“ (or a word from „Stichwörter“) only in a title
+  that also speaks of security – a vulnerability, an attack, a patch, a
+  CVE. „Start11 Download – Startmenü von Windows 11 anpassen“ is no longer
+  🟡 „Betrifft dich: Windows 11“. The AI is told the same: a product name
+  alone is never enough.
+- **New in „Radar“: „Firmen“** – service providers, partners and makers you
+  depend on. A security incident at one of them (hacked, data leaked, an
+  outage) is 🔴 and goes to Dringend, from the AI and from the safety net.
+- **Short titles of urgent items say what happened** („Exchange: Lücke
+  wird aktiv ausgenutzt“, not „Exchange-Update“).
+- **Significance 1–3** for every article from the AI; in the mix 2 adds
+  25 points and 3 adds 50, so big news rises above small news of the same
+  rating.
+- Old articles keep their rating; „Neu einstufen“ (settings, KI) sorts the
+  last 7 days again, with a cost estimate first.
+- Category and significance travel through the sync folder. Database
+  schema 9 (`ai_category_id`, `significance`), migrated on start.
+- The cost estimate counts a little more output per packet (3000 instead
+  of 2500 tokens), for the two new fields.
+
 ## 0.15.0 – 2026-12-12
 
 Settings: always fit, clear names, one look.

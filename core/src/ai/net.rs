@@ -150,12 +150,10 @@ fn scan<'a>(title: &str, watch: &'a Watch) -> Option<(Rating, &'a str)> {
     {
         return Some((Rating::Critical, c));
     }
-    if !about_security(title) {
-        return None;
-    }
-    hit(title, &watch.products)
-        .or(company)
-        .map(|p| (Rating::Relevant, p))
+    // The name first: most titles name nothing on the list, and then the
+    // longer look for security words is not needed.
+    let name = hit(title, &watch.products).or(company)?;
+    about_security(title).then_some((Rating::Relevant, name))
 }
 
 /// The rating to show: the AI's, raised by the net in the original or the

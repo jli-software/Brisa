@@ -223,8 +223,8 @@ Enter the key in the settings (Ctrl+,); it lives only in the system keyring
 gnome-keyring or KeePassXC with Secret Service integration; entry „Brisa“).
 Without a keyring (e.g. a bare sway session) the settings say so and Brisa
 runs without AI. Without a key Brisa works as
-before, and articles naming a product from your radar („Produkte“) are still
-marked.
+before, and security articles naming a product from your radar
+(„Produkte“) in a title about security are still marked.
 
 - Every **category** has a style (settings, „Kategorien“): **Sicherheit**
   (default for Security and Microsoft) or **News** (default for KI and new
@@ -232,7 +232,12 @@ marked.
   KI). Changing the style never re-prepares silently: Brisa asks above the
   list, with an estimate of the cost.
 - The **overview** rates every article of the last 7 days: a title in the
-  target language (see Language) and one sentence why. Sicherheit: 🔴 critical · 🟡 relevant · ⚪ info by
+  target language (see Language) and one sentence why. It also **puts the
+  article into the category that fits**, whatever category its source sits
+  in: a download or a tip from a security feed lands under news, a
+  vulnerability from a news feed under security (the source's category
+  stays the fallback). And it gives each article a **significance** 1–3
+  that lifts it in the mix. Sicherheit: 🔴 critical · 🟡 relevant · ⚪ info by
   your radar. News: ⭐ important or not, on the merits, and up to two
   marks (Neues Modell, Neue Funktion, Forschung, Sicherheit, Firmen & Geld,
   Recht).
@@ -245,9 +250,16 @@ marked.
   text. `t` switches between it and the original. Articles in the target
   language are only assessed, not translated (when a feed names no language, Brisa
   recognises it).
+- **Safety net:** a product from „Produkte“ in a title **about security**
+  (a vulnerability, an attack, a patch, a CVE …) lifts the article to at
+  least 🟡, whatever the AI says. A product name alone is not enough: „Start
+  menu tool for Windows 11“ is no reason to worry.
+- **Firmen** (settings, „Radar“): service providers, partners and makers you
+  depend on. A security incident at one of them (hacked, data leaked, an
+  outage) is 🔴 and lands in Dringend.
 - **Stichwörter** (settings, „Radar“): a word from this list
-  in a title lifts a security article to at least 🟡, like a product – but
-  the list stays on your computer and never goes to the AI.
+  in a title about security lifts a security article to at least 🟡, like a
+  product – but the list stays on your computer and never goes to the AI.
 - **„Nur Betroffenes zeigen“** (per category, „Kategorien“): rated ⚪
   articles of that category fold into one line above the list; one click
   shows them.
@@ -257,7 +269,7 @@ marked.
   up; the settings (KI) show the cost of the month. The status line names
   the AI only when it needs a hand (no key, an error).
 
-Your radar („Produkte“, „Brisant“) and the title and text of the articles (up to 15 000
+Your radar („Produkte“, „Firmen“, „Brisant“), the names of your categories and the title and text of the articles (up to 15 000
 characters) go to the provider (Anthropic or OpenAI) with every request: do
 not enter internal server names, IP addresses or personal data.
 
@@ -309,8 +321,8 @@ and send it yourself.
 **What goes along:** your question, the title and the link (the AI fetches
 the article itself). With „Text mitgeben“ (settings, off by default) also
 the reading version, cut to at most 6 000 characters and to what fits a
-safe address (8 KB). **Never** your radar („Produkte“, „Brisant“,
-„Stichwörter“).
+safe address (8 KB). **Never** your radar („Produkte“, „Firmen“,
+„Brisant“, „Stichwörter“).
 
 ## Auf mehreren Geräten (sync folder)
 
@@ -436,8 +448,9 @@ OPML file is read up to 5 MB and 2000 feeds, web addresses only.
 Article text sent to the AI is untrusted too: it goes in marked blocks, the
 AI has no tools, and its answer must match a JSON schema and is checked
 again before anything is stored. The reading version is shown as
-plain text with the reader's own marks, never as HTML. A manipulated rating cannot hide an
-article that names one of your products (safety net). The API key is only
+plain text with the reader's own marks, never as HTML. A manipulated rating cannot hide a
+security article that names one of your products or companies (safety
+net). The API key is only
 in the system keyring, never in `settings.toml`, the database, a log or an
 error message. The Codex sign-in stays in Codex' own `auth.json`; Brisa
 only reads it and renews it in place (see AI).
