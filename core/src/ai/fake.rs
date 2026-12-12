@@ -2,7 +2,8 @@
 //! articles out of the request and invents plausible answers.
 //!
 //! The overview chooses the category (stage 20): a download, tip or guide
-//! from a source in a security category goes to the first news category,
+//! from a source in a security category goes to the first news category
+//! not about AI,
 //! a security title from a news source to the first security category,
 //! everything else stays in its source's; the significance is 3 for 🔴 and
 //! ⭐, 2 for 🟡, else 1.
@@ -316,8 +317,17 @@ impl Fake {
     /// The category for `a` and its style: see the module documentation.
     fn choose(a: &Seen, style: Style, choices: &[(String, Style)]) -> (String, Style) {
         let lower = a.title.to_lowercase();
-        let first = |want: Style| choices.iter().find(|(_, s)| *s == want).cloned();
-        let moved = if style == Style::Security && LIGHT.iter().any(|w| lower.contains(w)) {
+        // The first category of that style; for news one that is not about
+        // AI if there is one (a download is no AI news).
+        let first = |want: Style| {
+            let of_style = || choices.iter().filter(|(_, s)| *s == want);
+            of_style()
+                .find(|(name, _)| topic::from_category(name) != topic::Topic::Ai)
+                .or_else(|| of_style().next())
+                .cloned()
+        };
+        let light = LIGHT.iter().any(|w| lower.contains(w));
+        let moved = if style == Style::Security && light && !super::net::about_security(&a.title) {
             first(Style::News)
         } else if style == Style::News && super::net::about_security(&a.title) {
             first(Style::Security)
@@ -351,7 +361,7 @@ impl Fake {
             "title_de": a.title,
             "short_de": short_of(&a.title),
             "gist_de": gist_of(a, de),
-            "topic": topic::topic(&a.title, &a.category).key(),
+            "topic": topic::topic(&a.title, &category).key(),
         });
         let mut out = base;
         if style == Style::News {
