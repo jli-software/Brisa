@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.17.0 – 2026-12-12
+
+Walls: a calm front page, endless categories, news behind a pill.
+
+- **„Start“ instead of „Wichtigste“** (English „Home“): everything fresh of
+  the **last two days** and nothing older – if little is new, the wall is
+  shorter. **Every source with something fresh is there**, a quiet Linux
+  feed as much as the loud security one; importance decides size and
+  order, not whether a story is in. **60 tiles** by default, the slider
+  goes up to **150**. The end line points to the categories for older news.
+- **„Quellen abwechseln“** replaces „Höchstens 2 pro Quelle“: every source
+  gets a tile before any gets a second one, and so on. Off: after each
+  source's first tile, the best fill the rest.
+- **A category is an endless wall:** strictly by time, newest first, a line
+  per day („Heute“, „Gestern“, „Donnerstag“), no bundles per source, read
+  ones stay where they are.
+- **The red frame only for what is brisant and new:** a security category,
+  the story concerns you or is exploited, and it is younger than 48 hours.
+  Older ones keep the small „● ausgenutzt“.
+- **„Dringend“ is a wall of tiles** like „Start“ (with or without a
+  picture); the line about exploited vulnerabilities elsewhere stays below.
+- **The wall never moves by itself:** Brisa fetches in the background
+  (now **every 5 minutes** by default) and the pill „7 neue – zeigen“
+  counts what came in; a click or `r` mixes it in. The AI rating a story
+  afterwards moves nothing either. „Jetzt abrufen“ and Ctrl+R show the new
+  stories at once; an empty wall fills at once.
+
 ## 0.16.0 – 2026-12-12
 
 Sorting: every article in the right place, „Betrifft dich“ only when it does.

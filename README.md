@@ -6,7 +6,8 @@ with the JavaScript framework of the same name.
 
 ![Brisa](docs/screenshot.png)
 
-- Spaces to browse: **Wichtigste** (the top stories, mixed from the AI ratings, the biggest one big – how many and how much of what is yours to set), **Leicht** (one short line per story), **Dringend** (only what concerns you), and one per category – as a wall of tiles, cards with the reader beside them, or one at a time (focus); floods of one source bundled, a priority per source
+- Spaces to browse: **Start** (everything fresh of the last two days, every source there, mixed from the AI ratings, the biggest one big – how many and how much of what is yours to set), **Leicht** (one short line per story), **Dringend** (only what concerns you, as tiles), and one per category (an endless wall, newest first, a line per day) – as a wall of tiles, cards with the reader beside them, or one at a time (focus); a priority per source
+- Calm walls: Brisa fetches in the background, but the wall never moves by itself – new stories wait behind „7 neue – zeigen“ (click or `r`); read ones stay where they are
 - A click on a tile opens the article as a card over the wall: picture, the AI's summary, whether it concerns you, the links from the article and the text the feed gives; ← → page through the wall, Esc or a click beside goes back to the same place. Read stories stay where they are (pale, with a check mark) until something new comes in
 - Your own sources in your own categories: paste a site's address and Brisa finds all its feeds (RSS, Atom, JSON Feed; also YouTube, GitHub, Reddit, Mastodon, Bluesky, Substack, Medium), tick the ones you want; manage them as tiles with their state, OPML import and export (or drop the file on the window)
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
@@ -197,7 +198,7 @@ One SQLite file, `brisa.db`, the image cache `bilder/`, `settings.toml`
 | Linux   | `~/.local/share/brisa`                  |
 | macOS   | `~/Library/Application Support/Brisa`   |
 
-Brisa fetches every 15 minutes (per source: 5, 30, 60 or 360 minutes,
+Brisa fetches every 5 minutes (per source: 5, 30, 60 or 360 minutes,
 „Quellen verwalten“) and asks with ETag/Last-Modified, so an unchanged feed
 costs almost nothing. A new source marks entries older than 3 days as
 read; articles older than 60 days are deleted with their AI result and
@@ -371,7 +372,8 @@ this device and leaves the files. Without a sync folder nothing changes.
 
 | Key                | Action                       |
 |--------------------|------------------------------|
-| Ctrl+R, F5         | Refresh everything (due sources also every 15 min) |
+| Ctrl+R, F5         | Refresh everything and show what came (due sources also every 5 min) |
+| r                  | Show the new stories („N neue – zeigen“) |
 | j / ↓, k / ↑       | Next / previous article      |
 | → / ←              | On the wall: next / previous card |
 | m                  | Toggle read / unread         |

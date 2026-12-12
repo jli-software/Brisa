@@ -215,14 +215,19 @@ fn leser_aufgeraeumt_mit_links_in_beiden_groessen(cx: &mut TestAppContext) {
         assert_eq!(links[0].url, "https://msrc.example/adv");
         assert_eq!(links[0].label.as_deref(), Some("Details im Advisory"));
     });
-    // Leicht/Dringend: der Leser daneben, gleich aufgebaut.
+    // Dringend ist seit Etappe 21 eine Wand: auch dort die Karte.
     cx.simulate_keystrokes("escape");
     click(cx, "space-urgent");
-    click(cx, "urgent-title-0");
-    assert!(cx.debug_bounds("card").is_none(), "keine Karte in Dringend");
+    click(cx, "tile-title-0");
+    assert!(cx.debug_bounds("card").is_some(), "Karte in Dringend");
+    assert!(cx.debug_bounds("reader-links").is_some());
+    // Leicht: der Leser daneben, gleich aufgebaut.
+    cx.simulate_keystrokes("escape");
+    click(cx, "space-light");
+    click(cx, "light-title-0");
+    assert!(cx.debug_bounds("card").is_none(), "keine Karte in Leicht");
     assert!(cx.debug_bounds("reader").is_some(), "Leser daneben bleibt");
     assert!(cx.debug_bounds("reader-meta").is_some());
-    assert!(cx.debug_bounds("reader-links").is_some());
 }
 
 #[gpui_kit::test]

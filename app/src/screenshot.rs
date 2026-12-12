@@ -28,7 +28,8 @@
 //! beside the wall again, `BRISA_SHOT_MENU=x,y` right-clicks that window
 //! point (the priority of a source). `BRISA_SHOT_SPACE=wichtigste|leicht|
 //! dringend|<category>` chooses a button of the row on top (stage 18),
-//! `BRISA_SHOT_MIX=1` opens „Mischung“. On the wall `BRISA_SHOT_OPEN`
+//! `BRISA_SHOT_MIX=1` opens „Mischung“, `BRISA_SHOT_NEW=<n>` holds the
+//! newest n articles back behind the pill (stage 21; `start` = `wichtigste`). On the wall `BRISA_SHOT_OPEN`
 //! opens the card (stage 19), `BRISA_SHOT_STEP=<n>` pages on in it,
 //! `BRISA_SHOT_CLOSE=1` closes it again. Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
@@ -68,7 +69,7 @@ pub fn after_open(
                     brisa.update(cx, |this, cx| {
                         use brisa_core::mix::Space;
                         let space = match space.as_str() {
-                            "wichtigste" => Some(Space::Top),
+                            "wichtigste" | "start" => Some(Space::Top),
                             "leicht" => Some(Space::Light),
                             "dringend" => Some(Space::Urgent),
                             name => this
@@ -79,6 +80,29 @@ pub fn after_open(
                         };
                         if let Some(space) = space {
                             this.select_space(space, cx)
+                        }
+                    })
+                })?;
+            }
+            if let Some(n) = std::env::var("BRISA_SHOT_NEW")
+                .ok()
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                cx.update_window(window, |_, _, cx| {
+                    brisa.update(cx, |this, cx| {
+                        let mut ids: Vec<i64> = this
+                            .db
+                            .as_ref()
+                            .and_then(|db| db.search(brisa_core::db::Filter::All, "", 5_000).ok())
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|r| r.id)
+                            .collect();
+                        ids.sort_unstable_by(|a, b| b.cmp(a));
+                        if let Some(&upto) = ids.get(n) {
+                            this.hold.hold_back(upto);
+                            this.reload();
+                            cx.notify();
                         }
                     })
                 })?;

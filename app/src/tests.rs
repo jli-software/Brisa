@@ -80,6 +80,11 @@ fn image_fetch() -> FetchFn {
 /// heise Security (German) and Simon Willison without dates: every entry
 /// counts as new, so it lies within the AI's 7 days.
 fn ai_fetch() -> FetchFn {
+    ai_fetch_when(Arc::new(std::sync::atomic::AtomicBool::new(true)))
+}
+
+/// [`ai_fetch`]; Simon Willison only once `simon` is set (before: 404).
+fn ai_fetch_when(simon: Arc<std::sync::atomic::AtomicBool>) -> FetchFn {
     Arc::new(move |url: &str, _kind: Kind| {
         let undated = |name: &str| {
             let text = String::from_utf8(testdaten(name)).unwrap();
@@ -98,7 +103,7 @@ fn ai_fetch() -> FetchFn {
         };
         if url.contains("heise.de/security") {
             ok(undated("rss2.xml"), "application/xml")
-        } else if url.contains("simonwillison") {
+        } else if url.contains("simonwillison") && simon.load(std::sync::atomic::Ordering::SeqCst) {
             ok(undated("atom.xml"), "application/xml")
         } else {
             Err("HTTP 404".into())
@@ -1610,6 +1615,7 @@ mod prefs;
 mod spaces;
 mod start;
 mod sync;
+mod walls;
 
 /// A site announcing two feeds: RSS (heise Security) and Atom (Simon
 /// Willison).

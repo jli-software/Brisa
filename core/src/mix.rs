@@ -26,7 +26,8 @@ use crate::topic::Topic;
 /// A button of the row on top (stage 18): where the user looks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Space {
-    /// „Das Wichtigste“ – the start.
+    /// „Start“ (until 0.16 „Das Wichtigste“): everything fresh of the
+    /// last two days, each source at least once, the biggest first.
     #[default]
     Top,
     /// „Leicht“: short lines, no red.
@@ -37,12 +38,14 @@ pub enum Space {
     Category(i64),
 }
 
-/// Tiles of „Das Wichtigste“ by default, and the slider's range.
-pub const DEFAULT_TILES: u32 = 15;
+/// Tiles of „Start“ by default, and the slider's range (stage 21).
+pub const DEFAULT_TILES: u32 = 60;
 pub const MIN_TILES: u32 = 4;
-pub const MAX_TILES: u32 = 40;
-/// A source's tiles at most with „Höchstens 2 pro Quelle“.
-pub const PER_SOURCE: usize = 2;
+pub const MAX_TILES: u32 = 150;
+/// „Start“ shows only this fresh: nothing older than two days (stage 21).
+pub const TOP_WINDOW_SECS: i64 = 48 * 3600;
+/// A vulnerability is „brisant und neu“ (red frame) this long.
+pub const ALARM_SECS: i64 = 48 * 3600;
 
 /// „Wie viel davon“ for a category.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -101,7 +104,10 @@ pub struct MixSettings {
     pub only_images: bool,
     /// The same message (same CVE) only once.
     pub same_once: bool,
-    /// At most [`PER_SOURCE`] tiles per source.
+    /// The sources take turns: each one a tile before any gets a second
+    /// one, and so on (stage 21; until 0.16 „at most two per source“).
+    /// Off: after each source's first tile, the best fill the rest.
+    /// Every source with something fresh gets a tile either way.
     pub two_per_source: bool,
     /// Category name → [`Amount::key`]; missing: medium.
     pub amounts: BTreeMap<String, String>,
@@ -301,9 +307,14 @@ pub fn significance_points(significance: Option<u8>) -> i64 {
 /// the day changes or the mix is changed. Then the wall mixes anew and
 /// read ones sink as usual. Ages count from the moment of mixing, so the
 /// order does not creep either.
+///
+/// Since stage 21 a hold also keeps out what came later: articles newer
+/// than [`Hold::upto`] wait for the pill „N neue – zeigen“, and „Start“
+/// keeps the tiles it was mixed with ([`top_frozen`]) even when the AI
+/// rates them afterwards. The wall never moves by itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hold {
-    /// When the wall was mixed: ages and the 7 days count from here.
+    /// When the wall was mixed: ages and the windows count from here.
     at: i64,
     /// Its calendar day (local).
     day: i64,
@@ -311,6 +322,22 @@ pub struct Hold {
     mix: MixSettings,
     /// Read since: still mixed as unread.
     read: HashSet<i64>,
+    /// The newest article (by id) when it was mixed; `None` until the
+    /// first rows are seen ([`Hold::settle`]).
+    upto: Option<i64>,
+    /// „Start“ as mixed: each tile's article and the same message
+    /// elsewhere, by id, and „N von M“.
+    top: Option<Frozen>,
+}
+
+/// „Start“ as mixed (see [`top_frozen`]): per tile its article and the
+/// same message elsewhere, by id; „N von M“; and how many of the articles
+/// it was mixed from the AI had rated.
+#[derive(Debug, Clone, PartialEq)]
+struct Frozen {
+    tiles: Vec<(i64, Vec<i64>)>,
+    of: usize,
+    rated: usize,
 }
 
 impl Hold {
@@ -320,6 +347,43 @@ impl Hold {
             day: day_of(now),
             mix: mix.clone(),
             read: HashSet::new(),
+            upto: None,
+            top: None,
+        }
+    }
+
+    /// The newest article the walls show; later ones wait for the pill.
+    pub fn upto(&self) -> Option<i64> {
+        self.upto
+    }
+
+    /// Takes the newest of `rows` as the limit if none is set yet.
+    pub fn settle(&mut self, rows: &[ArticleRow]) {
+        if self.upto.is_none() {
+            self.upto = rows.iter().map(|r| r.id).max();
+        }
+    }
+
+    /// Mixes anew with only the articles up to `id` (a screenshot of the
+    /// pill: what is newer waits).
+    pub fn hold_back(&mut self, id: i64) {
+        *self = Hold::new(self.at, &self.mix);
+        self.upto = Some(id);
+    }
+
+    /// `id` was there when the walls were mixed (shown now).
+    pub fn keeps(&self, id: i64) -> bool {
+        self.upto.is_none_or(|u| id <= u)
+    }
+
+    /// Mixes anew only if the mix was changed (the slider, a switch, the
+    /// other device): the automatic refresh never moves the wall.
+    pub fn follow_mix(&mut self, now: i64, mix: &MixSettings) -> bool {
+        if *mix != self.mix {
+            *self = Hold::new(now, mix);
+            true
+        } else {
+            false
         }
     }
 
@@ -382,17 +446,61 @@ impl Pick {
     }
 }
 
-/// „Das Wichtigste“.
+/// „Start“.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Top {
     /// The biggest first.
     pub picks: Vec<Pick>,
-    /// Articles of the last 7 days („15 von 212“).
+    /// Articles of the last two days („60 von 212“).
     pub of: usize,
 }
 
 fn in_window(row: &ArticleRow, now: i64) -> bool {
     row.published >= now - crate::ai::work::WINDOW_SECS
+}
+
+fn in_top_window(row: &ArticleRow, now: i64) -> bool {
+    row.published >= now - TOP_WINDOW_SECS
+}
+
+/// Brisant and new (stage 21): a vulnerability or incident – the
+/// category is of the kind security, the article concerns the user or is
+/// exploited – younger than [`ALARM_SECS`]. It gets the fine red frame;
+/// older ones only the small „● ausgenutzt“.
+pub fn alarm(row: &ArticleRow, ai: &AiSettings, now: i64) -> bool {
+    (row.exploited || row.rating == Some(Rating::Critical))
+        && now - row.published < ALARM_SECS
+        && ai.style(&row.category) == Style::Security
+}
+
+/// What came after the walls were mixed and waits for the pill, for
+/// `space` („Start“: unread of the last two days; a category: its unread;
+/// „Dringend“: what concerns the user; „Leicht“: light ones).
+pub fn fresh(rows: &[ArticleRow], hold: &Hold, space: Space, now: i64, ai: &AiSettings) -> usize {
+    rows.iter()
+        .filter(|r| !hold.keeps(r.id))
+        .filter(|r| match space {
+            Space::Top => !r.read && in_top_window(r, now),
+            Space::Urgent => r.rating == Some(Rating::Critical) && in_window(r, now),
+            Space::Light => !r.read && in_window(r, now) && is_light(r, ai),
+            Space::Category(id) => !r.read && r.category_id == id,
+        })
+        .count()
+}
+
+/// A category as an endless wall (stage 21): strictly by time, newest
+/// first, no mixing, no bundles; only what was there when mixed.
+pub fn timeline(rows: &[ArticleRow], hold: &Hold) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..rows.len())
+        .filter(|&ix| hold.keeps(rows[ix].id))
+        .collect();
+    out.sort_by_key(|&ix| {
+        (
+            std::cmp::Reverse(rows[ix].published),
+            std::cmp::Reverse(rows[ix].id),
+        )
+    });
+    out
 }
 
 /// Groups `members` (best first) by CVE: each group's first is its card,
@@ -421,11 +529,14 @@ fn group(rows: &[ArticleRow], members: &[usize], merge: bool) -> Vec<Pick> {
     picks
 }
 
-/// „Das Wichtigste“ from `rows`: [`MixSettings::tiles`] tiles, each
-/// category its share by „wie viel davon“ (largest quotient, like seats
-/// in a parliament), within a category the best first; then the biggest
-/// first. Categories with fewer good articles leave their seats to the
-/// others.
+/// „Start“ from `rows`: [`MixSettings::tiles`] tiles of the last two
+/// days, each category its share by „wie viel davon“ (largest quotient,
+/// like seats in a parliament), within a category the best first; then
+/// the biggest first. Categories with fewer good articles leave their
+/// seats to the others. The sources take turns: first every source with
+/// something fresh gets a tile, then (with [`MixSettings::two_per_source`])
+/// a second one, and so on – a quiet Linux feed is there as much as the
+/// loud security one. Fewer fresh articles: fewer tiles, nothing older.
 pub fn top(rows: &[ArticleRow], now: i64, mix: &MixSettings) -> Top {
     top_held(rows, &Hold::new(now, mix))
 }
@@ -435,7 +546,7 @@ pub fn top(rows: &[ArticleRow], now: i64, mix: &MixSettings) -> Top {
 pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
     let (now, mix) = (hold.at, &hold.mix);
     let window: Vec<usize> = (0..rows.len())
-        .filter(|&ix| in_window(&rows[ix], now))
+        .filter(|&ix| in_top_window(&rows[ix], now) && hold.keeps(rows[ix].id))
         .collect();
     let of = window.len();
     let scores: Vec<i64> = rows
@@ -471,29 +582,46 @@ pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
     let mut taken = vec![0u32; queues.len()];
     let mut per_source: HashMap<i64, usize> = HashMap::new();
     let mut picks: Vec<Pick> = Vec::with_capacity(want);
+    // Turns: at most `turn` tiles per source; when no category has a card
+    // left under it, the next turn.
+    let mut turn = 1usize;
     while picks.len() < want {
+        // Per category the first card whose source may still have one.
+        let ready: Vec<Option<usize>> = queues
+            .iter()
+            .map(|(_, _, q)| {
+                q.iter().position(|p| {
+                    per_source.get(&rows[p.row].source_id).copied().unwrap_or(0) < turn
+                })
+            })
+            .collect();
         // The category with the largest quotient weight / (taken + 1);
         // the same: the better next card.
         let next = (0..queues.len())
-            .filter(|&q| !queues[q].2.is_empty())
+            .filter(|&q| ready[q].is_some())
             .max_by(|&a, &b| {
                 let qa = u64::from(queues[a].1) * u64::from(taken[b] + 1);
                 let qb = u64::from(queues[b].1) * u64::from(taken[a] + 1);
                 qa.cmp(&qb).then_with(|| {
-                    let sa = scores[queues[a].2[0].row];
-                    let sb = scores[queues[b].2[0].row];
+                    let sa = scores[queues[a].2[ready[a].unwrap_or(0)].row];
+                    let sb = scores[queues[b].2[ready[b].unwrap_or(0)].row];
                     sa.cmp(&sb).then(b.cmp(&a))
                 })
             });
         let Some(q) = next else {
-            break;
-        };
-        let pick = queues[q].2.pop_front().expect("not empty");
-        let source = rows[pick.row].source_id;
-        if mix.two_per_source && per_source.get(&source).copied().unwrap_or(0) >= PER_SOURCE {
+            if queues.iter().all(|(_, _, q)| q.is_empty()) {
+                break;
+            }
+            turn = if mix.two_per_source {
+                turn + 1
+            } else {
+                usize::MAX
+            };
             continue;
-        }
-        *per_source.entry(source).or_default() += 1;
+        };
+        let at = ready[q].unwrap_or(0);
+        let pick = queues[q].2.remove(at).expect("ready");
+        *per_source.entry(rows[pick.row].source_id).or_default() += 1;
         taken[q] += 1;
         picks.push(pick);
     }
@@ -504,6 +632,49 @@ pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
         )
     });
     Top { picks, of }
+}
+
+/// [`top_held`], kept in the hold: the same tiles in the same order
+/// until the hold is renewed. Only when the AI has rated more of the
+/// articles the wall was mixed from (just after the start, after Ctrl+R)
+/// it mixes anew, so the order rests on the ratings; what the AI does with
+/// articles that came later moves nothing. Articles gone since (deleted)
+/// drop out.
+pub fn top_frozen(rows: &[ArticleRow], hold: &mut Hold) -> Top {
+    let rated = rows
+        .iter()
+        .filter(|r| r.rated && hold.keeps(r.id) && in_top_window(r, hold.at))
+        .count();
+    if let Some(Frozen {
+        tiles,
+        of,
+        rated: then,
+    }) = &hold.top
+        && *then == rated
+    {
+        let at: HashMap<i64, usize> = rows.iter().enumerate().map(|(ix, r)| (r.id, ix)).collect();
+        let picks = tiles
+            .iter()
+            .filter_map(|(id, also)| {
+                Some(Pick {
+                    row: *at.get(id)?,
+                    also: also.iter().filter_map(|a| at.get(a).copied()).collect(),
+                })
+            })
+            .collect();
+        return Top { picks, of: *of };
+    }
+    let top = top_held(rows, hold);
+    hold.top = Some(Frozen {
+        tiles: top
+            .picks
+            .iter()
+            .map(|p| (rows[p.row].id, p.also.iter().map(|&a| rows[a].id).collect()))
+            .collect(),
+        of: top.of,
+        rated,
+    });
+    top
 }
 
 /// „Dringend“.
@@ -531,7 +702,11 @@ pub fn urgent(rows: &[ArticleRow], now: i64) -> Urgent {
 pub fn urgent_held(rows: &[ArticleRow], now: i64, hold: &Hold) -> Urgent {
     let unread = |ix: usize| !rows[ix].read || hold.holds(rows[ix].id);
     let mut mine: Vec<usize> = (0..rows.len())
-        .filter(|&ix| in_window(&rows[ix], now) && rows[ix].rating == Some(Rating::Critical))
+        .filter(|&ix| {
+            in_window(&rows[ix], now)
+                && rows[ix].rating == Some(Rating::Critical)
+                && hold.keeps(rows[ix].id)
+        })
         .collect();
     // The best of a message is its card: unread, with the AI's reason,
     // newest.
@@ -561,7 +736,10 @@ pub fn urgent_held(rows: &[ArticleRow], now: i64, hold: &Hold) -> Urgent {
     let others: Vec<usize> = (0..rows.len())
         .filter(|&ix| {
             let r = &rows[ix];
-            in_window(r, now) && r.exploited && r.rating != Some(Rating::Critical)
+            in_window(r, now)
+                && r.exploited
+                && r.rating != Some(Rating::Critical)
+                && hold.keeps(r.id)
         })
         .collect();
     let elsewhere = group(rows, &others, true);
@@ -600,10 +778,13 @@ pub fn is_light(row: &ArticleRow, ai: &AiSettings) -> bool {
         && !row.marks.contains(&Mark::Security)
 }
 
-/// „Leicht“: the light articles of the last 7 days, newest first.
-pub fn light(rows: &[ArticleRow], now: i64, ai: &AiSettings) -> Vec<usize> {
+/// „Leicht“: the light articles of the last 7 days, newest first (only
+/// what was there when the hold was made).
+pub fn light(rows: &[ArticleRow], now: i64, ai: &AiSettings, hold: &Hold) -> Vec<usize> {
     let mut out: Vec<usize> = (0..rows.len())
-        .filter(|&ix| in_window(&rows[ix], now) && is_light(&rows[ix], ai))
+        .filter(|&ix| {
+            in_window(&rows[ix], now) && is_light(&rows[ix], ai) && hold.keeps(rows[ix].id)
+        })
         .collect();
     out.sort_by_key(|&ix| {
         (

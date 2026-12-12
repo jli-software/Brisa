@@ -92,7 +92,7 @@ pub fn clean_model(name: &str) -> String {
 pub const MAX_FOCUS_CHARS: usize = 400;
 
 /// Refresh interval until the user changes it, in minutes.
-pub const DEFAULT_INTERVAL_MIN: u32 = 15;
+pub const DEFAULT_INTERVAL_MIN: u32 = 5;
 /// Shortest and longest refresh interval the settings accept.
 pub const MIN_INTERVAL_MIN: u32 = 5;
 pub const MAX_INTERVAL_MIN: u32 = 24 * 60;
@@ -1082,7 +1082,7 @@ mod tests {
     fn theme_abruf_aufbewahrung_nur_abweichungen() {
         let mut s = Settings::default();
         assert_eq!(s.view.appearance(), Appearance::System);
-        assert_eq!(s.feeds.interval_min, 15);
+        assert_eq!(s.feeds.interval_min, 5);
         assert_eq!(s.feeds.first_read_days, 3);
         assert_eq!(s.feeds.keep_days, 60);
         assert_eq!(to_toml(&s), "");

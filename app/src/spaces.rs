@@ -7,7 +7,7 @@
 //! Room is left in the row for the ticker of stage 12: it comes as one
 //! more button.
 
-use brisa_core::db::{ArticleRow, Filter};
+use brisa_core::db::Filter;
 use brisa_core::mix::{Amount, MixSettings, Space};
 use brisa_core::settings::Style;
 use brisa_core::{t, tn};
@@ -88,12 +88,69 @@ impl Brisa {
         }
         self.focus_done = false;
         self.bundle_cursor = None;
+        // A new day: the walls mix anew when the user comes back to them
+        // (never by themselves).
+        self.hold
+            .renew(brisa_core::now(), &self.settings.mix, false);
         self.reload();
         self.list_state.scroll_to(ListOffset::default());
         if self.layout() == crate::start::Layout::Focus {
             self.step(1, cx);
         }
         cx.notify();
+    }
+
+    /// Over the wall, on top in the middle: „7 neue – zeigen“ when a
+    /// refresh brought something the wall does not show yet (stage 21).
+    /// The wall itself stays still; a click or `r` brings them in.
+    pub(crate) fn render_fresh_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.fresh == 0 || self.searching() || self.space().is_none() {
+            return None;
+        }
+        let theme = cx.theme();
+        let tip = t!("space.fresh_tip", key = "R");
+        Some(
+            div()
+                .absolute()
+                .top(px(12.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("fresh")
+                        .debug_selector(|| "fresh".into())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(36.))
+                        .px_4()
+                        .rounded_full()
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .shadow_lg()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.show_new(cx)))
+                        .child(Icon::new(Ph::ArrowUp).size(px(15.)))
+                        .child(t!("space.fresh", n = self.fresh))
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .rounded(px(5.))
+                                .text_xs()
+                                .bg(theme.primary_foreground.opacity(0.18))
+                                .child("R"),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The name of what is looked at (focus, top bar).
@@ -279,7 +336,7 @@ impl Brisa {
         chips.push(self.space_chip(
             Chip {
                 id: "space-top".into(),
-                icon: Ph::Star,
+                icon: Ph::House,
                 icon_color: None,
                 label: t!("space.top").into(),
                 count: None,
@@ -467,118 +524,6 @@ impl Brisa {
             .into_any_element()
     }
 
-    /// „Dringend“: a card per message – short title, „Betrifft dich: … →
-    /// tun“, the sources reporting it, age.
-    pub(crate) fn urgent_card(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.articles.get(ix) else {
-            return div().into_any_element();
-        };
-        let selected = self.selected == Some(ix);
-        let reason = reason_parts(row);
-        let sources = self
-            .info
-            .sources
-            .get(&row.id)
-            .cloned()
-            .unwrap_or_else(|| vec![row.source_title.clone()]);
-        let count = sources.len();
-        let mut meta = sources.join(" · ");
-        if count > 1 {
-            meta.push_str(&format!(" · {}", tn!("space.sources", count)));
-        }
-        meta.push_str(&format!(
-            " · {}",
-            brisa_core::time::age_label(row.published, brisa_core::now())
-        ));
-        let read = row.read;
-        let source_id = row.source_id;
-        let theme = cx.theme();
-        div()
-            .id(("urgent", row.id as u64))
-            .debug_selector(move || format!("article-{ix}"))
-            .w_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .pl(px(26.))
-            .pr_5()
-            .py_4()
-            .rounded_xl()
-            .overflow_hidden()
-            .border_1()
-            .border_color(if selected {
-                theme.primary
-            } else {
-                theme.border
-            })
-            .bg(if selected {
-                theme.list_active
-            } else {
-                theme.secondary
-            })
-            .when(read && !selected, |d| d.opacity(0.7))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.open_index(ix, cx)))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(px(4.))
-                    .bg(theme.danger),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("urgent-title-{ix}"))
-                    .text_size(px(19.))
-                    .line_height(px(25.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child(row.short_title()),
-            )
-            .children(reason.map(|(label, rest)| {
-                div()
-                    .debug_selector(move || format!("urgent-reason-{ix}"))
-                    .text_size(px(15.))
-                    .line_height(px(21.))
-                    .text_color(theme.foreground)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .when_some(label, |d, label| {
-                                d.child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.warning)
-                                        .child(label),
-                                )
-                            })
-                            .child(rest),
-                    )
-            }))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(meta),
-            )
-            .context_menu({
-                let this = self.weak.clone();
-                move |menu, _, cx| match this.upgrade() {
-                    Some(b) => b.read(cx).priority_menu(source_id, menu),
-                    None => menu,
-                }
-            })
-            .into_any_element()
-    }
-
     /// „Jetzt abrufen“: fetches every source now.
     pub(crate) fn fetch_now_button(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
         div()
@@ -656,8 +601,9 @@ impl Brisa {
     }
 
     /// The last line of a space: what is done, and „Jetzt abrufen“.
+    /// „Start“: older things are in the categories (stage 21).
     pub(crate) fn end_line(&self, cx: &mut Context<Self>) -> AnyElement {
-        let urgent = self.layout() == crate::start::Layout::Urgent;
+        let urgent = self.space() == Some(Space::Urgent);
         let elsewhere = urgent.then(|| self.elsewhere_line(cx)).flatten();
         let text = if urgent {
             t!("space.urgent_done")
@@ -671,7 +617,7 @@ impl Brisa {
         div()
             .debug_selector(|| "space-end".into())
             .w_full()
-            .px(px(if urgent { 24. } else { 16. }))
+            .px(px(24.))
             .pt(px(14.))
             .pb(px(28.))
             .children(elsewhere)
@@ -699,7 +645,7 @@ impl Brisa {
             return None;
         }
         let (icon, title, hint) = match space {
-            Space::Top => (Ph::Star, t!("space.top_empty"), t!("start.done_hint")),
+            Space::Top => (Ph::House, t!("space.top_empty"), t!("start.done_hint")),
             Space::Light => (Ph::Coffee, t!("space.light_empty"), t!("start.done_hint")),
             Space::Urgent => (
                 Ph::ShieldCheck,
@@ -883,20 +829,6 @@ impl Brisa {
                 .child(per_source)
                 .into_any_element(),
         )
-    }
-}
-
-/// The AI's reason split into its label („Betrifft dich:“) and the rest.
-fn reason_parts(row: &ArticleRow) -> Option<(Option<String>, String)> {
-    let reason = row.reason.as_deref()?.trim();
-    if reason.is_empty() {
-        return None;
-    }
-    match reason.split_once(':') {
-        Some((label, rest)) if label.chars().count() <= 24 && !rest.trim().is_empty() => {
-            Some((Some(format!("{}:", label.trim())), rest.trim().to_string()))
-        }
-        _ => Some((None, reason.to_string())),
     }
 }
 

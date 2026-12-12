@@ -80,14 +80,15 @@ fn wichtigstes_mischung_und_jetzt_abrufen(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let b = brisa.read(cx);
         assert!(!b.settings.mix.only_images);
-        // 3 von heise, 2 von Simon: höchstens 2 pro Quelle.
-        assert_eq!(b.articles.len(), 4);
+        // 3 von heise, 2 von Simon: alle fünf (Vorgabe 60 Kacheln), die
+        // Quellen abwechselnd.
+        assert_eq!(b.articles.len(), 5);
         assert!(b.articles.iter().all(|a| a.short.is_some()), "KI-Kurztitel");
         assert_eq!(b.items.last(), Some(&Item::End), "am Ende „Jetzt abrufen“");
     });
     assert!(settings_text(dir.path()).contains("only_images = false"));
 
-    // „Höchstens 2 pro Quelle“ aus: alle fünf.
+    // „Quellen abwechseln“ aus: weiter alle fünf.
     flip(cx, "mix-two-per-source");
     cx.update(|_, cx| assert_eq!(brisa.read(cx).articles.len(), 5));
     assert!(settings_text(dir.path()).contains("two_per_source = false"));
@@ -177,7 +178,12 @@ fn leicht_dringend_und_kategorie(cx: &mut TestAppContext) {
         let b = brisa.read(cx);
         assert_eq!(b.layout(), Layout::Light);
         assert!(!b.articles.is_empty());
-        assert!(b.articles.iter().all(|a| !crate::start::alarm(a)));
+        let now = brisa_core::now();
+        assert!(
+            b.articles
+                .iter()
+                .all(|a| !brisa_core::mix::alarm(a, &b.settings.ai, now))
+        );
     });
     assert!(cx.debug_bounds("day-0").is_some());
     assert!(cx.debug_bounds("light-title-0").is_some());
@@ -189,16 +195,18 @@ fn leicht_dringend_und_kategorie(cx: &mut TestAppContext) {
     click(cx, "light-title-0");
     assert!(cx.debug_bounds("reader").is_some(), "Leser daneben");
 
-    // Dringend: eine Karte mit „Betrifft dich: …“.
+    // Dringend: dieselbe Wand wie „Start“, die Lücke mit rotem Rahmen
+    // (stage 21). Die Testeinstellungen starten in der Liste.
     click(cx, "space-urgent");
+    click(cx, "view-wall");
     cx.update(|_, cx| {
         let b = brisa.read(cx);
-        assert_eq!(b.layout(), Layout::Urgent);
+        assert_eq!(b.layout(), Layout::Wall);
         assert_eq!(b.articles.len(), 1);
         assert_eq!(b.articles[0].title, "Exchange: Lücke wird aktiv ausgenutzt");
+        assert_eq!(b.items.last(), Some(&Item::End));
     });
-    assert!(cx.debug_bounds("urgent-title-0").is_some());
-    assert!(cx.debug_bounds("urgent-reason-0").is_some());
+    assert!(cx.debug_bounds("alarm-0").is_some());
 
     // Eine Kategorie: alles von ihr, mit den Ansichten.
     let (id, ki) = cx.update(|_, cx| {
@@ -224,7 +232,8 @@ fn raeume_englisch(cx: &mut TestAppContext) {
     let ai = Ai::with_key(brisa_core::ai::fake::Fake::inventing());
     let (brisa, cx) = top_window(dir.path(), &ai, cx);
     i18n::pin_thread(Lang::En);
-    assert_eq!(brisa_core::t!("space.top"), "Top stories");
+    assert_eq!(brisa_core::t!("space.top"), "Home");
+    assert_eq!(brisa_core::t!("space.fresh", n = 7), "7 new – show");
     assert_eq!(brisa_core::t!("space.fetch_now"), "Fetch now");
     assert_eq!(brisa_core::t!("mix.only_images"), "Only with a picture");
     assert_eq!(
@@ -236,7 +245,8 @@ fn raeume_englisch(cx: &mut TestAppContext) {
     click(cx, "empty-fetch");
     wait_ai(&brisa, cx);
     click(cx, "space-urgent");
-    assert!(cx.debug_bounds("urgent-title-0").is_some());
+    click(cx, "view-wall");
+    assert!(cx.debug_bounds("tile-title-0").is_some());
     click(cx, "space-light");
     assert!(cx.debug_bounds("day-0").is_some());
     i18n::pin_thread(Lang::De);

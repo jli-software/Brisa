@@ -59,15 +59,13 @@ pub enum Layout {
     Focus,
     /// „Leicht“: one line per article.
     Light,
-    /// „Dringend“: a card per message.
-    Urgent,
 }
 
 impl Layout {
     /// A click opens the reader beside the content (not in the list, not
     /// in the focus).
     pub fn reader_beside(self) -> bool {
-        matches!(self, Layout::Wall | Layout::Light | Layout::Urgent)
+        matches!(self, Layout::Wall | Layout::Light)
     }
 }
 
@@ -232,12 +230,11 @@ impl Brisa {
         !self.query.trim().is_empty()
     }
 
-    /// How the content is drawn: „Leicht“ and „Dringend“ their own way,
-    /// else as the view switch says.
+    /// How the content is drawn: „Leicht“ its own way, else as the view
+    /// switch says („Dringend“ is a wall like „Start“ since stage 21).
     pub(crate) fn layout(&self) -> Layout {
         match self.space() {
             Some(Space::Light) if !self.searching() => Layout::Light,
-            Some(Space::Urgent) if !self.searching() => Layout::Urgent,
             _ => match self.view_mode {
                 StartView::Wall => Layout::Wall,
                 StartView::List => Layout::List,
@@ -248,8 +245,8 @@ impl Brisa {
 
     fn make_items(&self) -> Vec<Item> {
         let top = self.space() == Some(Space::Top) && !self.searching();
-        let end =
-            !self.searching() && (top || matches!(self.layout(), Layout::Light | Layout::Urgent));
+        let end = !self.searching()
+            && (top || self.space() == Some(Space::Urgent) || self.layout() == Layout::Light);
         items_for(&self.entries, self.layout(), self.wall_columns, top, end)
     }
 
@@ -823,7 +820,7 @@ impl Brisa {
         let picture = self.picture(row, color, true, cx);
         let meta = self.tile_meta(row, color, cx);
         let caption = caption(row, cx);
-        let alarm = alarm(row);
+        let alarm = brisa_core::mix::alarm(row, &self.settings.ai, brisa_core::now());
         let source_id = row.source_id;
         let read = row.read;
         let width = if hero {
@@ -1087,12 +1084,6 @@ impl Brisa {
                         .px(px(16.))
                         .child(self.light_line(*row, cx))
                         .into_any_element(),
-                    Layout::Urgent => div()
-                        .w_full()
-                        .px(px(24.))
-                        .pt(px(14.))
-                        .child(self.urgent_card(*row, cx))
-                        .into_any_element(),
                     Layout::List | Layout::Focus => self.card(*row, cx),
                 },
                 Some(Entry::Bundle(b)) => self.bundle_line(b, cx),
@@ -1105,6 +1096,7 @@ impl Brisa {
                     .items_stretch()
                     .gap(px(GAP))
                     .px(px(PAD))
+                    .when(line == 0, |d| d.pt(px(GAP)))
                     .pb(px(GAP))
                     .children(tiles)
                     .into_any_element()
@@ -1317,7 +1309,7 @@ impl Brisa {
         let picture = self.picture(row, color, true, cx);
         let meta = self.tile_meta(row, color, cx);
         let caption = caption(row, cx);
-        let alarm = alarm(row);
+        let alarm = brisa_core::mix::alarm(row, &self.settings.ai, brisa_core::now());
         let sentence = row.gist.clone().unwrap_or_else(|| row.teaser.clone());
         let source_id = row.source_id;
         let ask = (!self.reader_open).then(|| self.render_ask(cx));
@@ -1677,12 +1669,6 @@ fn topic_fill(topic: brisa_core::topic::Topic, color: Hsla) -> AnyElement {
         .bg(color.opacity(0.16))
         .child(Icon::new(topic_icon(topic)).size(px(36.)).text_color(color))
         .into_any_element()
-}
-
-/// A vulnerability that is exploited or concerns the user: the tile gets
-/// its fine red frame.
-pub(crate) fn alarm(row: &ArticleRow) -> bool {
-    row.exploited || row.rating == Some(Rating::Critical)
 }
 
 /// What the line below a tile starts with.

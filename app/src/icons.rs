@@ -117,6 +117,7 @@ phosphor! {
     Heart => "heart",
     HeartBreak => "heart-break",
     Image => "image",
+    House => "house",
     Info => "info",
     Key => "key",
     List => "list",
@@ -211,6 +212,10 @@ impl Ph {
             Ph::Image => Some(include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/assets/icons/ph/fill/image.svg"
+            ))),
+            Ph::House => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/house.svg"
             ))),
             Ph::Newspaper => Some(include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),

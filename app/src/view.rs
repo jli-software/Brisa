@@ -40,11 +40,11 @@ use crate::updates::{UpdateState, Updates};
 use crate::{
     AddCategory, AddSource, AskAi, ClearSelection, CopyText, ExportOpml, FocusSearch, ImportOpml,
     ManageSources, NextArticle, OpenInBrowser, OpenPalette, OpenSettings, PrevArticle, Quit,
-    Refresh, Rerate, ToggleLanguage, ToggleOriginal, ToggleRead, ToggleTheme,
+    Refresh, Rerate, ShowNew, ToggleLanguage, ToggleOriginal, ToggleRead, ToggleTheme,
 };
 
 /// Automatic refresh: this often Brisa looks which sources are due (each
-/// one after its interval, by default 15 minutes).
+/// one after its interval, by default 5 minutes since stage 21).
 pub const REFRESH_TICK: Duration = Duration::from_secs(60);
 
 /// Image steps after a refresh (each one looks at a few pages and loads a
@@ -127,12 +127,14 @@ struct Snapshot {
     /// „Dringend“: cards with something unread (the number on its button).
     urgent: usize,
     info: SpaceInfo,
+    /// Came after the wall was mixed: the pill „N neue – zeigen“.
+    fresh: usize,
 }
 
 /// What a space knows beyond its articles.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpaceInfo {
-    /// „Das Wichtigste“: articles of the last 7 days („15 von 212“).
+    /// „Start“: articles of the last two days („60 von 212“).
     pub of: usize,
     /// Article id → the sources of the same message (its own first), if
     /// more than one reports it.
@@ -169,8 +171,8 @@ struct View<'a> {
     query: &'a str,
     open: &'a [i64],
     start: &'a bands::Open,
-    /// What keeps „Das Wichtigste“ and „Dringend“ still (stage 19).
-    hold: &'a mix::Hold,
+    /// What keeps the walls still (stages 19 and 21).
+    hold: &'a mut mix::Hold,
 }
 
 /// The search field's placeholder, in the interface language.
@@ -186,6 +188,14 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
     // spaces across all categories mix from it.
     let mut all = db.search(Filter::All, "", LIST_LIMIT).map_err(fail)?;
     ai::arrange(&mut all, Keep::All, ai, now);
+    // The number on „Dringend“ counts what just came in, too; the walls
+    // show only what was there when they were mixed (stage 21).
+    let urgent_unread = mix::urgent(&all, now).unread;
+    view.hold.settle(&all);
+    let fresh = match view.space {
+        Some(space) if !searching => mix::fresh(&all, view.hold, space, now, ai),
+        _ => 0,
+    };
     let urgent = mix::urgent_held(&all, now, view.hold);
     let mut info = SpaceInfo::default();
     let mut folded = Vec::new();
@@ -194,7 +204,7 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
     };
     let (articles, entries) = match (view.space, searching) {
         (Some(Space::Top), false) => {
-            let top = mix::top_held(&all, view.hold);
+            let top = mix::top_frozen(&all, view.hold);
             info.of = top.of;
             info.note(&all, &top.picks);
             let rows = picked(&top.picks);
@@ -210,7 +220,7 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
             (rows, entries)
         }
         (Some(Space::Light), false) => {
-            let rows: Vec<ArticleRow> = mix::light(&all, now, ai)
+            let rows: Vec<ArticleRow> = mix::light(&all, now, ai, view.hold)
                 .into_iter()
                 .map(|ix| all[ix].clone())
                 .collect();
@@ -245,6 +255,13 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
             }
             let entries = if whole {
                 bands::flat(&rows)
+            } else if matches!(space, Some(Space::Category(_))) {
+                // A category is an endless wall (stage 21): strictly by
+                // time with a line per day, no bundles, nothing new until
+                // the pill.
+                rows.retain(|r| view.hold.keeps(r.id));
+                let order = mix::timeline(&rows, view.hold);
+                bands::by_day(&rows, &order, now)
             } else {
                 bands::arrange(&rows, now, view.start, &bands::Rules::default())
             };
@@ -261,8 +278,9 @@ fn load(db: &Db, view: View, ai: &AiSettings) -> Result<Snapshot, String> {
         articles,
         folded,
         entries,
-        urgent: urgent.unread,
+        urgent: urgent_unread,
         info,
+        fresh,
     })
 }
 
@@ -322,6 +340,11 @@ pub struct Brisa {
     /// What keeps the walls still: read ones stay until something new
     /// comes in (stage 19, `brisa_core::mix::Hold`).
     pub(crate) hold: mix::Hold,
+    /// Came after the wall was mixed: the pill „N neue – zeigen“.
+    pub(crate) fresh: usize,
+    /// The running refresh was asked for (Ctrl+R, „Jetzt abrufen“): what
+    /// it brings shows at once, without the pill.
+    refresh_asked: bool,
     /// „Technisch erklärt“ / „Kurz erklärt“ opened below the text.
     pub(crate) extras_open: bool,
     pub(crate) list_state: ListState,
@@ -501,6 +524,8 @@ impl Brisa {
             reader_open: false,
             card_width: 720.,
             hold: mix::Hold::new(brisa_core::now(), &settings.mix),
+            fresh: 0,
+            refresh_asked: false,
             extras_open: false,
             list_state: ListState::new(0, ListAlignment::Top, px(600.)),
             wall_columns: 3,
@@ -574,16 +599,16 @@ impl Brisa {
         let Some(db) = &self.db else {
             return;
         };
-        // A new day or another mix: the walls mix anew.
-        self.hold
-            .renew(brisa_core::now(), &self.settings.mix, false);
+        // Another mix: the walls mix anew. Nothing else moves them by
+        // itself (stage 21): new articles wait for the pill.
+        self.hold.follow_mix(brisa_core::now(), &self.settings.mix);
         let view = View {
             space: self.space(),
             filter: self.filter,
             query: &self.query,
             open: &self.open_folds,
             start: &self.start_open,
-            hold: &self.hold,
+            hold: &mut self.hold,
         };
         match load(db, view, &self.settings.ai) {
             Ok(s) => {
@@ -597,6 +622,7 @@ impl Brisa {
                 self.entries = s.entries;
                 self.urgent = s.urgent;
                 self.info = s.info;
+                self.fresh = s.fresh;
             }
             Err(e) => self.status = e.into(),
         }
@@ -632,13 +658,35 @@ impl Brisa {
     }
 
     /// Ctrl+R: all sources now, in the background, unless a refresh runs.
+    /// What it brings shows at once (asked for).
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.refreshing {
+            self.refresh_asked = true;
+        }
         self.start_refresh(false, cx);
+    }
+
+    /// The pill „N neue – zeigen“ or `r`: the wall mixes anew with what
+    /// came in since, from the top (stage 21).
+    pub(crate) fn show_new(&mut self, cx: &mut Context<Self>) {
+        self.hold.renew(brisa_core::now(), &self.settings.mix, true);
+        self.focus_done = false;
+        self.bundle_cursor = None;
+        self.reload();
+        self.list_state.scroll_to(ListOffset::default());
+        cx.notify();
     }
 
     /// The sources that are due (automatic refresh, a new source).
     pub(crate) fn refresh_due(&mut self, cx: &mut Context<Self>) {
         self.start_refresh(true, cx);
+    }
+
+    /// A refresh nobody asked for, of all sources (tests: the automatic
+    /// one without waiting for the interval).
+    #[cfg(test)]
+    pub(crate) fn refresh_unasked(&mut self, cx: &mut Context<Self>) {
+        self.start_refresh(false, cx);
     }
 
     fn start_refresh(&mut self, only_due: bool, cx: &mut Context<Self>) {
@@ -666,6 +714,7 @@ impl Brisa {
 
     fn refresh_done(&mut self, result: Result<Summary, String>, cx: &mut Context<Self>) {
         self.refreshing = false;
+        let asked = std::mem::take(&mut self.refresh_asked);
         // Nothing was due: everything stays as it is.
         if matches!(&result, Ok(s) if s.sources == 0) {
             cx.notify();
@@ -688,8 +737,10 @@ impl Brisa {
             Err(e) => t!("status.refresh_failed", error = e),
         }
         .into();
-        // Something new came in: the walls mix anew, read ones sink.
-        if matches!(&result_news, Some(true)) {
+        // Something new came in. Asked for, or nothing on the wall yet:
+        // the walls mix anew, read ones sink. Else the wall stays as it is
+        // and the pill counts what waits (stage 21).
+        if matches!(&result_news, Some(true)) && (asked || self.entries.is_empty()) {
             self.hold.renew(brisa_core::now(), &self.settings.mix, true);
         }
         self.reload();
@@ -1310,6 +1361,12 @@ impl Brisa {
 
     fn on_refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
         self.refresh(cx);
+    }
+
+    fn on_show_new(&mut self, _: &ShowNew, _: &mut Window, cx: &mut Context<Self>) {
+        if self.fresh > 0 {
+            self.show_new(cx);
+        }
     }
 
     // The single keys (j/k/m/o/t, arrows, Enter) rest while text is
@@ -2031,11 +2088,8 @@ impl Brisa {
     fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let unread = self.filter_unread();
         let searching = self.searching();
-        let switch = (!matches!(
-            self.layout(),
-            crate::start::Layout::Light | crate::start::Layout::Urgent
-        ))
-        .then(|| self.render_view_switch(cx));
+        let switch =
+            (self.layout() != crate::start::Layout::Light).then(|| self.render_view_switch(cx));
         let spaces = self.render_spaces(cx);
         let mix = self.render_mix_button(cx);
         let note = if searching {
@@ -2117,6 +2171,7 @@ impl Brisa {
         let folds = self.render_folds(cx);
         let question = self.restyle_question().map(|q| self.render_restyle(q, cx));
         let wall = self.layout() != crate::start::Layout::List;
+        let pill = self.render_fresh_pill(cx);
         let mix = self.render_mix_panel(cx);
         let card = self.render_card(cx);
         let theme = cx.theme();
@@ -2142,6 +2197,7 @@ impl Brisa {
             .children(question)
             .children(folds)
             .child(body)
+            .children(pill)
             .children(mix)
             .children(card)
             .into_any_element()
@@ -3644,6 +3700,7 @@ impl Render for Brisa {
             .text_color(theme.foreground)
             .text_sm()
             .on_action(cx.listener(Self::on_refresh))
+            .on_action(cx.listener(Self::on_show_new))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_prev))
             .on_action(cx.listener(Self::on_toggle_read))

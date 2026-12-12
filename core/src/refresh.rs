@@ -225,11 +225,12 @@ mod tests {
         let now = 1_800_000_000;
         let due = Plan {
             only_due: true,
+            interval_min: 15,
             ..Plan::ALL
         };
         // Nie geholt: alle fällig.
         assert_eq!(refresh_file(&path, &fake, now, &due).unwrap().sources, 4);
-        // 10 Minuten später: keine (Standard 15 min).
+        // 10 Minuten später: keine (hier 15 min).
         assert_eq!(
             refresh_file(&path, &fake, now + 600, &due).unwrap().sources,
             0

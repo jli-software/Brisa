@@ -68,10 +68,10 @@ fn anzahl_und_gewichte() {
     let rows = many();
     let mut mix = MixSettings::default();
     let top = top(&rows, NOW, &mix);
-    assert_eq!(top.picks.len(), 15, "Vorgabe 15");
+    assert_eq!(top.picks.len(), 60, "Vorgabe 60");
     assert_eq!(top.of, 90);
     // Alle mittel: gleich verteilt.
-    assert_eq!(per_category(&rows, &top).values().copied().max(), Some(5));
+    assert_eq!(per_category(&rows, &top).values().copied().max(), Some(20));
     // KI viel, Technik kaum: 7 : 4 : 1 von 12.
     mix.tiles = 12;
     mix.set_amount("KI", Amount::Much);
@@ -81,7 +81,14 @@ fn anzahl_und_gewichte() {
     assert_eq!((n["KI"], n["Security"], n["Technik"]), (7, 4, 1), "{n:?}");
     // Regler ausserhalb: begrenzt.
     mix.tiles = 999;
-    assert_eq!(super::top(&rows, NOW, &mix).picks.len(), 40);
+    assert_eq!(
+        super::top(&rows, NOW, &mix).picks.len(),
+        90,
+        "alles, was da ist"
+    );
+    let mut more = rows.clone();
+    more.extend((0..100).map(|i| row(5000 + i, 5000 + i, KI, HOUR)));
+    assert_eq!(super::top(&more, NOW, &mix).picks.len(), MAX_TILES as usize);
     mix.tiles = 0;
     assert_eq!(super::top(&rows, NOW, &mix).picks.len(), MIN_TILES as usize);
 }
@@ -91,7 +98,7 @@ fn zu_wenig_in_einer_kategorie_fuellen_die_anderen() {
     let mut rows = many();
     rows.retain(|r| r.category_id != 3 || r.id < 202); // Technik: nur 2
     let top = top(&rows, NOW, &MixSettings::default());
-    assert_eq!(top.picks.len(), 15);
+    assert_eq!(top.picks.len(), 60);
     assert_eq!(per_category(&rows, &top)["Technik"], 2);
 }
 
@@ -132,32 +139,69 @@ fn nur_mit_bild() {
     assert!(all.picks.iter().any(|p| !has_image(&rows[p.row])));
 }
 
-#[test]
-fn hoechstens_zwei_pro_quelle() {
-    // Eine Quelle mit 20 frischen, wichtigen Artikeln.
-    let mut rows = many();
-    for i in 0..20 {
-        let mut r = row(1000 + i, 77, KI, i * 60);
-        r.important = true;
-        rows.push(r);
-    }
-    let mut mix = MixSettings::default();
-    let top = top(&rows, NOW, &mix);
-    let flood = top
-        .picks
+fn from_source(rows: &[ArticleRow], top: &Top, source: i64) -> usize {
+    top.picks
         .iter()
-        .filter(|p| rows[p.row].source_id == 77)
-        .count();
-    assert_eq!(flood, 2);
-    assert_eq!(top.picks.len(), 15);
+        .filter(|p| rows[p.row].source_id == source)
+        .count()
+}
+
+/// Stage 21: the sources take turns, and every source with something
+/// fresh is there – a quiet Linux feed as much as the loud one.
+#[test]
+fn quellen_reihum_und_jede_quelle_drin() {
+    let mut rows = Vec::new();
+    // Laut und wichtig: 30 von Quelle 1, 30 von Quelle 2.
+    for i in 0..30 {
+        let mut a = row(i, 1, SEC, i * HOUR);
+        a.rating = Some(Rating::Relevant);
+        a.significance = Some(3);
+        rows.push(a);
+        let mut b = row(100 + i, 2, KI, i * HOUR);
+        b.important = true;
+        rows.push(b);
+    }
+    // Leise, nie wichtig, schon 40 Stunden alt.
+    rows.push(row(500, 3, TECH, 40 * HOUR));
+    let mut mix = MixSettings {
+        tiles: 15,
+        ..MixSettings::default()
+    };
+    let t = top(&rows, NOW, &mix);
+    assert_eq!(t.picks.len(), 15);
+    assert_eq!(from_source(&rows, &t, 3), 1, "die leise Quelle ist drin");
+    assert_eq!(from_source(&rows, &t, 1), 7);
+    assert_eq!(from_source(&rows, &t, 2), 7);
+    // Ohne Abwechseln: die Besten füllen auf, die leise bleibt drin.
     mix.two_per_source = false;
-    let t = super::top(&rows, NOW, &mix);
+    mix.set_amount("KI", Amount::Much);
+    let t = top(&rows, NOW, &mix);
+    assert_eq!(from_source(&rows, &t, 3), 1);
+    assert!(
+        from_source(&rows, &t, 2) > 7,
+        "{}",
+        from_source(&rows, &t, 2)
+    );
+    // Mehr Quellen als Kacheln: je eine, keine doppelt.
+    let crowd: Vec<ArticleRow> = (0..40).map(|i| row(i, i, KI, HOUR)).collect();
+    let t = top(&crowd, NOW, &MixSettings::default());
+    assert_eq!(t.picks.len(), 40);
+}
+
+/// Stage 21: „Start“ shows only the last two days – fewer, not older.
+#[test]
+fn start_nur_zwei_tage() {
+    let mut rows = many();
+    for r in rows.iter_mut().filter(|r| r.id % 2 == 1) {
+        r.published = NOW - 3 * 86_400;
+    }
+    let t = top(&rows, NOW, &MixSettings::default());
+    assert_eq!(t.of, 45);
+    assert_eq!(t.picks.len(), 45, "nicht mit Älterem aufgefüllt");
     assert!(
         t.picks
             .iter()
-            .filter(|p| rows[p.row].source_id == 77)
-            .count()
-            > 2
+            .all(|p| rows[p.row].published >= NOW - TOP_WINDOW_SECS)
     );
 }
 
@@ -242,7 +286,7 @@ fn leicht_ohne_rot_und_luecken() {
     rows[32].rating = Some(Rating::Relevant);
     rows[33].exploited = true;
     rows[34].published = NOW - 8 * 86_400;
-    let light = light(&rows, NOW, &ai);
+    let light = light(&rows, NOW, &ai, &Hold::new(NOW, &MixSettings::default()));
     assert_eq!(light.len(), 60 - 5);
     assert!(light.iter().all(|&ix| rows[ix].category_id != 1));
     assert!(
@@ -288,13 +332,22 @@ fn dreitausend_artikel_live_am_regler() {
         })
         .collect();
     let start = std::time::Instant::now();
+    let mix = MixSettings {
+        tiles: MAX_TILES,
+        ..MixSettings::default()
+    };
+    let ai = AiSettings::default();
     for _ in 0..10 {
-        let _ = top(&rows, NOW, &MixSettings::default());
+        let hold = Hold::new(NOW, &mix);
+        let _ = top(&rows, NOW, &mix);
         let _ = urgent(&rows, NOW);
+        let _ = timeline(&rows, &hold);
+        let _ = fresh(&rows, &hold, Space::Top, NOW, &ai);
     }
     let each = start.elapsed() / 10;
-    println!("Mischung + Dringend, 3000 Artikel: {each:?}");
-    assert!(each.as_millis() < 200, "{each:?}");
+    println!("Mischung (150) + Dringend + Zeitachse, 3000 Artikel: {each:?}");
+    // One frame at 60 Hz; debug builds in CI are slower, so twice that.
+    assert!(each.as_millis() < 2 * 16 + 1, "{each:?}");
 }
 
 fn ids(rows: &[ArticleRow], top: &Top) -> Vec<i64> {
@@ -394,4 +447,121 @@ fn bedeutung_hebt_in_der_mischung() {
     let mut big = row(5, 5, KI, 0);
     big.significance = Some(3);
     assert!(score(&critical, NOW) > score(&big, NOW));
+}
+
+/// Stage 21: the wall never moves by itself. What a refresh brings waits
+/// (the pill counts it), the AI rating a tile afterwards moves nothing;
+/// a click on the pill (renew) mixes it in.
+#[test]
+fn neues_wartet_auf_die_pille() {
+    let mix = MixSettings::default();
+    let ai = AiSettings::default();
+    let mut rows = many();
+    let mut hold = Hold::new(NOW, &mix);
+    hold.settle(&rows);
+    assert_eq!(hold.upto(), Some(229));
+    let before = ids(&rows, &top_frozen(&rows, &mut hold));
+    // Ein Abruf bringt drei Neue, eins davon ganz wichtig.
+    for i in 0..3 {
+        let mut r = row(900 + i, 900 + i, KI, 0);
+        r.important = true;
+        rows.push(r);
+    }
+    // Die KI ordnet die Neuen ein, ein alter Artikel bekommt eine neue
+    // Bedeutung (rated war er schon).
+    for r in rows.iter_mut().filter(|r| r.id >= 900) {
+        r.rated = true;
+    }
+    let last = *before.last().unwrap();
+    rows.iter_mut().find(|r| r.id == last).unwrap().significance = Some(3);
+    // Neu einlesen: gleiche Wand, Pille zählt 3.
+    assert!(!hold.follow_mix(NOW + 60, &mix));
+    assert_eq!(ids(&rows, &top_frozen(&rows, &mut hold)), before);
+    assert_eq!(fresh(&rows, &hold, Space::Top, NOW + 60, &ai), 3);
+    assert_eq!(fresh(&rows, &hold, Space::Category(2), NOW + 60, &ai), 3);
+    assert_eq!(fresh(&rows, &hold, Space::Category(1), NOW + 60, &ai), 0);
+    // Die Kategorie-Wand zeigt sie auch noch nicht.
+    let line = timeline(&rows, &hold);
+    assert!(line.iter().all(|&ix| rows[ix].id < 900));
+    // Klick auf die Pille: neu gemischt, die Neuen sind oben.
+    assert!(hold.renew(NOW + 120, &mix, true));
+    hold.settle(&rows);
+    let after = ids(&rows, &top_frozen(&rows, &mut hold));
+    assert!(after[..3].iter().all(|id| *id >= 900), "{after:?}");
+    assert_eq!(fresh(&rows, &hold, Space::Top, NOW + 120, &ai), 0);
+    // Eine andere Mischung mischt sofort neu.
+    let mut other = mix.clone();
+    other.tiles = 10;
+    assert!(hold.follow_mix(NOW + 180, &other));
+    hold.settle(&rows);
+    assert_eq!(top_frozen(&rows, &mut hold).picks.len(), 10);
+}
+
+/// Stage 21: a category is a timeline – newest first, nothing mixed, no
+/// bundle per source.
+#[test]
+fn kategorie_streng_nach_zeit() {
+    let mut rows = many();
+    rows[5].important = true;
+    rows[6].rating = Some(Rating::Critical);
+    rows[7].read = true;
+    let hold = Hold::new(NOW, &MixSettings::default());
+    let line = timeline(&rows, &hold);
+    assert_eq!(line.len(), rows.len());
+    assert!(line.windows(2).all(|w| {
+        let (a, b) = (&rows[w[0]], &rows[w[1]]);
+        (a.published, a.id) >= (b.published, b.id)
+    }));
+}
+
+/// Stage 21: the red frame only for brisant and new security news.
+#[test]
+fn roter_rahmen_nur_brisant_und_neu() {
+    let mut ai = AiSettings::default();
+    ai.set_category("Security", Style::Security, "");
+    ai.set_category("KI", Style::News, "");
+    let mut exploited = row(1, 1, SEC, 3 * HOUR);
+    exploited.exploited = true;
+    assert!(alarm(&exploited, &ai, NOW));
+    let mut critical = row(2, 1, SEC, 47 * HOUR);
+    critical.rating = Some(Rating::Critical);
+    assert!(alarm(&critical, &ai, NOW));
+    // Älter als 48 Stunden: nur noch „● ausgenutzt“.
+    let mut old = exploited.clone();
+    old.published = NOW - 49 * HOUR;
+    assert!(!alarm(&old, &ai, NOW));
+    // Relevant (🟡) oder gewöhnliche Sicherheitsnews: kein Rahmen.
+    let mut relevant = row(3, 1, SEC, HOUR);
+    relevant.rating = Some(Rating::Relevant);
+    assert!(!alarm(&relevant, &ai, NOW));
+    assert!(!alarm(&row(4, 1, SEC, HOUR), &ai, NOW));
+    // Keine Sicherheits-Kategorie: kein Rahmen.
+    let mut news = row(5, 1, KI, HOUR);
+    news.exploited = true;
+    assert!(!alarm(&news, &ai, NOW));
+}
+
+/// Just after the start or Ctrl+R the AI is still rating articles on the
+/// wall: then „Start“ mixes anew, so its order rests on the ratings.
+#[test]
+fn start_mischt_neu_wenn_die_ki_die_wand_einordnet() {
+    let mix = MixSettings::default();
+    let mut rows = many();
+    for r in &mut rows {
+        r.rated = false;
+    }
+    let mut hold = Hold::new(NOW, &mix);
+    hold.settle(&rows);
+    let before = ids(&rows, &top_frozen(&rows, &mut hold));
+    // Die KI ordnet alle ein; einer ist ⭐ wichtig.
+    for r in &mut rows {
+        r.rated = true;
+    }
+    let star = *before.last().unwrap();
+    rows.iter_mut().find(|r| r.id == star).unwrap().important = true;
+    let after = ids(&rows, &top_frozen(&rows, &mut hold));
+    assert_eq!(after[0], star, "nach der Einordnung oben");
+    // Danach steht sie wieder.
+    rows.iter_mut().find(|r| r.id == star).unwrap().important = false;
+    assert_eq!(ids(&rows, &top_frozen(&rows, &mut hold)), after);
 }
