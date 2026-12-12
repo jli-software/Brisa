@@ -205,11 +205,22 @@ fn main() {
                 ..Default::default()
             }
         };
+        // Screenshots: `BRISA_SHOT_SIZE=<w>x<h>` (small screens).
+        #[cfg(feature = "screenshot")]
+        let window_size = std::env::var("BRISA_SHOT_SIZE")
+            .ok()
+            .and_then(|s| {
+                let (w, h) = s.split_once('x')?;
+                Some(size(px(w.parse().ok()?), px(h.parse().ok()?)))
+            })
+            .unwrap_or(size(px(1360.), px(860.)));
+        #[cfg(not(feature = "screenshot"))]
+        let window_size = size(px(1360.), px(860.));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(if measuring {
-                Bounds::new(point(px(-20_000.), px(-20_000.)), size(px(1360.), px(860.)))
+                Bounds::new(point(px(-20_000.), px(-20_000.)), window_size)
             } else {
-                Bounds::centered(None, size(px(1360.), px(860.)), cx)
+                Bounds::centered(None, window_size, cx)
             })),
             window_min_size: Some(size(px(900.), px(480.))),
             // Linux (Wayland app id / X11 class): matches `brisa.desktop`.
