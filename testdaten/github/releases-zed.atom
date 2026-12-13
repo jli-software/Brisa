@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/zed-industries/zed/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/zed-industries/zed/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/zed-industries/zed/releases.atom"/>
+  <title>Release notes from zed</title>
+  <updated>2026-12-13T11:32:32Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/340547520/nightly</id>
+    <updated>2026-12-13T11:32:32Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/nightly"/>
+    <title>nightly</title>
+    <content type="html">&lt;p&gt;lsp: Declare gopls&#39;s semantic token modifiers in client capabilities …&lt;/p&gt;</content>
+    <author>
+      <name>lukilucs</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/230169660?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/collab-staging</id>
+    <updated>2026-12-12T07:53:15Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/collab-staging"/>
+    <title>collab-staging: Add a screenshot of Zed to the README (#68166)</title>
+    <content type="html">&lt;p&gt;Release Notes:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;N/A&lt;/li&gt;
+&lt;/ul&gt;</content>
+    <author>
+      <name>JosephTLyons</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/19867440?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/v1.33.0-pre</id>
+    <updated>2026-12-09T16:26:46Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/v1.33.0-pre"/>
+    <title>v1.33.0-pre</title>
+    <content type="html">&lt;p&gt;This week&#39;s release adds experimental controls for when Zed can automatically download npm packages and run npm commands. It also includes macOS Quick Look in the Project Panel, a way to open terminal output in an editor tab, support for more Mermaid diagrams in Markdown preview, and faster editing in multibuffers.&lt;/p&gt;</content>
+    <author>
+      <name>zed-zippy[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/2008959?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/v1.32.0</id>
+    <updated>2026-12-09T16:06:59Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/v1.32.0"/>
+    <title>v1.32.0</title>
+    <content type="html">&lt;p&gt;This week&#39;s release includes a quick way to compare new themes with your current one as you browse the theme picker, a way to switch between staged and unstaged changes in a single-file Git diff, and performance improvements across the app, from more responsive editing and rendering to lower memory use in large projects.&lt;/p&gt;</content>
+    <author>
+      <name>zed-zippy[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/2008959?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/collab-production</id>
+    <updated>2026-12-04T12:44:15Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/collab-production"/>
+    <title>collab-production: collab: Store the current extension description (#67489)</title>
+    <content type="html">&lt;p&gt;This PR continues the improvements the extension search changes.&lt;/p&gt;
+&lt;p&gt;On first publish and when a newer version becomes current, collab now&lt;br&gt;
+copies the stored version’s description onto the extension row. For&lt;br&gt;
+backwards compatibility, we write both columns for now, I will change&lt;br&gt;
+this at a later point once we backfilled the added column and rolled out&lt;br&gt;
+the change entirely.&lt;/p&gt;
+&lt;p&gt;The corresponding database schema migration has been created in the&lt;br&gt;
+Cloud repo and applied to the production database.&lt;/p&gt;
+&lt;p&gt;Release Notes:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;N/A&lt;/li&gt;
+&lt;/ul&gt;</content>
+    <author>
+      <name>MrSubidubi</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/75036051?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/v1.32.0-pre</id>
+    <updated>2026-12-02T16:05:54Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/v1.32.0-pre"/>
+    <title>v1.32.0-pre</title>
+    <content type="html">&lt;p&gt;This week&#39;s release includes a quick way to compare new themes with your current one as you browse the theme picker, a way to switch between staged and unstaged changes in a single-file Git diff, and performance improvements across the app, from more responsive editing and rendering to lower memory use in large projects.&lt;/p&gt;</content>
+    <author>
+      <name>zed-zippy[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/2008959?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/v1.31.0</id>
+    <updated>2026-12-02T16:05:52Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/v1.31.0"/>
+    <title>v1.31.0</title>
+    <content type="html">&lt;p&gt;This week&#39;s release includes thread-only choices for agent models, profiles, and thinking effort, an Ultrafast response speed for supported OpenAI models, global agent skills in remote projects, faster project scanning, and performance improvements to app layout and terminal rendering.&lt;/p&gt;</content>
+    <author>
+      <name>zed-zippy[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/2008959?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/v1.31.0-pre</id>
+    <updated>2026-11-25T18:02:11Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/v1.31.0-pre"/>
+    <title>v1.31.0-pre</title>
+    <content type="html">&lt;p&gt;This week&#39;s release includes thread-only choices for agent models, profiles, and thinking effort, an Ultrafast response speed for supported OpenAI models, global agent skills in remote projects, faster project scanning, and performance improvements to app layout and terminal rendering.&lt;/p&gt;</content>
+    <author>
+      <name>zed-zippy[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/2008959?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/v1.30.2</id>
+    <updated>2026-11-25T17:43:29Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/v1.30.2"/>
+    <title>v1.30.2</title>
+    <content type="html">&lt;p&gt;This week&#39;s release includes reduced GPU usage across the app, a model picker for AI commit message generation in the Git Panel, a setting to hide the title bar, support for GPT-6.1 Terra, and faster scanning of large projects.&lt;/p&gt;</content>
+    <author>
+      <name>zed-zippy[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/2008959?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/340547520/v1.30.2-pre</id>
+    <updated>2026-11-20T15:57:54Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/zed-industries/zed/releases/tag/v1.30.2-pre"/>
+    <title>v1.30.2-pre</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;Fixed prompt caching for reusable OpenAI system instructions on GPT-6.2 and later. (&lt;a href=&quot;https://github.com/zed-industries/zed/pull/67253&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/zed-industries/zed/pull/67253/hovercard&quot;&gt;#67253&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;Fixed Text Finder showing results from the previous query when a search found no matches. (&lt;a href=&quot;https://github.com/zed-industries/zed/pull/67188&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/zed-industries/zed/pull/67188/hovercard&quot;&gt;#67188&lt;/a&gt;)&lt;/li&gt;
+&lt;/ul&gt;</content>
+    <author>
+      <name>zed-zippy[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/2008959?s=60&amp;v=4"/>
+  </entry>
+</feed>

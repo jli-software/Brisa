@@ -32,8 +32,8 @@ pub const LIST_WIDTH: f32 = 420.;
 pub const READER_PANEL: f32 = 620.;
 /// Tiles of the wall: at least this wide, this far apart.
 const TILE_MIN: f32 = 250.;
-const GAP: f32 = 16.;
-const PAD: f32 = 24.;
+pub(crate) const GAP: f32 = 16.;
+pub(crate) const PAD: f32 = 24.;
 
 /// What a button of the rail does.
 type RailAction = Box<dyn Fn(&mut Brisa, &mut Window, &mut Context<Brisa>)>;
@@ -1508,7 +1508,7 @@ impl Brisa {
                 "nav-mine",
                 Icon::new(Ph::Flame).text_color(danger),
                 t!("nav.mine").into(),
-                filter == Filter::Mine,
+                filter == Filter::Mine && !self.github_open(),
                 Box::new(|this, _, cx| this.select_filter(Filter::Mine, cx)),
                 cx,
             )
@@ -1520,11 +1520,40 @@ impl Brisa {
                     "nav-important",
                     Icon::new(Ph::Star).text_color(warning),
                     t!("nav.important").into(),
-                    filter == Filter::Important,
+                    filter == Filter::Important && !self.github_open(),
                     Box::new(|this, _, cx| this.select_filter(Filter::Important, cx)),
                     cx,
                 )
                 .into_any_element(),
+            );
+        }
+        if self.settings.github.show {
+            let open = self.github_open();
+            top.push(div().h(px(10.)).into_any_element());
+            top.push(
+                div()
+                    .relative()
+                    .child(button(
+                        "nav-github",
+                        Icon::new(Ph::GithubLogo.when_on(open)),
+                        t!("github.title").into(),
+                        open,
+                        Box::new(|this, window, cx| this.open_github(window, cx)),
+                        cx,
+                    ))
+                    .when(self.github_unread > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "nav-github-dot".into())
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(4.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(cx.theme().primary),
+                        )
+                    })
+                    .into_any_element(),
             );
         }
         let bottom: Vec<AnyElement> = vec![

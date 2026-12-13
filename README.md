@@ -14,9 +14,10 @@ with the JavaScript framework of the same name.
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
 - In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own radar (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
+- **GitHub**: discover the projects of the day, week or month as a wall of their own pictures, and follow projects you use – Brisa shows their important versions only, with what is new in your language
 - Microsoft 365 Service Health and Message Center
 
-Status: **0.15.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.18.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a title in your language and a rating –
@@ -326,6 +327,47 @@ the reading version, cut to at most 6 000 characters and to what fits a
 safe address (8 KB). **Never** your radar („Produkte“, „Firmen“,
 „Brisant“, „Stichwörter“).
 
+## GitHub (Entdecken und Folgen)
+
+The GitHub icon in the left rail opens an area of its own; nothing of it
+loads before you open it, so Start stays as fast as before.
+Settings → **GitHub** hides it.
+
+**Entdecken** (Discover) is GitHub's trending list – today, this week or
+this month – as a wall of the projects' own pictures: the picture a
+project chose for sharing, else the first real picture of its README (a
+screenshot or logo, never a badge), else the owner's avatar on a plate.
+GitHub's generated text card is never used. Logos sit whole on a plate
+that fits them; screenshots fill the tile. „Nur Software“ (on by default)
+shows only projects with downloads to install, and the platform buttons
+narrow it to Windows, macOS, Linux, Android, iOS or other downloads. A click opens
+the project as a card: description, stars, language, licence, latest
+version, platforms, „Auf GitHub“, the project's website and „Folgen“. If
+the trending page cannot be read, Brisa quietly shows the week's new
+projects from GitHub's search (50 stars or more) instead.
+
+**Folgen** (Follow): follow a project from its card, by pasting its
+address (Ctrl+V anywhere offers „Folgen (wichtige Versionen)“) or in the
+settings. Per project a level:
+
+| Level | Shows |
+|-------|-------|
+| Alle | every finished version |
+| Wichtige (default) | versions with new features; the AI decides unclear ones |
+| Nur grosse | big leaps only |
+
+Previews (beta, rc, nightly, canary …) and deploy tags never show. The code
+decides first: a new major version always shows, a minor or calendar
+version and – at „Wichtige“ – a patch go to the AI with the shortened
+release text, which rates it 1–3 and writes „Was ist neu“ in your
+language. Without AI a minor version shows and a patch does not. Several
+versions of one project in a row become one tile. The follow list syncs
+with `quellen.toml`.
+
+Brisa reads GitHub's public pages and release feeds like a browser, one
+project after another, and needs no GitHub account or key. Only the
+search fallback uses GitHub's API; if GitHub asks for a pause, Brisa waits.
+
 ## Auf mehreren Geräten (sync folder)
 
 Settings → **„Sync“** → „Ordner wählen …“: pick a folder
@@ -335,7 +377,7 @@ your other devices. Brisa keeps a folder `Brisa/` in it:
 | File | What |
 |------|------|
 | `einstellungen.toml` | every setting that differs from the defaults (theme, fetching, updates, AI profile and styles, budget, „Weiterfragen“) |
-| `quellen.toml` | categories in order, their sources and intervals |
+| `quellen.toml` | categories in order, their sources and intervals, followed GitHub projects with their level |
 | `gelesen/<device>-YYYY-MM.txt` | read / unread, one file per device and month |
 | `ki/<device>-YYYY-MM.jsonl` | AI rating and reading help: another device takes them instead of paying again |
 | `konflikte/` | merged conflict copies of the cloud client, kept 30 days |
@@ -398,16 +440,22 @@ On macOS Cmd replaces Ctrl.
   feeds with Brisa's own code (without URLs: all start sources);
   `-- --find <address> …` lists all feeds of a site like „Quelle
   hinzufügen“ (`BRISA_TRACE=1`: every request);
-  `-- --into <brisa.db>` fills a test database and loads its images.
+  `-- --into <brisa.db>` fills a test database and loads its images;
+  `-- --github trending | repo <owner/name> … | follow <owner/name> … |
+  fill <brisa.db> [<owner/name> …]` reads GitHub with Brisa's own code
+  (lists, a project page, releases with their levels, or a whole test
+  database with pictures and followed projects).
 - `cargo run -p brisa --features screenshot` with
   `BRISA_SCREENSHOT=shot.png` renders the window into a PNG without showing
   it (`BRISA_SHOT_OPEN=<n>` opens article n first).
   `BRISA_SHOT_OPEN_TITLE=<part>`, `BRISA_SHOT_FILTER=mine|wichtig|mark-<key>`
-  and `BRISA_SHOT_SETTINGS=1|allgemein|umfeld|ki|kategorien|weiterfragen`
+  and `BRISA_SHOT_SETTINGS=1|allgemein|umfeld|ki|kategorien|weiterfragen|github`
   (`BRISA_SHOT_STYLE=<category>` switches its style there),
   `BRISA_SHOT_ASK=1|<target>` (the menu of „Weiterfragen“),
   `BRISA_SHOT_SYNC=<folder>|1` (with `BRISA_SHOT_SETTINGS=allgemein`: the
   section „Sync-Ordner“; a folder is set up, so never a real cloud folder),
+  `BRISA_SHOT_GITHUB=entdecken|folgen|karte|version` (the GitHub area,
+  `BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`),
   `BRISA_SHOT_VIEW=wand|liste|fokus`, `BRISA_SHOT_SIDEBAR=1`,
   `BRISA_SHOT_BUNDLE=<source>` (opens its bundle), `BRISA_SHOT_READER=0`,
   `BRISA_SHOT_MENU=x,y` (right click there: priority of a source),
@@ -464,6 +512,12 @@ host; the article text is cleaned (control and invisible characters
 removed), cut and percent-encoded into the query, and opened without a
 shell (`open`, `xdg-open`, `url.dll`). The address is checked again right
 before it opens.
+
+GitHub content is untrusted like feeds: names, descriptions and release
+texts are shown as plain text, pictures go through the same image checks,
+and project links open only on `https://github.com`. Release texts go to
+the AI in marked blocks, its answer has a strict schema. Projects whose
+name or description point to adult content never reach the wall.
 
 Files in the sync folder are untrusted as well: size limits (1 MB for the
 shared files, 20 MB per device file), only `http`/`https` feed addresses,

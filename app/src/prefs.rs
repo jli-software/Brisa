@@ -18,6 +18,7 @@ use crate::icons::Ph;
 use brisa_core::ai::codex::{self as codex, LoginProblem};
 use brisa_core::ai::{self, Access, AiProvider, work};
 use brisa_core::db::Db;
+use brisa_core::github::Level;
 use brisa_core::secret;
 use brisa_core::settings::{
     AiSettings, Appearance, FeedSettings, LanguageChoice, MAX_DAYS, MAX_INTERVAL_MIN,
@@ -50,16 +51,19 @@ pub enum Page {
     Ai,
     Categories,
     Ask,
+    /// GitHub (stage 24): the area, the followed projects.
+    Github,
     Sync,
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
         Page::General,
         Page::Radar,
         Page::Ai,
         Page::Categories,
         Page::Ask,
+        Page::Github,
         Page::Sync,
     ];
 
@@ -70,6 +74,7 @@ impl Page {
             Page::Ai => t!("prefs.page_ai"),
             Page::Categories => t!("prefs.page_categories"),
             Page::Ask => t!("prefs.page_ask"),
+            Page::Github => t!("github.title"),
             Page::Sync => t!("prefs.page_sync"),
         }
     }
@@ -81,6 +86,7 @@ impl Page {
             Page::Ai => "ki",
             Page::Categories => "kategorien",
             Page::Ask => "weiterfragen",
+            Page::Github => "github",
             Page::Sync => "sync",
         }
     }
@@ -92,6 +98,7 @@ impl Page {
             Page::Ai => Ph::Sparkle,
             Page::Categories => Ph::SquaresFour,
             Page::Ask => Ph::ChatCircleDots,
+            Page::Github => Ph::GithubLogo,
             Page::Sync => Ph::ArrowsClockwise,
         }
     }
@@ -149,6 +156,11 @@ struct CategoryRow {
 pub struct SettingsView {
     brisa: WeakEntity<Brisa>,
     page: Page,
+    /// „GitHub-Bereich anzeigen“ (saved with the rest).
+    github_show: bool,
+    /// „Projekt folgen“: an address of github.com.
+    github_address: Entity<InputState>,
+    github_error: Option<SharedString>,
     /// The settings as they were: kept for categories not in the list.
     base: Settings,
     categories: Vec<CategoryRow>,
@@ -400,9 +412,14 @@ impl SettingsView {
             })
             .collect();
         let ask = ask_page::AskPage::new(&settings.ask, window, cx);
+        let github_address =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("github.address_placeholder")));
         Self {
             brisa,
             page: Page::General,
+            github_show: settings.github.show,
+            github_address,
+            github_error: None,
             base: settings.clone(),
             categories,
             appearance: settings.view.appearance(),
@@ -560,6 +577,7 @@ impl SettingsView {
         settings.ai = ai;
         settings.ask = self.ask.read(cx).map_err(|e| (Page::Ask, e))?;
         settings.update = self.update.clone();
+        settings.github.show = self.github_show;
         settings.view.set_appearance(self.appearance);
         settings.feeds = FeedSettings {
             interval_min: interval,
@@ -1319,6 +1337,156 @@ impl SettingsView {
 
     /// „Sync-Ordner“: where, when last, what went wrong; the question when
     /// the chosen folder already has Brisa's data.
+    /// „GitHub“: the area on or off; the followed projects with their
+    /// level – changed at once, like „Quellen verwalten“.
+    fn render_github(&mut self, cx: &mut Context<Self>) -> Div {
+        let follows = self
+            .brisa
+            .upgrade()
+            .map(|b| b.read(cx).github_follows())
+            .unwrap_or_default();
+        let show = Switch::new("settings-github-show")
+            .checked(self.github_show)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.github_show = *on;
+                cx.notify();
+            }));
+        let theme = cx.theme().clone();
+        let rows: Vec<AnyElement> = follows
+            .iter()
+            .enumerate()
+            .map(|(ix, follow)| {
+                let levels = Level::ALL.map(|level| {
+                    let key = level.key();
+                    let name = follow.name.clone();
+                    div()
+                        .debug_selector(move || format!("settings-github-{ix}-{key}"))
+                        .child(
+                            Button::new(SharedString::from(format!("settings-github-{ix}-{key}")))
+                                .small()
+                                .label(level.label())
+                                .tooltip(crate::github::level_hint(level))
+                                .map(|b| {
+                                    if follow.level == level {
+                                        b.primary()
+                                    } else {
+                                        b.ghost()
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(brisa) = this.brisa.upgrade() {
+                                        brisa.update(cx, |b, cx| b.github_follow(&name, level, cx));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                });
+                let name = follow.name.clone();
+                let remove = div()
+                    .debug_selector(move || format!("settings-github-{ix}-remove"))
+                    .child(
+                        Button::new(SharedString::from(format!("settings-github-{ix}-remove")))
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(Ph::Trash))
+                            .tooltip(t!("github.unfollow"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(brisa) = this.brisa.upgrade() {
+                                    brisa.update(cx, |b, cx| b.github_unfollow(&name, cx));
+                                }
+                                cx.notify();
+                            })),
+                    );
+                let sub = match (&follow.last_error, follow.checked) {
+                    (Some(e), _) => t!("github.check_failed", error = e),
+                    (None, Some(at)) => t!(
+                        "github.checked",
+                        when = brisa_core::time::age_label(at, brisa_core::now())
+                    ),
+                    (None, None) => t!("github.not_checked").to_string(),
+                };
+                line(follow.name.clone())
+                    .sub(sub)
+                    .control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(segmented(cx).children(levels))
+                            .child(remove),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let add = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.github_address).small()),
+                    )
+                    .child(
+                        div().debug_selector(|| "settings-github-add".into()).child(
+                            Button::new("settings-github-add")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(Ph::Plus))
+                                .label(t!("github.follow"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.github_follow_typed(window, cx)
+                                })),
+                        ),
+                    ),
+            )
+            .children(
+                self.github_error
+                    .clone()
+                    .map(|e| div().text_xs().text_color(theme.danger).child(e)),
+            );
+        let follows_group = group(Ph::Bell, t!("github.followed_projects"))
+            .tip("settings-github-levels", t!("github.levels_hint"))
+            .lines(rows)
+            .line(bare(add));
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(
+                group(Ph::GithubLogo, t!("github.title")).line(
+                    line(t!("github.show")).sub(t!("github.show_hint")).control(
+                        div()
+                            .debug_selector(|| "settings-github-show".into())
+                            .child(show),
+                    ),
+                ),
+            )
+            .child(follows_group)
+    }
+
+    fn github_follow_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.github_address.read(cx).value().to_string();
+        match brisa_core::github::repo_of(&text) {
+            Some(name) => {
+                self.github_error = None;
+                self.github_address
+                    .update(cx, |a, cx| a.set_value("", window, cx));
+                if let Some(brisa) = self.brisa.upgrade() {
+                    brisa.update(cx, |b, cx| {
+                        b.github_follow(&name, brisa_core::github::Level::Important, cx)
+                    });
+                }
+            }
+            None => self.github_error = Some(t!("github.not_repo").into()),
+        }
+        cx.notify();
+    }
+
     fn render_sync(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let Some(brisa) = self.brisa.upgrade() else {
@@ -1942,6 +2110,7 @@ impl Render for SettingsView {
             Page::Ai => self.render_ai(cx),
             Page::Categories => self.render_categories(cx),
             Page::Ask => self.render_ask(cx),
+            Page::Github => self.render_github(cx),
             Page::Sync => self.render_sync(cx),
         };
         let body = div()

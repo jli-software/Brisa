@@ -9,10 +9,20 @@
 //! site like „Quelle hinzufügen“ does (`BRISA_TRACE=1`: every request).
 //! `… --into <brisa.db> --opml <datei>` also imports the feeds of an OPML
 //! file before the refresh (like „OPML importieren“).
+//! `… --example probe -- --github trending` reads the trending lists
+//! (today, week, month); `--github repo <owner/name> …` a project's page,
+//! newest version and downloads; `--github follow <owner/name> …` its
+//! versions and which a follower sees; `--github fill <brisa.db>
+//! [owner/name …]` fills a (test) database like the area does – lists,
+//! details, pictures, and follows the projects named (no AI).
 
 fn main() {
     let fetcher = brisa_core::fetch::Fetcher::new().expect("HTTP-Client");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--github") {
+        github(&fetcher, &args[1..]);
+        return;
+    }
     if args.first().map(String::as_str) == Some("--find") {
         // `BRISA_TRACE=1`: every request and its answer.
         let trace = std::env::var_os("BRISA_TRACE").is_some();
@@ -139,5 +149,143 @@ fn main() {
     }
     if failed > 0 {
         std::process::exit(1);
+    }
+}
+
+/// `--github trending | repo <name>… | follow <name>… | fill <db> [name…]`.
+fn github(fetcher: &brisa_core::fetch::Fetcher, args: &[String]) {
+    use brisa_core::fetch::Kind;
+    use brisa_core::github::{self, Level, Period, page, release, trending};
+    let fetch = |u: &str, k| fetcher.fetch(u, k);
+    let now = brisa_core::now();
+    match args.first().map(String::as_str) {
+        Some("trending") => {
+            for period in Period::ALL {
+                let start = std::time::Instant::now();
+                match fetch(&trending::url(period), Kind::Github) {
+                    Ok(f) => {
+                        let list = trending::parse(&String::from_utf8_lossy(&f.body));
+                        println!(
+                            "{:?}: {} Projekte, {} ms",
+                            period,
+                            list.len(),
+                            start.elapsed().as_millis()
+                        );
+                        for l in list.iter().take(8) {
+                            println!(
+                                "  {:<40} ★{:>7} +{:<6} {:<12} {}",
+                                l.name,
+                                github::short_count(l.stars),
+                                github::short_count(l.gained),
+                                l.language.as_deref().unwrap_or("-"),
+                                l.description.chars().take(60).collect::<String>()
+                            );
+                        }
+                    }
+                    Err(e) => println!("{period:?}: FEHLER {e}"),
+                }
+            }
+        }
+        Some("repo") => {
+            for name in &args[1..] {
+                match fetch(&github::repo_url(name), Kind::Github) {
+                    Ok(f) => match page::parse(&String::from_utf8_lossy(&f.body), name) {
+                        Some(about) => {
+                            println!(
+                                "{name}: ★{} {:?} {:?}",
+                                about.stars, about.license, about.website
+                            );
+                            println!("  {}", about.description);
+                            for (url, kind) in &about.pictures {
+                                println!("  Bild {kind:?}: {url}");
+                            }
+                        }
+                        None => println!("{name}: Seite nicht lesbar"),
+                    },
+                    Err(e) => println!("{name}: FEHLER {e}"),
+                }
+                let feed = fetch(
+                    &format!("https://github.com/{name}/releases.atom"),
+                    Kind::Github,
+                )
+                .and_then(|f| release::from_feed(&f.body, name));
+                match feed {
+                    Ok(releases) => match release::latest_stable(&releases) {
+                        Some(latest) => {
+                            let names =
+                                fetch(&release::assets_url(name, &latest.tag), Kind::Github)
+                                    .map(|f| {
+                                        release::asset_names(&String::from_utf8_lossy(&f.body))
+                                    })
+                                    .unwrap_or_default();
+                            println!(
+                                "  Version {} ({:?}), {} Downloads, {:?}",
+                                latest.tag,
+                                latest.kind,
+                                names.len(),
+                                release::platforms(&names)
+                            );
+                        }
+                        None => println!("  keine fertige Version"),
+                    },
+                    Err(e) => println!("  Versionen: FEHLER {e}"),
+                }
+            }
+        }
+        Some("follow") => {
+            for name in &args[1..] {
+                let feed = fetch(
+                    &format!("https://github.com/{name}/releases.atom"),
+                    Kind::Github,
+                )
+                .and_then(|f| release::from_feed(&f.body, name));
+                match feed {
+                    Ok(releases) => {
+                        println!("{name}: {} Versionen", releases.len());
+                        for r in &releases {
+                            let verdicts: Vec<String> = Level::ALL
+                                .iter()
+                                .map(|l| format!("{}={:?}", l.key(), release::judge(*l, r.kind)))
+                                .collect();
+                            println!(
+                                "  {:<40} {:<8} {} {}",
+                                r.tag,
+                                r.kind.key(),
+                                brisa_core::time::clock(r.published),
+                                verdicts.join(" ")
+                            );
+                        }
+                    }
+                    Err(e) => println!("{name}: FEHLER {e}"),
+                }
+            }
+        }
+        Some("fill") => {
+            let path = std::path::PathBuf::from(args.get(1).expect("fill <brisa.db>"));
+            let mut db = brisa_core::db::Db::open(&path).expect("Datenbank");
+            for name in &args[2..] {
+                db.gh_follow(name, Level::Important, now).expect("folgen");
+            }
+            for period in Period::ALL {
+                let report =
+                    github::work::refresh_list(&mut db, &fetch, period, now, true).expect("Liste");
+                println!("Liste {period:?}: {report:?}");
+            }
+            let dir = path.parent().unwrap_or(std::path::Path::new("."));
+            let cache = brisa_core::images::Cache::in_data_dir(dir);
+            for round in 0..60 {
+                let report = github::work::step(&mut db, &fetch, &cache, brisa_core::now())
+                    .expect("Details");
+                println!("Runde {round}: {report:?}");
+                if !report.more || report.paused_until.is_some() || report.offline {
+                    break;
+                }
+            }
+            let report = github::work::follow_step(&mut db, &fetch, now).expect("Folgen");
+            println!("Folgen: {report:?}");
+        }
+        _ => eprintln!(
+            "--github trending | repo <owner/name>… | follow <owner/name>… | fill <brisa.db> [owner/name…]"
+        ),
     }
 }

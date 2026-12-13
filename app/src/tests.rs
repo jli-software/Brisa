@@ -1615,6 +1615,7 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
 mod ask;
 mod card;
 mod codex;
+mod github;
 mod language;
 mod prefs;
 mod spaces;

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::list::{CategoryEntry, SourceEntry, SourceList};
+use super::list::{CategoryEntry, GithubEntry, SourceEntry, SourceList};
 
 /// A settings table flattened: key path → value (tables split up, arrays
 /// whole).
@@ -376,7 +376,66 @@ pub fn merge_sources(
             }
         })
         .collect();
-    (SourceList { categories }, notes)
+    let github = merge_github(base, local, remote, prefer_local, winner, &mut notes);
+    (SourceList { categories, github }, notes)
+}
+
+/// Followed GitHub projects (stage 24): added on either side stays, gone
+/// on one side unchanged on the other goes; the level as any value.
+fn merge_github(
+    base: &SourceList,
+    local: &SourceList,
+    remote: &SourceList,
+    prefer_local: bool,
+    winner: &str,
+    notes: &mut Vec<String>,
+) -> Vec<GithubEntry> {
+    let find = |list: &SourceList, key: &str| -> Option<GithubEntry> {
+        list.github
+            .iter()
+            .find(|g| g.repo.to_lowercase() == key)
+            .cloned()
+    };
+    let mut order: Vec<String> = Vec::new();
+    for g in local
+        .github
+        .iter()
+        .chain(&remote.github)
+        .chain(&base.github)
+    {
+        let key = g.repo.to_lowercase();
+        if !order.contains(&key) {
+            order.push(key);
+        }
+    }
+    let mut out = Vec::new();
+    for key in order {
+        let (b, l, r) = (find(base, &key), find(local, &key), find(remote, &key));
+        let level = |g: &Option<GithubEntry>| g.as_ref().map(|g| g.level());
+        if !keep(level(&b).as_ref(), level(&l).as_ref(), level(&r).as_ref()) {
+            continue;
+        }
+        let (picked, conflict) = pick(
+            level(&b).as_ref(),
+            level(&l).as_ref(),
+            level(&r).as_ref(),
+            prefer_local,
+        );
+        let any = l.clone().or(r.clone()).expect("kept: one side has it");
+        if conflict {
+            notes.push(crate::t!(
+                "sync.github_note",
+                repo = any.repo,
+                note = winner
+            ));
+        }
+        let level = picked.unwrap_or_else(|| any.level());
+        out.push(GithubEntry {
+            level: super::list::level_entry(level),
+            ..any
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -385,6 +444,7 @@ mod tests {
 
     fn l(cats: &[(&str, &[(&str, &str)])]) -> SourceList {
         SourceList {
+            github: Vec::new(),
             categories: cats
                 .iter()
                 .map(|(name, sources)| CategoryEntry {
@@ -462,6 +522,52 @@ mod tests {
         assert_eq!(notes.len(), 2, "{notes:?}");
         let (m, _) = merge_sources(&base, &local, &remote, false);
         assert_eq!(m.categories[0].sources[0].title, "A dort");
+    }
+
+    #[test]
+    fn github_projekte_zusammenfuehren() {
+        use crate::github::Level;
+        let g = |entries: &[(&str, Level)]| SourceList {
+            categories: Vec::new(),
+            github: entries
+                .iter()
+                .map(|(repo, level)| GithubEntry {
+                    repo: repo.to_string(),
+                    level: super::super::list::level_entry(*level),
+                    extra: Default::default(),
+                })
+                .collect(),
+        };
+        let base = g(&[("a/a", Level::Important), ("b/b", Level::Important)]);
+        // Hier: b entfolgt, c neu. Dort: a auf „Nur grosse“, d neu.
+        let local = g(&[("a/a", Level::Important), ("c/c", Level::All)]);
+        let remote = g(&[
+            ("a/a", Level::Major),
+            ("b/b", Level::Important),
+            ("d/d", Level::Important),
+        ]);
+        let (m, notes) = merge_sources(&base, &local, &remote, true);
+        let got: Vec<(String, Level)> = m
+            .github
+            .iter()
+            .map(|e| (e.repo.clone(), e.level()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a/a".to_string(), Level::Major),
+                ("c/c".to_string(), Level::All),
+                ("d/d".to_string(), Level::Important),
+            ]
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // Beide ändern die Stufe: die bevorzugte Seite gewinnt.
+        let local = g(&[("a/a", Level::All)]);
+        let remote = g(&[("a/a", Level::Major)]);
+        let base = g(&[("a/a", Level::Important)]);
+        let (m, notes) = merge_sources(&base, &local, &remote, false);
+        assert_eq!(m.github[0].level(), Level::Major);
+        assert_eq!(notes.len(), 1);
     }
 
     #[test]

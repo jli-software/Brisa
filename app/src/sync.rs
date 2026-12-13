@@ -340,6 +340,9 @@ impl Brisa {
         }
         if changed {
             self.sources_changed(cx);
+            // Followed GitHub projects may have come or gone.
+            self.github_reload();
+            self.github_check_follows(cx);
         }
         if added > 0 {
             // New sources were never fetched: due at once.

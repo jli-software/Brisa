@@ -16,6 +16,14 @@
 //! `priority` (stage 9) is left out when normal; a version without it
 //! keeps it as an unknown field.
 //!
+//! Followed GitHub projects (stage 24), `level` left out when „Wichtige“:
+//!
+//! ```toml
+//! [[github]]
+//! repo = "zed-industries/zed"
+//! level = "major"
+//! ```
+//!
 //! Style, „Worauf achten“ and „Nur Betroffenes zeigen“ of a category live
 //! in `einstellungen.toml` (as in `settings.toml`). Fields this version does
 //! not know stay as they are (`extra`). What comes from the folder is
@@ -34,11 +42,42 @@ use crate::sources::Priority;
 /// Most categories and sources a `quellen.toml` may bring.
 pub const MAX_CATEGORIES: usize = 200;
 pub const MAX_SOURCES: usize = 2_000;
+/// Most followed GitHub projects.
+pub const MAX_GITHUB: usize = 500;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SourceList {
     #[serde(default, rename = "category", skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<CategoryEntry>,
+    /// Followed GitHub projects (stage 24).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub github: Vec<GithubEntry>,
+}
+
+/// A followed GitHub project.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GithubEntry {
+    /// `owner/name`.
+    pub repo: String,
+    /// [`crate::github::Level::key`]; none: „Wichtige“.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl GithubEntry {
+    pub fn level(&self) -> crate::github::Level {
+        self.level
+            .as_deref()
+            .and_then(crate::github::Level::from_key)
+            .unwrap_or_default()
+    }
+}
+
+/// How a level is written: „Wichtige“ is left out.
+pub fn level_entry(level: crate::github::Level) -> Option<String> {
+    (level != crate::github::Level::default()).then(|| level.key().to_string())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -83,6 +122,10 @@ pub fn priority_entry(priority: Priority) -> Option<String> {
 /// A category as this version compares it: name and (title, URL,
 /// interval, priority) of each source.
 pub type PlainCategory = (String, Vec<(String, String, Option<i64>, Priority)>);
+
+/// What this version compares: the categories, and the followed projects
+/// with their level.
+pub type Plain = (Vec<PlainCategory>, Vec<(String, crate::github::Level)>);
 
 impl SourceList {
     /// From the file's table (without `format`); unusable entries become
@@ -157,7 +200,31 @@ impl SourceList {
                 sources += 1;
             }
         }
-        SourceList { categories: out }
+        let mut github: Vec<GithubEntry> = Vec::new();
+        let mut repos: HashSet<String> = HashSet::new();
+        for entry in self.github {
+            let Some(repo) = crate::github::valid_name(entry.repo.trim()) else {
+                problems.push(crate::t!("sync.github_not_repo", repo = entry.repo.trim()));
+                continue;
+            };
+            if !repos.insert(repo.to_lowercase()) {
+                continue;
+            }
+            if github.len() >= MAX_GITHUB {
+                problems.push(crate::t!("sync.too_many_github", max = MAX_GITHUB));
+                break;
+            }
+            let level = level_entry(entry.level());
+            github.push(GithubEntry {
+                repo,
+                level,
+                extra: entry.extra,
+            });
+        }
+        SourceList {
+            categories: out,
+            github,
+        }
     }
 
     /// The file's text: `format` first, then the categories.
@@ -173,8 +240,14 @@ impl SourceList {
     }
 
     /// Without the fields of later versions: what this version compares.
-    pub fn plain(&self) -> Vec<PlainCategory> {
-        self.categories
+    pub fn plain(&self) -> Plain {
+        let github = self
+            .github
+            .iter()
+            .map(|g| (g.repo.to_lowercase(), g.level()))
+            .collect();
+        let categories = self
+            .categories
             .iter()
             .map(|c| {
                 (
@@ -185,7 +258,8 @@ impl SourceList {
                         .collect(),
                 )
             })
-            .collect()
+            .collect();
+        (categories, github)
     }
 
     /// The categories and sources in the database, in their order. Fields
@@ -227,7 +301,24 @@ impl SourceList {
                 name: c.name,
             })
             .collect();
-        Ok(SourceList { categories })
+        let gh_extra: HashMap<String, &toml::Table> = keep
+            .github
+            .iter()
+            .map(|g| (g.repo.to_lowercase(), &g.extra))
+            .collect();
+        let github = db
+            .gh_follows()?
+            .into_iter()
+            .map(|f| GithubEntry {
+                level: level_entry(f.level),
+                extra: gh_extra
+                    .get(&f.name.to_lowercase())
+                    .map(|t| (*t).clone())
+                    .unwrap_or_default(),
+                repo: f.name,
+            })
+            .collect();
+        Ok(SourceList { categories, github })
     }
 }
 
@@ -353,6 +444,27 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
         }
     }
     tx.commit().map_err(fail)?;
+    // Followed GitHub projects: new ones, their level; gone ones go.
+    let follows = db.gh_follows().map_err(fail)?;
+    let now = crate::now();
+    for entry in &want.github {
+        let have = follows
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(&entry.repo));
+        if have.is_none_or(|f| f.level != entry.level()) {
+            db.gh_follow(&entry.repo, entry.level(), now)
+                .map_err(fail)?;
+        }
+    }
+    for f in &follows {
+        if !want
+            .github
+            .iter()
+            .any(|g| g.repo.eq_ignore_ascii_case(&f.name))
+        {
+            db.gh_unfollow(&f.name).map_err(fail)?;
+        }
+    }
     let after = SourceList::from_db(db, &SourceList::default()).map_err(fail)?;
     applied.changed = before.plain() != after.plain();
     Ok(applied)
@@ -388,6 +500,53 @@ mod tests {
         let mut t: toml::Table = toml::from_str(&out).unwrap();
         t.remove("format");
         assert_eq!(list(&toml::to_string(&t).unwrap()), l);
+    }
+
+    #[test]
+    fn github_projekte_in_der_liste() {
+        let text = "[[github]]\nrepo = \"zed-industries/zed\"\nlevel = \"major\"\n\n\
+                    [[github]]\nrepo = \"localsend/localsend\"\nlevel = \"important\"\nnotiz = 1\n\n\
+                    [[github]]\nrepo = \"Zed-Industries/zed\"\n\n\
+                    [[github]]\nrepo = \"../../etc\"\n\n\
+                    [[github]]\nrepo = \"https://github.com/a/b\"\n";
+        let mut problems = Vec::new();
+        let l = SourceList::from_table(toml::from_str(text).unwrap(), &mut problems).unwrap();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(l.github.len(), 2, "doppelt nur einmal");
+        assert_eq!(l.github[0].level(), crate::github::Level::Major);
+        assert_eq!(l.github[1].level, None, "„Wichtige“ wird weggelassen");
+        assert_eq!(l.github[1].extra["notiz"].as_integer(), Some(1));
+        let out = l.to_text();
+        assert!(out.contains("[[github]]"), "{out}");
+        // Auf die Datenbank: folgen, Stufe ändern, entfolgen.
+        let mut db = Db::open_in_memory().unwrap();
+        db.gh_follow("weg/projekt", crate::github::Level::All, 1)
+            .unwrap();
+        db.gh_follow("zed-industries/zed", crate::github::Level::All, 1)
+            .unwrap();
+        let applied = apply(&mut db, &l).unwrap();
+        assert!(applied.changed);
+        let follows: Vec<(String, crate::github::Level)> = db
+            .gh_follows()
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.name, f.level))
+            .collect();
+        assert_eq!(
+            follows,
+            [
+                (
+                    "zed-industries/zed".to_string(),
+                    crate::github::Level::Major
+                ),
+                (
+                    "localsend/localsend".to_string(),
+                    crate::github::Level::Important
+                ),
+            ]
+        );
+        assert!(!apply(&mut db, &l).unwrap().changed);
+        assert_eq!(SourceList::from_db(&db, &l).unwrap().plain(), l.plain());
     }
 
     #[test]

@@ -33,6 +33,11 @@ pub fn date_time(ts: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The year of `ts` (local time): „2024“.
+pub fn year(ts: i64) -> String {
+    local(ts).map(|d| d.year().to_string()).unwrap_or_default()
+}
+
 /// Time only: `14:32`.
 pub fn clock(ts: i64) -> String {
     local(ts)

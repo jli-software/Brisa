@@ -50,13 +50,13 @@ pub fn category_icon(name: &str, style: Style) -> Ph {
 }
 
 /// What a button of the row shows.
-struct Chip {
-    id: String,
-    icon: Ph,
-    icon_color: Option<Hsla>,
-    label: String,
-    count: Option<usize>,
-    active: bool,
+pub(crate) struct Chip {
+    pub id: String,
+    pub icon: Ph,
+    pub icon_color: Option<Hsla>,
+    pub label: String,
+    pub count: Option<usize>,
+    pub active: bool,
 }
 
 /// „Mischung“ while it is open: a slider per value.
@@ -79,6 +79,7 @@ impl Brisa {
 
     /// A button of the row: the space, from the top, the search stays.
     pub(crate) fn select_space(&mut self, space: Space, cx: &mut Context<Self>) {
+        self.leave_github();
         match space {
             Space::Category(id) => self.filter = Filter::Category(id),
             other => {
@@ -240,7 +241,7 @@ impl Brisa {
     // ---- Pieces -------------------------------------------------------------
 
     /// One button of the row: symbol (filled when chosen), name, a number.
-    fn space_chip(
+    pub(crate) fn space_chip(
         &self,
         chip: Chip,
         on: impl Fn(&mut Brisa, &mut Context<Brisa>) + 'static,

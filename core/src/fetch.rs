@@ -44,6 +44,10 @@ pub enum Kind {
     Page,
     /// An image: `Content-Type: image/*` without SVG, at most [`MAX_BYTES`].
     Image,
+    /// A whole page, feed or API answer of GitHub (stage 24): HTML, Atom
+    /// or JSON, at most [`MAX_BYTES`], never conditional, only from
+    /// `github.com` and `api.github.com`.
+    Github,
 }
 
 /// An answer: its `Content-Type` and body.
@@ -123,6 +127,9 @@ impl Fetcher {
         }
         // Only what the user typed or chose as a source may be local; a
         // page, a feed or an image must not make Brisa knock on the router.
+        if kind == Kind::Github && !is_github(url) {
+            return Err(crate::t!("fetch.not_github").into());
+        }
         if matches!(kind, Kind::Candidate | Kind::Page | Kind::Image) && crate::links::is_local(url)
         {
             return Err(crate::t!("fetch.local").into());
@@ -144,6 +151,10 @@ impl Fetcher {
                 CANDIDATE_TIMEOUT,
             ),
             Kind::Page => ("text/html, application/xhtml+xml;q=0.9", IMAGE_TIMEOUT),
+            Kind::Github => (
+                "text/html, application/json;q=0.9, application/atom+xml;q=0.9",
+                TIMEOUT,
+            ),
             Kind::Image => (
                 "image/webp, image/jpeg, image/png, image/gif;q=0.9",
                 IMAGE_TIMEOUT,
@@ -179,7 +190,7 @@ impl Fetcher {
             });
         }
         if !status.is_success() {
-            return Err(format!("HTTP {}", status.as_u16()));
+            return Err(http_error(status.as_u16(), response.headers()));
         }
         let content_type = response
             .headers()
@@ -200,7 +211,7 @@ impl Fetcher {
         );
         let body = match kind {
             Kind::Page => read_head(response, PAGE_MAX_BYTES)?,
-            Kind::Feed | Kind::Check | Kind::Candidate | Kind::Image => {
+            Kind::Feed | Kind::Check | Kind::Candidate | Kind::Image | Kind::Github => {
                 if response.content_length().is_some_and(|n| n > MAX_BYTES) {
                     return Err(too_big());
                 }
@@ -225,6 +236,37 @@ impl Fetcher {
     }
 }
 
+/// `HTTP 404`; for 403 and 429 with how long to wait, if the server says
+/// (`HTTP 429 retry-after=60`, `HTTP 403 reset=1797000000`; read by
+/// [`crate::github::rate::pause_until`]).
+pub fn http_error(status: u16, headers: &reqwest::header::HeaderMap) -> String {
+    let mut text = format!("HTTP {status}");
+    if status == 403 || status == 429 {
+        let number = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<i64>().ok())
+        };
+        if let Some(seconds) = number("retry-after") {
+            text.push_str(&format!(" retry-after={seconds}"));
+        }
+        if let Some(reset) = number("x-ratelimit-reset") {
+            text.push_str(&format!(" reset={reset}"));
+        }
+    }
+    text
+}
+
+/// Only GitHub itself (pages, feeds, download lists, the search API).
+pub fn is_github(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && matches!(u.host_str(), Some("github.com" | "api.github.com"))
+            && u.port().is_none()
+    })
+}
+
 /// Is `content_type` right for `kind`? Feeds: anything (servers send all
 /// sorts). Pages: HTML. Images: `image/*`, but never SVG.
 pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> {
@@ -233,6 +275,15 @@ pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> 
         Kind::Feed | Kind::Check | Kind::Candidate => Ok(()),
         Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
         Kind::Page => Err(crate::t!("fetch.not_html", kind = ct)),
+        Kind::Github
+            if ct.is_empty()
+                || ct.contains("html")
+                || ct.contains("json")
+                || ct.contains("xml") =>
+        {
+            Ok(())
+        }
+        Kind::Github => Err(crate::t!("fetch.not_html", kind = ct)),
         Kind::Image if ct.starts_with("image/") && !ct.contains("svg") => Ok(()),
         Kind::Image => Err(crate::t!(
             "fetch.not_raster",

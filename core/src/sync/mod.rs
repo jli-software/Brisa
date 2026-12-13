@@ -241,18 +241,21 @@ fn settings_table(settings: &Settings) -> toml::Table {
     s.view.sidebar = false;
     s.ai.provider = String::new();
     s.ai.codex_model = String::new();
+    s.github.platforms = Vec::new();
     toml::from_str(&settings::to_toml(&s)).unwrap_or_default()
 }
 
 /// Keys per device, never merged (a folder written by hand may have
 /// them): `view.language` (0.8.0), `ai.provider` and `ai.codex_model`
 /// (0.9.0: not every device has Codex signed in), `view.start` and
-/// `view.sidebar` (0.10.0: the screen decides).
+/// `view.sidebar` (0.10.0: the screen decides), `github.platforms`
+/// (0.18.0: a Mac wants Mac programs).
 fn is_device_only(key: &[String]) -> bool {
     matches!(
         key,
         [a, b] if (a == "view" && (b == "language" || b == "start" || b == "sidebar"))
             || (a == "ai" && (b == "provider" || b == "codex_model"))
+            || (a == "github" && b == "platforms")
     )
 }
 
@@ -474,6 +477,7 @@ fn plan_settings(
     settings.view.language = local.settings.view.language.clone();
     settings.ai.provider = local.settings.ai.provider.clone();
     settings.ai.codex_model = local.settings.ai.codex_model.clone();
+    settings.github.platforms = local.settings.github.platforms.clone();
     if settings != *local.settings {
         plan.settings = Some(settings);
     }

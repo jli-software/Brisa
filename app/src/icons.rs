@@ -169,6 +169,15 @@ phosphor! {
     Warning => "warning",
     WarningCircle => "warning-circle",
     WindowsLogo => "windows-logo",
+    AndroidLogo => "android-logo",
+    AppleLogo => "apple-logo",
+    AppStoreLogo => "app-store-logo",
+    Compass => "compass",
+    DownloadSimple => "download-simple",
+    GitFork => "git-fork",
+    LinuxLogo => "linux-logo",
+    Package => "package",
+    Tag => "tag",
     X => "x",
     XCircle => "x-circle",
 }
@@ -256,6 +265,14 @@ impl Ph {
             Ph::WindowsLogo => Some(include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/assets/icons/ph/fill/windows-logo.svg"
+            ))),
+            Ph::GithubLogo => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/github-logo.svg"
+            ))),
+            Ph::Compass => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/compass.svg"
             ))),
             _ => None,
         }

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.18.0 – 2026-12-13
+
+GitHub in Brisa: discover new software as a wall of pictures, follow the
+projects you use and see only their big versions.
+
+- **GitHub area** (icon in the left rail; Settings → „GitHub“ hides it).
+  It loads only when you open it – Start stays as fast as before.
+- **Entdecken:** GitHub's trending projects of today, the week or the
+  month as an image wall. Each tile shows the project's own picture: its
+  sharing picture, else the first real picture of its README, else the
+  owner's avatar on a plate – never GitHub's text card. Logos sit whole
+  on a plate that fits them (light logos on a dark one), screenshots fill
+  the tile. „Nur Software“ shows only projects with downloads, the
+  platform buttons narrow it to yours. A click opens a card with the
+  facts, „Auf GitHub“, the website and „Folgen“. If the trending page
+  cannot be read, the week's new projects from GitHub's search come
+  instead. Projects with adult content never reach the wall.
+- **Folgen:** follow a project from its card, by pasting its address
+  („Folgen (wichtige Versionen)“) or in the settings, with a level per
+  project: Alle · Wichtige (default) · Nur grosse. Previews and deploy
+  tags never show; big versions always; the AI rates the unclear ones
+  from their release text and writes „Was ist neu“ in your language.
+  Several versions in a row become one tile, unread ones are counted on
+  the icon. The release text is shown cleaned (no links, checksums or
+  headings).
+- **Sync:** followed projects and their levels travel in `quellen.toml`.
+  Update Brisa on every device before following: an older Brisa does not
+  know them and may drop them at the next sync.
+- No GitHub account or key needed: Brisa reads the public pages and
+  release feeds and waits when GitHub asks for a pause.
+
 ## 0.17.3 – 2026-12-12
 
 - **The same article from two feeds comes once.** A site's „latest“ feed

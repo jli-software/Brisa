@@ -183,8 +183,94 @@ pub struct Settings {
     /// „Mischung“ of „Das Wichtigste“ (stage 18); goes through the sync
     /// folder.
     pub mix: crate::mix::MixSettings,
+    /// The GitHub area (stage 24).
+    pub github: GithubSettings,
     /// The sync folder of this device (0.7.0): never synced itself.
     pub sync: SyncSettings,
+}
+
+/// The GitHub area (stage 24). Its followed projects are in the database
+/// and go through the sync folder's `quellen.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GithubSettings {
+    /// The area in the sidebar (default on).
+    pub show: bool,
+    /// [`crate::github::Period::key`]: `daily`, `weekly` (default) or
+    /// `monthly`.
+    pub period: String,
+    /// Entdecken shows only projects with downloads (default on).
+    pub only_software: bool,
+    /// [`crate::github::Platform::key`]s Entdecken shows; empty: all. Per
+    /// device: a Mac wants Mac programs.
+    pub platforms: Vec<String>,
+}
+
+impl Default for GithubSettings {
+    fn default() -> Self {
+        GithubSettings {
+            show: true,
+            period: String::new(),
+            only_software: true,
+            platforms: Vec::new(),
+        }
+    }
+}
+
+impl GithubSettings {
+    pub fn period(&self) -> crate::github::Period {
+        crate::github::Period::from_key(&self.period).unwrap_or_default()
+    }
+
+    pub fn set_period(&mut self, period: crate::github::Period) {
+        self.period = if period == crate::github::Period::default() {
+            String::new()
+        } else {
+            period.key().to_string()
+        };
+    }
+
+    pub fn platforms(&self) -> Vec<crate::github::Platform> {
+        crate::github::Platform::ALL
+            .into_iter()
+            .filter(|p| self.platforms.iter().any(|k| k == p.key()))
+            .collect()
+    }
+
+    pub fn set_platforms(&mut self, platforms: &[crate::github::Platform]) {
+        self.platforms = crate::github::Platform::ALL
+            .into_iter()
+            .filter(|p| platforms.contains(p))
+            .map(|p| p.key().to_string())
+            .collect();
+    }
+
+    fn to_toml(&self) -> Option<toml::Value> {
+        let defaults = GithubSettings::default();
+        let mut table = toml::Table::new();
+        if self.show != defaults.show {
+            table.insert("show".into(), self.show.into());
+        }
+        if self.period() != crate::github::Period::default() {
+            table.insert("period".into(), self.period().key().to_string().into());
+        }
+        if self.only_software != defaults.only_software {
+            table.insert("only_software".into(), self.only_software.into());
+        }
+        let platforms = self.platforms();
+        if !platforms.is_empty() {
+            table.insert(
+                "platforms".into(),
+                toml::Value::Array(
+                    platforms
+                        .iter()
+                        .map(|p| p.key().to_string().into())
+                        .collect(),
+                ),
+            );
+        }
+        (!table.is_empty()).then_some(toml::Value::Table(table))
+    }
 }
 
 /// Where this device syncs to (see `sync`). Device-local: the one part of
@@ -856,6 +942,9 @@ pub fn to_toml(settings: &Settings) -> String {
     if let Some(mix) = settings.mix.to_toml() {
         root.insert("mix".into(), mix);
     }
+    if let Some(github) = settings.github.to_toml() {
+        root.insert("github".into(), github);
+    }
     let mut sync = toml::Table::new();
     if !settings.sync.folder.is_empty() {
         sync.insert("folder".into(), settings.sync.folder.clone().into());
@@ -917,6 +1006,10 @@ impl Settings {
         f.first_read_days = f.first_read_days.min(MAX_DAYS);
         f.keep_days = f.keep_days.min(MAX_DAYS);
         self.ask = self.ask.sanitized();
+        let github = self.github.period();
+        self.github.set_period(github);
+        let platforms = self.github.platforms();
+        self.github.set_platforms(&platforms);
         self.sync.device = crate::sync::clean_device(&self.sync.device);
         self
     }

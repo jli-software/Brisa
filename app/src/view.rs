@@ -407,6 +407,17 @@ pub struct Brisa {
     pub(crate) sync: crate::sync::SyncState,
     /// For the theme from the sync folder.
     pub(crate) window: Option<AnyWindowHandle>,
+    /// The GitHub area (stage 24): made when first opened.
+    pub(crate) github: Option<crate::github::GithubState>,
+    /// It is open instead of the articles.
+    pub(crate) github_open: bool,
+    /// Unread important versions of followed projects.
+    pub(crate) github_unread: usize,
+    /// GitHub may be asked (not in screenshots).
+    pub(crate) github_net: bool,
+    /// Followed projects are being checked (with the refresh).
+    pub(crate) github_checking: bool,
+    pub(crate) github_follow_task: Option<Task<()>>,
 }
 
 impl Brisa {
@@ -575,8 +586,18 @@ impl Brisa {
             ask_task: None,
             sync: crate::sync::SyncState::default(),
             window: Some(window.window_handle()),
+            github: None,
+            github_open: false,
+            github_unread: 0,
+            github_net: std::env::var_os("BRISA_SCREENSHOT").is_none(),
+            github_checking: false,
+            github_follow_task: None,
         };
         this.reload();
+        // One light count; the area itself loads only when opened.
+        if this.settings.github.show {
+            this.github_count();
+        }
         this.fill_medium(cx);
         if this.settings.ai.provider() == AiProvider::Codex {
             this.refresh_access();
@@ -748,6 +769,7 @@ impl Brisa {
         if !self.sync_then_ai(cx) {
             self.run_ai(cx);
         }
+        self.github_check_follows(cx);
         cx.notify();
     }
 
@@ -863,6 +885,7 @@ impl Brisa {
                         if worked {
                             this.reload();
                             this.reload_current_ai();
+                            this.github_reload();
                         }
                         this.update_ai_status();
                         cx.notify();
@@ -955,6 +978,9 @@ impl Brisa {
             self.restyle_later = false;
         }
         self.settings = settings;
+        if !self.settings.github.show {
+            self.leave_github();
+        }
         // A new key, another provider or other settings: try again from
         // the start.
         self.codex_refused = None;
@@ -1142,6 +1168,7 @@ impl Brisa {
     }
 
     pub(crate) fn select_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.leave_github();
         self.filter = filter;
         if filter == Filter::All {
             self.cross = None;
@@ -1467,6 +1494,7 @@ impl Brisa {
             self.mix_panel = None;
             window.focus(&self.focus, cx);
             cx.notify();
+        } else if self.github_open() && self.github_close_card(cx) {
         } else if self.reader_open && self.layout() != crate::start::Layout::List {
             self.close_card(cx);
         } else {
@@ -1616,7 +1644,7 @@ impl Brisa {
             warning,
             lead,
         } = item;
-        let active = self.filter == filter;
+        let active = self.filter == filter && !self.github_open();
         let warning_id = ElementId::from(SharedString::from(format!("{id}-warning")));
         div()
             .id(SharedString::from(id.clone()))
@@ -1678,6 +1706,48 @@ impl Brisa {
                         .child(count.to_string()),
                 )
             })
+    }
+
+    /// „GitHub“ in the sidebar (stage 24), the number of unread versions.
+    fn github_nav_item(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let active = self.github_open();
+        let count = self.github_unread;
+        div()
+            .id("nav-github")
+            .debug_selector(|| "nav-github".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .mx_2()
+            .h(px(30.))
+            .pl(px(10.))
+            .pr_2()
+            .rounded_md()
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.sidebar_foreground)
+            .when(active, |d| {
+                d.bg(theme.list_active).text_color(theme.foreground)
+            })
+            .when(!active, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_github(window, cx)))
+            .child(
+                Icon::new(Ph::GithubLogo.when_on(active))
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(div().flex_1().min_w_0().child(t!("github.title")))
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.primary)
+                        .child(count.to_string()),
+                )
+            })
+            .into_any_element()
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1816,6 +1886,10 @@ impl Brisa {
                     .into_any_element(),
                 );
             }
+        }
+        if self.settings.github.show {
+            items.push(div().h(px(8.)).into_any_element());
+            items.push(self.github_nav_item(cx));
         }
         items.push(
             div()
@@ -3289,8 +3363,24 @@ fn ai_step(
             }
         }
     };
-    let result = Db::open(path)
-        .and_then(|db| work::step(&db, &*provider, settings, priority, brisa_core::now()));
+    let result = Db::open(path).and_then(|mut db| {
+        let now = brisa_core::now();
+        let report = work::step(&db, &*provider, settings, priority, now)?;
+        if report.more || report.stop.is_some() {
+            return Ok(report);
+        }
+        // The articles are done: short titles and „Was ist neu“ of GitHub
+        // (stage 24; nothing to do unless the area was opened or a project
+        // is followed).
+        let github = brisa_core::github::ai::step(&mut db, &*provider, settings, now)?;
+        Ok(work::StepReport {
+            requests: report.requests + github.requests,
+            saved: report.saved + github.saved,
+            refused: report.refused + github.refused,
+            more: github.more,
+            stop: github.stop,
+        })
+    });
     (Some(provider), result)
 }
 
@@ -3735,21 +3825,30 @@ impl Render for Brisa {
         } else {
             self.render_rail(cx)
         };
-        let top = self.render_top_bar(cx);
-        let main: Vec<AnyElement> = match self.layout() {
-            crate::start::Layout::List => vec![
-                self.render_content(Some(crate::start::LIST_WIDTH), cx),
-                self.render_reader(cx),
-            ],
-            _ => {
-                let mut main = vec![self.render_content(None, cx)];
-                if self.reader_open
-                    && self.current.is_some()
-                    && self.layout() != crate::start::Layout::Wall
-                {
-                    main.push(self.render_reader_panel(cx));
+        let github = self.github_open();
+        let top = if github {
+            self.render_github_top(cx)
+        } else {
+            self.render_top_bar(cx)
+        };
+        let main: Vec<AnyElement> = if github {
+            vec![self.render_github(cx)]
+        } else {
+            match self.layout() {
+                crate::start::Layout::List => vec![
+                    self.render_content(Some(crate::start::LIST_WIDTH), cx),
+                    self.render_reader(cx),
+                ],
+                _ => {
+                    let mut main = vec![self.render_content(None, cx)];
+                    if self.reader_open
+                        && self.current.is_some()
+                        && self.layout() != crate::start::Layout::Wall
+                    {
+                        main.push(self.render_reader_panel(cx));
+                    }
+                    main
                 }
-                main
             }
         };
         let theme = cx.theme();

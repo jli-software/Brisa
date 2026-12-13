@@ -479,6 +479,12 @@ pub enum TaskKind {
     Full,
     /// „Verbindung testen“: the smallest possible request.
     Ping,
+    /// GitHub (stage 24): a short title and two sentences for up to 20
+    /// projects (`crate::github::ai`).
+    GithubRepos,
+    /// GitHub: significance 1–3, a title and „Was ist neu“ for a few
+    /// versions of followed projects.
+    GithubReleases,
 }
 
 /// One request to the AI. Only `system` and `user` (and the schema of

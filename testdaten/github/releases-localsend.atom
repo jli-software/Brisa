@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/localsend/localsend/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/localsend/localsend/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/localsend/localsend/releases.atom"/>
+  <title>Release notes from localsend</title>
+  <updated>2026-12-11T15:13:14Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/578822531/v1.19.1</id>
+    <updated>2026-12-12T21:59:20Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/localsend/localsend/releases/tag/v1.19.1"/>
+    <title>v1.19.1</title>
+    <content type="html">&lt;p&gt;Contains crucial bug fixes and QoL changes for Android TV.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;feat: show a banner in the receive tab instead of a popup for what&#39;s new after an update (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Tienisto/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Tienisto&quot;&gt;@Tienisto&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;feat(android): draw a focus ring around the focused control on TV (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Tienisto/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Tienisto&quot;&gt;@Tienisto&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;security: verify the saved fingerprint when sending to a favorite device (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Tienisto/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Tienisto&quot;&gt;@Tienisto&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;security: limit the size of JSON request bodies to prevent memory exhaustion (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Tienisto/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Tienisto&quot;&gt;@Tienisto&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;perf: stop the rotating logo animation when idle, covered or in background (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/juanjomurillo12/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/juanjomurillo12&quot;&gt;@juanjomurillo12&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix: show loading indicator while importing a large file selection from &quot;Send to&quot; or launch arguments (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/zhangkom/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/zhangkom&quot;&gt;@zhangkom&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix: keep multicast discovery working on old kernels without &lt;code&gt;SO_REUSEPORT&lt;/code&gt; (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/k6G52m4Dz75W/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/k6G52m4Dz75W&quot;&gt;@k6G52m4Dz75W&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix: remove dead Ko-fi donate button (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Bittu-the-coder/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Bittu-the-coder&quot;&gt;@Bittu-the-coder&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix(cli): remove the file of an upload that did not complete (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/imeerkhurram/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/imeerkhurram&quot;&gt;@imeerkhurram&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix(android): navigation fixes for TV (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Tienisto/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Tienisto&quot;&gt;@Tienisto&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix(linux): drag and drop from Dolphin and other portal-based file managers adds no files (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/mehmetbahadirgungor/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/mehmetbahadirgungor&quot;&gt;@mehmetbahadirgungor&lt;/a&gt;)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;a href=&quot;https://github.com/localsend/localsend/blob/main/app/assets/CHANGELOG.md&quot;&gt;Full Changelog&lt;/a&gt;&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/578822531/v1.19.0</id>
+    <updated>2026-11-24T20:17:03Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/localsend/localsend/releases/tag/v1.19.0"/>
+    <title>v1.19.0</title>
+    <content type="html">&lt;p&gt;This release also added the rpm package for the first time (e.g. for Fedora users).&lt;br&gt;
+Please note a breaking change in the CLI when sending files.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/578822531/v1.18.2</id>
+    <updated>2026-09-12T03:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/localsend/localsend/releases/tag/v1.18.2"/>
+    <title>v1.18.2</title>
+    <content type="html">&lt;p&gt;This release fixes compatibility issues with 1.17.0 and earlier.&lt;br&gt;
+Note: The Windows binaries have been updated to include a signature.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;feat: drag and drop files into the &quot;Receive via link&quot; browser page&lt;/li&gt;
+&lt;li&gt;feat(desktop): allow customizing the web share pages by placing HTML files in a &lt;code&gt;web&lt;/code&gt; folder next to the executable&lt;/li&gt;
+&lt;li&gt;feat(cli): add version info to the Windows executable&lt;/li&gt;
+&lt;li&gt;feat(linux): set actual version in the AppImage&lt;/li&gt;
+&lt;li&gt;security: do not follow HTTP redirects sent by peers&lt;/li&gt;
+&lt;li&gt;fix: restore compatibility with 1.17.0 and earlier versions on missing multicast networks&lt;/li&gt;
+&lt;li&gt;fix: devices running 1.17.0 and earlier could not add 1.18.0+ device as favorite&lt;/li&gt;
+&lt;li&gt;fix: ignore proxies, fixes &quot;TLS info not found&quot; when a system proxy (e.g. Shadowrocket) is enabled&lt;/li&gt;
+&lt;li&gt;fix: automatically restart the HTTP / multicast server when it dies or when the app resumes&lt;/li&gt;
+&lt;li&gt;fix: drag and drop with a mix of folders and files&lt;/li&gt;
+&lt;li&gt;fix: during transfer, add bottom padding when Advanced is open (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Chethan616/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Chethan616&quot;&gt;@Chethan616&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix: do not crash at startup when the executable path cannot be resolved (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/Shlomo116/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/Shlomo116&quot;&gt;@Shlomo116&lt;/a&gt;)&lt;/li&gt;
+&lt;li&gt;fix(android): ignore unknown or invalid file modification times when reading files&lt;/li&gt;
+&lt;li&gt;i18n: add Armenian&lt;/li&gt;
+&lt;/ul&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/578822531/v1.18.1</id>
+    <updated>2026-08-12T13:11:17Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/localsend/localsend/releases/tag/v1.18.1"/>
+    <title>v1.18.1</title>
+    <content type="html">&lt;p&gt;Android+iOS only hotfix update. See &lt;a href=&quot;https://github.com/localsend/localsend/releases/tag/v1.18.0&quot;&gt;1.18.0&lt;/a&gt; for the full release.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;fix: revert button icon sizes to 24&lt;/li&gt;
+&lt;li&gt;fix: when sending a message that is accepted immediately, a ghost device list tile appears&lt;/li&gt;
+&lt;li&gt;fix(mobile): when sending a link message, the &quot;Open&quot; button overflows&lt;/li&gt;
+&lt;li&gt;fix(android): add missing ACCESS_LOCAL_NETWORK permission that is required for Android 17+&lt;/li&gt;
+&lt;li&gt;i18n: add Belarusian (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/pavel-miniutka/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/pavel-miniutka&quot;&gt;@pavel-miniutka&lt;/a&gt;), Irish (&lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/aindriu80/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/aindriu80&quot;&gt;@aindriu80&lt;/a&gt;)&lt;/li&gt;
+&lt;/ul&gt;</content>
+    <author>
+      <name>Tienisto</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/38380847?s=60&amp;v=4"/>
+  </entry>
+</feed>

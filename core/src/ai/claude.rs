@@ -39,6 +39,8 @@ pub fn max_tokens(kind: TaskKind, translate: bool) -> u32 {
         (TaskKind::Full, true) => 13_000,
         (TaskKind::Full, false) => 4_000,
         (TaskKind::Ping, _) => 400,
+        (TaskKind::GithubRepos, _) => 6_000,
+        (TaskKind::GithubReleases, _) => 5_000,
     }
 }
 

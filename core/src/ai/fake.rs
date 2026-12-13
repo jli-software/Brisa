@@ -438,6 +438,8 @@ impl Provider for Fake {
         let de = super::prompt::is_german(&task.system);
         let text = match task.kind {
             TaskKind::Ping => "OK".to_string(),
+            TaskKind::GithubRepos => crate::github::ai::fake_repos(&task.user, de),
+            TaskKind::GithubReleases => crate::github::ai::fake_releases(&task.user, de),
             TaskKind::Overview => json!({
                 "articles": seen
                     .iter()

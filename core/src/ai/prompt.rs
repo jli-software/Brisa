@@ -647,6 +647,8 @@ pub fn schema(
             Some(full)
         }
         TaskKind::Ping => None,
+        TaskKind::GithubRepos => Some(crate::github::ai::repos_schema()),
+        TaskKind::GithubReleases => Some(crate::github::ai::releases_schema()),
     }
 }
 

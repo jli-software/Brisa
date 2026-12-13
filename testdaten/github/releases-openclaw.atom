@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/openclaw/openclaw/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/openclaw/openclaw/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/openclaw/openclaw/releases.atom"/>
+  <title>Release notes from openclaw</title>
+  <updated>2026-12-12T18:34:34Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1103012935/v2026.12.12-beta.2</id>
+    <updated>2026-12-12T21:04:23Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/v2026.12.12-beta.2"/>
+    <title>openclaw 2026.12.12-beta.2</title>
+    <content type="html">&lt;h2&gt;2026.12.12-beta.2&lt;/h2&gt;
+&lt;h3&gt;Highlights&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Use GPT-6.3 Astra with the bundled Codex runtime and select Persistent reasoning on supported OpenClaw routes. OpenClaw keeps Astra’s supported context and speed settings (&lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6956290119&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/218671&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/218671/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/218671&quot;&gt;#218671&lt;/a&gt;, &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6954408856&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/218618&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/218618/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/218618&quot;&gt;#218618&lt;/a&gt;, &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6954344239&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/218616&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/218616/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/218616&quot;&gt;#218616&lt;/a&gt;, &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6954503143&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/218626&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/218626/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/218626&quot;&gt;#218626&lt;/a&gt;; related &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6954276334&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/218613&quot; data-hovercard-type=&quot;issue&quot; data-hovercard-url=&quot;/openclaw/openclaw/issues/218613/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/issues/218613&quot;&gt;#218613&lt;/a&gt;, &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6954441506&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/218621&quot; data-hovercard-type=&quot;issue&quot; data-hovercard-url=&quot;/openclaw/openclaw/issues/218621/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/issues/218621&quot;&gt;#218621&lt;/a&gt;) Thanks &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/VACInc/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/VACInc&quot;&gt;@VACInc&lt;/a&gt;, &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/VictorSesma/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/VictorSesma&quot;&gt;@VictorSesma&lt;/a&gt;, &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/daniel-lxs/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/daniel-lxs&quot;&gt;@daniel-lxs&lt;/a&gt;, and &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/vyctorbrzezowski/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/vyctorbrzezowski&quot;&gt;@vyctorbrzezowski&lt;/a&gt;.&lt;/li&gt;
+&lt;li&gt;Chats and agents with an incompatible saved Access choice can continue with compatible Access, without automatically raising privileges or saving a misleading choice when the runtime changes (&lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6944278631&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/218368&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/218368/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/218368&quot;&gt;#218368&lt;/a&gt;, &lt;a class=&quot;issue-link js-issue-link&quot; </content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1103012935/v2026.12.10</id>
+    <updated>2026-12-12T16:36:04Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/v2026.12.10"/>
+    <title>openclaw 2026.12.10</title>
+    <content type="html">
+&lt;h2&gt;OpenClaw v2026.12.10&lt;/h2&gt;
+&lt;p&gt;12 commits · 9 pull requests · 6 contributors&lt;/p&gt;
+&lt;h3&gt;Changes included in this release&lt;/h3&gt;
+&lt;p&gt;The release notes and changelog contain the same content, presented in two formats:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href=&quot;https://docs.openclaw.ai/releases/2026.12.10&quot; rel=&quot;nofollow&quot;&gt;Release notes&lt;/a&gt; — formatted for people.&lt;/li&gt;
+&lt;li&gt;&lt;a href=&quot;https://raw.githubusercontent.com/openclaw/openclaw/main/CHANGELOG/2026.12.10.md&quot; rel=&quot;nofollow&quot;&gt;Changelog&lt;/a&gt; — plain Markdown for AI agents and tools.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Thanks&lt;/h3&gt;
+&lt;p&gt;&lt;a href=&quot;https://github.com/daniel-lxs&quot;&gt;@daniel-lxs&lt;/a&gt; &lt;a href=&quot;https://github.com/obviyus&quot;&gt;@obviyus&lt;/a&gt; &lt;a href=&quot;https://github.com/RomneyDa&quot;&gt;@RomneyDa&lt;/a&gt; &lt;a href=&quot;https://github.com/VACInc&quot;&gt;@VACInc&lt;/a&gt; &lt;a href=&quot;https://github.com/VictorSesma&quot;&gt;@VictorSesma&lt;/a&gt; &lt;a href=&quot;https://github.com/vyctorbrzezowski&quot;&gt;@vyctorbrzezowski&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;Complete contribution record&lt;/h3&gt;
+&lt;p&gt;&lt;a href=&quot;https://github.com/openclaw/openclaw/blob/v2026.12.10/CHANGELOG/records/2026.12.10.md#complete-contribution-record&quot;&gt;Tagged contribution record&lt;/a&gt; · &lt;a href=&quot;https://github.com/openclaw/openclaw/pull/218671&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/218671/hovercard&quot;&gt;Persistent reasoning for GPT-6.3 Astra (#218671)&lt;/a&gt;&lt;/p&gt;
+&lt;h3&gt;Release verification&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;npm package: &lt;a href=&quot;https://www.npmjs.com/package/openclaw/v/2026.12.10&quot; rel=&quot;nofollow&quot;&gt;https://www.npmjs.com/package/openclaw/v/2026.12.10&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;registry tarball: &lt;a href=&quot;https://registry.npmjs.org/openclaw/-/openclaw-2026.12.10.tgz&quot; rel=&quot;nofollow&quot;&gt;https://registry.npmjs.org/openclaw/-/openclaw-2026.12.10.tgz&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;integrity: &lt;code&gt;sha512-oERunOShJYs4NPndCVGsui/QwZAKuDCgTC8UprOh4tC6Ifk9ZutMIqHVVHlEb8zyBKUyI+MZiyZdmE0V4WEliQ==&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;release SHA: &lt;code&gt;0f68edcaed4adacaf1ce2df4d887bf603949b664&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;full release CI report: &lt;a href=&quot;https://github.com/openclaw/releases/blob/main/evidence/2026.12.10/release-evidence.md&quot;&gt;https://github.com/openclaw/releases/blob/main/evidence/2026.12.10/release-evidence.md&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;release publish: &lt;a href=&quot;https://github.com/openclaw/openclaw/actions/runs/48920530964&quot;&gt;https://github.com/openclaw/openclaw/actions/runs/48920530964&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;npm preflight: &lt;a href=&quot;https://github.com/openclaw/openclaw/actions/runs/48917267611&quot;&gt;https://github.com/openclaw/openclaw/actions/runs/48917267611&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;full release validation: &lt;a href=&quot;https://github.com/openclaw/openclaw/actions/runs/48917046212&quot;&gt;https://github.com/openclaw/openclaw/actions/runs/48917046212&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;plugin npm publish: &lt;a href=&quot;https://github.com/openclaw/openclaw/actions/runs/48921495288&quot;&gt;https://github.com/openclaw/openclaw/actions/runs/48921495288&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;ClawHub registry update: independent publication; see the release publish run summary for its status.&lt;/li&gt;
+&lt;li&gt;OpenClaw npm publish: &lt;a href=&quot;https://github.com/openclaw/openclaw/actions/runs/48922935379&quot;&gt;https://github.com/openclaw/openclaw/actions/runs/48922935379&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;npm Telegram beta E2E: not supplied&lt;/li&gt;
+&lt;li&gt;Android APK: skipped — Android releases are independent of Gateway releases.&lt;/li&gt;
+&lt;/ul&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1103012935/release-publish/199da5a2ad5a-1797039871</id>
+    <updated>2026-12-12T00:40:06Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/release-publish%2F199da5a2ad5a-1797039871"/>
+    <title>release-publish/199da5a2ad5a-1797039871</title>
+    <content type="html">&lt;p&gt;fix(ui): open Knowledge search for the selected agent from Memory set…&lt;/p&gt;</content>
+    <author>
+      <name>daniel-lxs</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/57051444?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1103012935/release-publish/9daf0bc2937b-1797099779</id>
+    <updated>2026-12-12T15:40:40Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/release-publish%2F9daf0bc2937b-1797099779"/>
+    <title>release-publish/9daf0bc2937b-1797099779</title>
+    <content type="html">&lt;p&gt;fix(ci): recognize the standalone WhatsApp contact follow-up proof in…&lt;/p&gt;</content>
+    <author>
+      <name>daniel-lxs</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/57051444?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1103012935/release-publish/b82b0fe86359-1797043086</id>
+    <updated>2026-12-12T02:00:27Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/release-publish%2Fb82b0fe86359-1797043086"/>
+    <title>release-publish/b82b0fe86359-1797043086: fix(macos): use the configured ElevenLabs key for Talk (#218716)</title>
+    <content type="html">&lt;p&gt;Co-authored-by: daniel-lxs &lt;a href=&quot;mailto:57051444+daniel-lxs@users.noreply.github.com&quot;&gt;57051444+daniel-lxs@users.noreply.github.com&lt;/a&gt;&lt;/p&gt;</content>
+    <author>
+      <name>daniel-lxs</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/57051444?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1103012935/v2026.12.12-beta.1</id>
+    <updated>2026-12-12T02:44:01Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/v2026.12.12-beta.1"/>
+    <title>openclaw 2026.12.12-beta.1</title>
+    <content type="html">&lt;h2&gt;2026.12.12-beta.1&lt;/h2&gt;
+&lt;h3&gt;Highlights&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Knowledge can learn from Notion pages through the Learn from Notion scribe (&lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6847931729&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/214877&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/214877/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/214877&quot;&gt;#214877&lt;/a&gt;; related &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6651489724&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/206845&quot; data-hovercard-type=&quot;issue&quot; data-hovercard-url=&quot;/openclaw/openclaw/issues/206845/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/issues/206845&quot;&gt;#206845&lt;/a&gt;) Thanks &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/gisk0/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/gisk0&quot;&gt;@gisk0&lt;/a&gt;, &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/jalehman/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/jalehman&quot;&gt;@jalehman&lt;/a&gt;, and &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/chapati23/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/chapati23&quot;&gt;@chapati23&lt;/a&gt;.&lt;/li&gt;
+&lt;li&gt;Google AI Ultra subscribers can use Gemini web search without a separate API key; existing search API keys still take precedence (&lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6921645141&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/217680&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/217680/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/217680&quot;&gt;#217680&lt;/a&gt;) Thanks &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; data-hovercard-url=&quot;/users/obviyus/hovercard&quot; data-octo-click=&quot;hovercard-link-click&quot; data-octo-dimensions=&quot;link_type:self&quot; href=&quot;https://github.com/obviyus&quot;&gt;@obviyus&lt;/a&gt;.&lt;/li&gt;
+&lt;li&gt;The Control UI Sessions hub adds bulk archiving and group and person filters, and Projects shows a grouped list that matches the Sessions view (&lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6837291167&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/214452&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/214452/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/214452&quot;&gt;#214452&lt;/a&gt;, &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6891543807&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/216772&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/openclaw/openclaw/pull/216772/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/pull/216772&quot;&gt;#216772&lt;/a&gt;; related &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6836675993&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/214431&quot; data-hovercard-type=&quot;issue&quot; data-hovercard-url=&quot;/openclaw/openclaw/issues/214431/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/issues/214431&quot;&gt;#214431&lt;/a&gt;, &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6890671185&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/openclaw/openclaw/issues/216730&quot; data-hovercard-type=&quot;issue&quot; data-hovercard-url=&quot;/openclaw/openclaw/issues/216730/hovercard&quot; href=&quot;https://github.com/openclaw/openclaw/issues/216730&quot;&gt;#216730&lt;/a&gt;) Thanks &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-t</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+</feed>

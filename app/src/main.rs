@@ -6,6 +6,7 @@
 mod ask;
 mod card;
 mod fonts;
+mod github;
 mod icons;
 mod manage;
 mod palette;

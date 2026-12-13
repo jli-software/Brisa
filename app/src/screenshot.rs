@@ -33,7 +33,11 @@
 //! `BRISA_SHOT_MIX=1` opens „Mischung“, `BRISA_SHOT_NEW=<n>` holds the
 //! newest n articles back behind the pill (stage 21; `start` = `wichtigste`). On the wall `BRISA_SHOT_OPEN`
 //! opens the card (stage 19), `BRISA_SHOT_STEP=<n>` pages on in it,
-//! `BRISA_SHOT_CLOSE=1` closes it again. Before the picture Brisa waits for the AI (with
+//! `BRISA_SHOT_CLOSE=1` closes it again. `BRISA_SHOT_GITHUB=entdecken|
+//! folgen|karte|version` opens the GitHub area (stage 24; `karte`: the
+//! card of the first project, `version`: of the first version) – without
+//! asking GitHub: fill a test database with `probe -- --github fill`
+//! first (`BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`). Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
 use std::path::PathBuf;
@@ -146,6 +150,36 @@ pub fn after_open(
                         if let Some(key) = key {
                             this.toggle_bundle(key, cx);
                             this.scroll_cursor_to_top();
+                        }
+                    })
+                })?;
+            }
+            if let Ok(what) = std::env::var("BRISA_SHOT_GITHUB") {
+                cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| {
+                        use brisa_core::github::Period;
+                        let period = match std::env::var("BRISA_SHOT_GITHUB_PERIOD").as_deref() {
+                            Ok("heute") => Some(Period::Today),
+                            Ok("woche") => Some(Period::Week),
+                            Ok("monat") => Some(Period::Month),
+                            _ => None,
+                        };
+                        this.open_github(window, cx);
+                        if let Some(period) = period {
+                            this.github_set_period(period, cx);
+                        }
+                        use crate::github::{CardOf, Tab};
+                        match what.as_str() {
+                            "folgen" | "version" => this.github_set_tab(Tab::Follow, cx),
+                            _ => {}
+                        }
+                        let card = this.github.as_ref().and_then(|g| match what.as_str() {
+                            "karte" => g.repos.first().map(|r| CardOf::Repo(r.name.clone())),
+                            "version" => g.series.first().map(|s| CardOf::Releases(s.clone())),
+                            _ => None,
+                        });
+                        if let Some(card) = card {
+                            this.github_open_card(card, cx);
                         }
                     })
                 })?;

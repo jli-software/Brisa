@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/NousResearch/hermes-agent/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/NousResearch/hermes-agent/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/NousResearch/hermes-agent/releases.atom"/>
+  <title>Release notes from hermes-agent</title>
+  <updated>2026-12-13T14:40:11Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1024554267/rc.2-v1.0.4</id>
+    <updated>2026-12-13T14:40:11Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/rc.2-v1.0.4"/>
+    <title>rc.2-v1.0.4</title>
+    <content type="html">&lt;p&gt;{&quot;attempt&quot;:2,&quot;autopublish&quot;:false,&quot;claimEpoch&quot;:1797172811,&quot;commit&quot;:&quot;4f…&lt;/p&gt;</content>
+    <author>
+      <name>teknium1</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/127238744?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/rc.1-v1.0.4</id>
+    <updated>2026-12-13T13:06:48Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/rc.1-v1.0.4"/>
+    <title>rc.1-v1.0.4</title>
+    <content type="html">&lt;p&gt;{&quot;attempt&quot;:1,&quot;autopublish&quot;:false,&quot;claimEpoch&quot;:1797167208,&quot;commit&quot;:&quot;8d…&lt;/p&gt;</content>
+    <author>
+      <name>teknium1</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/127238744?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/canary.20261213T065224Z-v1.0.3</id>
+    <updated>2026-12-13T07:30:07Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261213T065224Z-v1.0.3"/>
+    <title>Hermes Agent canary canary.20261213T065224Z-v1.0.3</title>
+    <content type="html">&lt;h1&gt;Hermes Agent v1.0.3+canary.20261213T065224Z (canary.20261213T065224Z-v1.0.3)&lt;/h1&gt;
+&lt;p&gt;&lt;strong&gt;Release Date:&lt;/strong&gt; December 13, 2026&lt;/p&gt;
+
+&lt;h2&gt;Downloads&lt;/h2&gt;
+&lt;h3&gt;Hermes Desktop&lt;/h3&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;OS&lt;/th&gt;
+&lt;th&gt;Architecture&lt;/th&gt;
+&lt;th&gt;Download&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;macOS&lt;/td&gt;
+&lt;td&gt;Apple Silicon (M-series)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261213T065224Z-v1.0.3/HermesBundled-1.0.3_canary.20261213T065224Z-mac-arm64.dmg&quot; rel=&quot;nofollow&quot;&gt;DMG&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Windows&lt;/td&gt;
+&lt;td&gt;x86 (64-bit)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261213T065224Z-v1.0.3/HermesBundled-1.0.3_canary.20261213T065224Z-win-x64.msixbundle&quot; rel=&quot;nofollow&quot;&gt;MSIXBUNDLE (manual install and updates)&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Windows&lt;/td&gt;
+&lt;td&gt;ARM (arm64 / aarch64)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261213T065224Z-v1.0.3/HermesBundled-1.0.3_canary.20261213T065224Z-win-arm64.msixbundle&quot; rel=&quot;nofollow&quot;&gt;MSIXBUNDLE (manual install and updates)&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h3&gt;Native install/chat smoke&lt;/h3&gt;
+&lt;p&gt;Download availability is independent of smoke status. Each result covers all native legs in that format group. Diagnostic Linux AppImage install/chat smokes run independently of the required table below; unsigned Store envelopes are not install-smoked. No-upload dry tags have no download handoff and are not smoke-qualified.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/abandoned-rc.1-v1.0.4</id>
+    <updated>2026-12-13T14:17:22Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/abandoned-rc.1-v1.0.4"/>
+    <title>abandoned-rc.1-v1.0.4</title>
+    <content type="html">&lt;p&gt;{&quot;attempt&quot;:1,&quot;attemptRef&quot;:&quot;rc.1-v1.0.4&quot;,&quot;schema&quot;:1,&quot;version&quot;:&quot;1.0.4&quot;}&lt;/p&gt;</content>
+    <author>
+      <name>teknium1</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/127238744?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/v1.0.3</id>
+    <updated>2026-12-12T20:35:40Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.3"/>
+    <title>Hermes Agent v1.0.3</title>
+    <content type="html">&lt;h1&gt;Hermes Agent v1.0.3&lt;/h1&gt;
+&lt;p&gt;&lt;strong&gt;Release Date:&lt;/strong&gt; December 12, 2026&lt;/p&gt;
+&lt;blockquote&gt;
+&lt;p&gt;Patch release. This tag rolls up the ~372 PRs merged since v1.0.2 into a stable release for every channel: the desktop apps (macOS .dmg/.zip, Windows installers, Linux AppImages), the Microsoft Store app, the CLI, Docker and Hermes Cloud. Full curated notes for this window ship with v1.1.0.&lt;/p&gt;
+&lt;/blockquote&gt;
+
+&lt;h2&gt;Windows app on v1.0.0–v1.0.2: updating to this release&lt;/h2&gt;
+&lt;blockquote&gt;
+&lt;p&gt;&lt;strong&gt;Windows Store-style app (App Installer / Store) on v1.0.0–v1.0.2: updating to this release.&lt;/strong&gt; The in-app update fails while the background gateway is running (error 0x80073D02; &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6926851442&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/NousResearch/hermes-agent/issues/167580&quot; data-hovercard-type=&quot;issue&quot; data-hovercard-url=&quot;/NousResearch/hermes-agent/issues/167580/hovercard&quot; href=&quot;https://github.com/NousResearch/hermes-agent/issues/167580&quot;&gt;#167580&lt;/a&gt;). To update: click &lt;strong&gt;Update now&lt;/strong&gt;; when it fails, leave the &lt;strong&gt;&quot;Update Hermes Agent?&quot;&lt;/strong&gt; window open, end the Hermes gateway (&lt;code&gt;python.exe&lt;/code&gt;) in Task Manager, then click &lt;strong&gt;Update&lt;/strong&gt;. From this release on, in-app updates drain the gateway themselves (&lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;6946980190&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.com/NousResearch/hermes-agent/issues/168133&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/NousResearch/hermes-agent/pull/168133/hovercard&quot; href=&quot;https://github.com/NousResearch/hermes-agent/pull/168133&quot;&gt;#168133&lt;/a&gt;).&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2&gt;About this release&lt;/h2&gt;
+&lt;p&gt;Measured at commit &lt;code&gt;0d1146454c&lt;/code&gt;, the window since v1.0.2 contains &lt;strong&gt;1,660 non-merge commits&lt;/strong&gt; across &lt;strong&gt;2,366 changed files&lt;/strong&gt; (+133,324 / −28,734), &lt;strong&gt;372 merged PRs&lt;/strong&gt; and &lt;strong&gt;145 closed issues&lt;/strong&gt;.&lt;/p&gt;
+&lt;p&gt;Also in the window, undocumented here on purpose: Gemini Transcribe 1 as a built-in speech-to-text provider, microphone and speaker selection for CLI/TUI voice, ElevenLabs Realtime and Grok as live voice engines, GPT-Live on a ChatGPT subscription sign-in, spoken progress lines and voice-answered approvals in Voice Chat, the next compaction summary prepared ahead of time by default and reused by &lt;code&gt;/compress&lt;/code&gt;, goals that re-check their blocker and resume themselves, hot-reload of an updated plugin&#39;s platform adapter, a model search box in the Desktop model sheet, a faster code highlighter and many Desktop sidebar and composer speedups, and &lt;code&gt;openai/gpt-6.3-astra&lt;/code&gt; in the OpenRouter and Nous Portal pickers.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Full curated release notes for this window ship with v1.1.0&lt;/strong&gt;, which will document everything from v1.0.0 onward — highlights, feature areas, and complete contributor credits. Nothing in this window is skipped.&lt;/p&gt;
+&lt;h2&gt;Updating&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Desktop app (.dmg / .exe / AppImage): updates itself, or download it from the table above.&lt;/li&gt;
+&lt;li&gt;Microsoft Store app: updates through the Store.&lt;/li&gt;
+&lt;li&gt;CLI: &lt;code&gt;hermes update&lt;/code&gt;, or re-run the installer one-liner.&lt;/li&gt;
+&lt;li&gt;Docker / Hermes Cloud: &lt;code&gt;nousresearch/hermes-agent:stable&lt;/code&gt; (or &lt;code&gt;:latest&lt;/code&gt;).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href=&quot;https://github.com/NousResearch/hermes-agent/compare/v1.0.2...v1.0.3&quot;&gt;v1.0.2...v1.0.3&lt;/a&gt;&lt;/p&gt;
+&lt;div class=&quot;markdown-alert markdown-alert-note&quot;&gt;&lt;p class=&quot;markdown-alert-title&quot;&gt;&lt;svg data-component=&quot;Octicon&quot; class=&quot;octicon octicon-info mr-2&quot; viewBox=&quot;0 0 16 16&quot; version=&quot;1.1&quot; width=&quot;16&quot; height=&quot;16&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;Note&lt;/p&gt;</content>
+    <author>
+      <name>teknium1</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/127238744?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/rc.1-v1.0.3</id>
+    <updated>2026-12-12T19:29:30Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/rc.1-v1.0.3"/>
+    <title>rc.1-v1.0.3</title>
+    <content type="html">&lt;p&gt;{&quot;attempt&quot;:1,&quot;autopublish&quot;:false,&quot;claimEpoch&quot;:1797103770,&quot;commit&quot;:&quot;0d…&lt;/p&gt;</content>
+    <author>
+      <name>teknium1</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/127238744?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/canary.20261212T203744Z-v1.0.3</id>
+    <updated>2026-12-12T21:14:24Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261212T203744Z-v1.0.3"/>
+    <title>Hermes Agent canary canary.20261212T203744Z-v1.0.3</title>
+    <content type="html">&lt;h1&gt;Hermes Agent v1.0.3+canary.20261212T203744Z (canary.20261212T203744Z-v1.0.3)&lt;/h1&gt;
+&lt;p&gt;&lt;strong&gt;Release Date:&lt;/strong&gt; December 12, 2026&lt;/p&gt;
+
+&lt;h2&gt;Downloads&lt;/h2&gt;
+&lt;h3&gt;Hermes Desktop&lt;/h3&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;OS&lt;/th&gt;
+&lt;th&gt;Architecture&lt;/th&gt;
+&lt;th&gt;Download&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;macOS&lt;/td&gt;
+&lt;td&gt;Apple Silicon (M-series)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261212T203744Z-v1.0.3/HermesBundled-1.0.3_canary.20261212T203744Z-mac-arm64.dmg&quot; rel=&quot;nofollow&quot;&gt;DMG&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Windows&lt;/td&gt;
+&lt;td&gt;x86 (64-bit)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261212T203744Z-v1.0.3/HermesBundled-1.0.3_canary.20261212T203744Z-win-x64.msixbundle&quot; rel=&quot;nofollow&quot;&gt;MSIXBUNDLE (manual install and updates)&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Windows&lt;/td&gt;
+&lt;td&gt;ARM (arm64 / aarch64)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261212T203744Z-v1.0.3/HermesBundled-1.0.3_canary.20261212T203744Z-win-arm64.msixbundle&quot; rel=&quot;nofollow&quot;&gt;MSIXBUNDLE (manual install and updates)&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h3&gt;Native install/chat smoke&lt;/h3&gt;
+&lt;p&gt;Download availability is independent of smoke status. Each result covers all native legs in that format group. Diagnostic Linux AppImage install/chat smokes run independently of the required table below; unsigned Store envelopes are not install-smoked. No-upload dry tags have no download handoff and are not smoke-qualified.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/canary.20261212T065149Z-v1.0.2</id>
+    <updated>2026-12-12T07:27:31Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261212T065149Z-v1.0.2"/>
+    <title>Hermes Agent canary canary.20261212T065149Z-v1.0.2</title>
+    <content type="html">&lt;h1&gt;Hermes Agent v1.0.2+canary.20261212T065149Z (canary.20261212T065149Z-v1.0.2)&lt;/h1&gt;
+&lt;p&gt;&lt;strong&gt;Release Date:&lt;/strong&gt; December 12, 2026&lt;/p&gt;
+
+&lt;h2&gt;Downloads&lt;/h2&gt;
+&lt;h3&gt;Hermes Desktop&lt;/h3&gt;
+&lt;table&gt;
+&lt;thead&gt;
+&lt;tr&gt;
+&lt;th&gt;OS&lt;/th&gt;
+&lt;th&gt;Architecture&lt;/th&gt;
+&lt;th&gt;Download&lt;/th&gt;
+&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;
+&lt;td&gt;macOS&lt;/td&gt;
+&lt;td&gt;Apple Silicon (M-series)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261212T065149Z-v1.0.2/HermesBundled-1.0.2_canary.20261212T065149Z-mac-arm64.dmg&quot; rel=&quot;nofollow&quot;&gt;DMG&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Windows&lt;/td&gt;
+&lt;td&gt;x86 (64-bit)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261212T065149Z-v1.0.2/HermesBundled-1.0.2_canary.20261212T065149Z-win-x64.msixbundle&quot; rel=&quot;nofollow&quot;&gt;MSIXBUNDLE (manual install and updates)&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;tr&gt;
+&lt;td&gt;Windows&lt;/td&gt;
+&lt;td&gt;ARM (arm64 / aarch64)&lt;/td&gt;
+&lt;td&gt;&lt;a href=&quot;https://hermes-assets.nousresearch.com/releases/tag/canary.20261212T065149Z-v1.0.2/HermesBundled-1.0.2_canary.20261212T065149Z-win-arm64.msixbundle&quot; rel=&quot;nofollow&quot;&gt;MSIXBUNDLE (manual install and updates)&lt;/a&gt;&lt;/td&gt;
+&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h3&gt;Native install/chat smoke&lt;/h3&gt;
+&lt;p&gt;Download availability is independent of smoke status. Each result covers all native legs in that format group. Diagnostic Linux AppImage install/chat smokes run independently of the required table below; unsigned Store envelopes are not install-smoked. No-upload dry tags have no download handoff and are not smoke-qualified.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/waived-rc.3-v1.0.2-2</id>
+    <updated>2026-12-11T07:32:12Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/waived-rc.3-v1.0.2-2"/>
+    <title>waived-rc.3-v1.0.2-2</title>
+    <content type="html">&lt;p&gt;{&quot;attempt&quot;:3,&quot;attemptRef&quot;:&quot;rc.3-v1.0.2&quot;,&quot;jobs&quot;:{&quot;macos-packaged-arm64…&lt;/p&gt;</content>
+    <author>
+      <name>teknium1</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/127238744?s=60&amp;v=4"/>
+  </entry>
+<entry>
+    <id>tag:github.com,2008:Repository/1024554267/waived-rc.3-v1.0.2-1</id>
+    <updated>2026-12-11T06:22:11Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/NousResearch/hermes-agent/releases/tag/waived-rc.3-v1.0.2-1"/>
+    <title>waived-rc.3-v1.0.2-1</title>
+    <content type="html">&lt;p&gt;{&quot;attempt&quot;:3,&quot;attemptRef&quot;:&quot;rc.3-v1.0.2&quot;,&quot;jobs&quot;:{&quot;ci&quot;:[&quot;Full CI pipeli…&lt;/p&gt;</content>
+    <author>
+      <name>teknium1</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/127238744?s=60&amp;v=4"/>
+  </entry>
+</feed>

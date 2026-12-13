@@ -23,6 +23,8 @@
 //! (`ai_category_id`; NULL or a deleted one: its source's category counts)
 //! and its significance 1–3 for the mix. Every query that shows an article
 //! joins its **effective** category ([`ARTICLE_FROM`]).
+//! Schema 12 (stage 24) adds GitHub: projects, trending lists, followed
+//! projects and their versions (`gh_*`, see `crate::github::store`).
 //! A migration that shipped is never changed: new columns get a new one.
 //!
 //! The interface reads on its own connection; a refresh writes on another
@@ -225,6 +227,86 @@ const MIGRATIONS: &[&str] = &[
                                       WHERE p.link_key = OLD.link_key AND p.twin_of IS NULL)
        WHERE twin_of = OLD.id;
     END;",
+    // 12 (stage 24): GitHub – projects seen in lists or followed, the
+    // trending lists, followed projects and their versions. Apart from the
+    // articles: nothing of it shows in Start (see `crate::github`).
+    "CREATE TABLE gh_repos (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        language TEXT,
+        stars INTEGER NOT NULL DEFAULT 0,
+        forks INTEGER NOT NULL DEFAULT 0,
+        license TEXT,
+        -- Comma-separated.
+        topics TEXT NOT NULL DEFAULT '',
+        website TEXT,
+        created INTEGER,
+        -- The picture shown and the ones still to try, one per line as
+        -- `<PictureKind::key> <url>`; the first line is the current one.
+        pictures TEXT NOT NULL DEFAULT '',
+        -- `ImageState` of the current picture; `Fit::key` once loaded.
+        image_state TEXT NOT NULL DEFAULT 'pending',
+        fit TEXT,
+        -- The project page was read (description, picture).
+        page_at INTEGER,
+        -- Newest finished version, its downloads' platforms
+        -- (`Platform::join`) and how many downloads; NULL = not known.
+        release_tag TEXT,
+        release_at INTEGER,
+        platforms TEXT,
+        assets INTEGER,
+        assets_at INTEGER,
+        -- The AI's short title and two sentences in the target language.
+        short_de TEXT,
+        about_de TEXT,
+        ai_state TEXT NOT NULL DEFAULT 'pending',
+        ai_tries INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE gh_lists (
+        period TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL COLLATE NOCASE,
+        gained INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (period, position)
+    );
+    CREATE TABLE gh_list_state (
+        period TEXT PRIMARY KEY,
+        fetched INTEGER NOT NULL,
+        -- 1: from the search, the trending page could not be read.
+        fallback INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE gh_follows (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        -- `Level::key`.
+        level TEXT NOT NULL DEFAULT 'important',
+        added INTEGER NOT NULL,
+        checked INTEGER,
+        last_error TEXT
+    );
+    CREATE TABLE gh_releases (
+        name TEXT NOT NULL COLLATE NOCASE,
+        tag TEXT NOT NULL,
+        title TEXT NOT NULL,
+        link TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        published INTEGER NOT NULL,
+        fetched INTEGER NOT NULL,
+        -- `release::Kind::key`.
+        kind TEXT NOT NULL,
+        image TEXT,
+        image_state TEXT NOT NULL DEFAULT 'pending',
+        -- The AI: 1–3, a title and what is new, in the target language.
+        significance INTEGER,
+        title_de TEXT,
+        whats_new_de TEXT,
+        ai_state TEXT NOT NULL DEFAULT 'pending',
+        ai_tries INTEGER NOT NULL DEFAULT 0,
+        read INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (name, tag)
+    );
+    CREATE INDEX gh_releases_by_date ON gh_releases (published DESC);
+    -- Paused after GitHub said „too many“ (`github::rate`).
+    CREATE TABLE gh_pause (id INTEGER PRIMARY KEY CHECK (id = 1), until INTEGER NOT NULL);",
 ];
 
 /// Articles with their source, the source's category (`sc`) and their

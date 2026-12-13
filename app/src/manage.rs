@@ -859,6 +859,7 @@ impl Render for AddSourceView {
             .gap_3()
             .text_sm()
             .child(address_row)
+            .children(self.github_offer(cx))
             .child(result)
             .when_some(self.error.clone(), |d, e| {
                 d.child(note(Ph::WarningCircle, theme.danger, e, "add-source-error"))
@@ -867,6 +868,82 @@ impl Render for AddSourceView {
 }
 
 impl AddSourceView {
+    /// A GitHub project's address (stage 24): offers to follow its
+    /// important versions instead of its feed.
+    fn github_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let name = brisa_core::github::repo_of(&self.address.read(cx).value())?;
+        let theme = cx.theme().clone();
+        let followed = self.brisa.upgrade().is_some_and(|b| {
+            b.read(cx)
+                .github_follows()
+                .iter()
+                .any(|f| f.name.eq_ignore_ascii_case(&name))
+        });
+        let action: AnyElement = if followed {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t!("github.followed"))
+                .into_any_element()
+        } else {
+            div()
+                .debug_selector(|| "add-source-github-follow".into())
+                .child(
+                    Button::new("add-source-github-follow")
+                        .small()
+                        .primary()
+                        .icon(Icon::new(Ph::Bell))
+                        .label(t!("github.follow_important"))
+                        .on_click(cx.listener({
+                            let name = name.clone();
+                            move |this, _, window, cx| {
+                                if let Some(brisa) = this.brisa.upgrade() {
+                                    brisa.update(cx, |b, cx| {
+                                        b.github_follow(
+                                            &name,
+                                            brisa_core::github::Level::Important,
+                                            cx,
+                                        );
+                                        b.status = t!("github.now_following", repo = name).into();
+                                    });
+                                }
+                                window.close_dialog(cx);
+                            }
+                        })),
+                )
+                .into_any_element()
+        };
+        Some(
+            div()
+                .debug_selector(|| "add-source-github".into())
+                .flex()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .child(Icon::new(Ph::GithubLogo).size(px(20.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("github.offer_hint")),
+                        ),
+                )
+                .child(action)
+                .into_any_element(),
+        )
+    }
+
     /// A found feed: tick, title and address, rate, category.
     fn feed_row(
         &self,
