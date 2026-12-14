@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.1 – 2026-12-14
+
+- **Reddit:** Reddit switched its RSS feeds off in November 2026 (every
+  `…/.rss` answers 404). Pasting a Reddit address no longer offers a feed
+  that cannot work; existing Reddit sources show their error as before.
+- **GitHub, Stöbern and Gemerkt:** only the visible rows are drawn. „Alles“
+  holds about 360 projects; drawn at once they asked for all their pictures
+  while the tile cache keeps 40, so pictures pushed each other out and
+  stayed empty.
+
 ## 0.19.0 – 2026-12-14
 
 GitHub: browse many fresh projects by area and save what interests you.

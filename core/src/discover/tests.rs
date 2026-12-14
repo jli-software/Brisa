@@ -219,9 +219,9 @@ fn dienste_aus_der_adresse() {
         urls("https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv"),
         ["https://www.youtube.com/feeds/videos.xml?channel_id=UCabcdefghijklmnopqrstuv"]
     );
-    assert_eq!(
-        urls("https://www.reddit.com/r/rust/"),
-        ["https://www.reddit.com/r/rust/.rss"]
+    assert!(
+        urls("https://www.reddit.com/r/rust/").is_empty(),
+        "Reddit hat keine Feeds mehr"
     );
     assert_eq!(
         urls("https://bsky.app/profile/a.example"),

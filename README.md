@@ -10,7 +10,7 @@ with the JavaScript framework of the same name.
 - Calm walls: Brisa fetches in the background, but the wall never moves by itself – new stories wait behind „7 neue – zeigen“ (click or `r`); read ones stay where they are
 - A click on a tile opens the article as a card over the wall: picture, the AI's summary, whether it concerns you, the links from the article and the text the feed gives; ← → page through the wall, Esc or a click beside goes back to the same place. Read stories stay where they are (pale, with a check mark) until something new comes in
 - The same article from two feeds of one site (a site's „latest“ feed and its sections) is shown once, read once
-- Your own sources in your own categories: paste a site's address and Brisa finds all its feeds (RSS, Atom, JSON Feed; also YouTube, GitHub, Reddit, Mastodon, Bluesky, Substack, Medium), tick the ones you want; manage them as tiles with their state, OPML import and export (or drop the file on the window)
+- Your own sources in your own categories: paste a site's address and Brisa finds all its feeds (RSS, Atom, JSON Feed; also YouTube, GitHub, Mastodon, Bluesky, Substack, Medium), tick the ones you want; manage them as tiles with their state, OPML import and export (or drop the file on the window)
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
 - In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own radar (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
@@ -174,8 +174,8 @@ Where Brisa looks, in this order (in parallel, about a second):
 - the feeds the page announces (`<link rel="alternate">`), and links on the
   page that look like feeds or a page listing feeds (same site only);
 - the feed of known services from the address: YouTube channel, GitHub
-  releases and tags, Reddit, Mastodon (`@user`), Bluesky profile, Medium,
-  Substack;
+  releases and tags, Mastodon (`@user`), Bluesky profile, Medium,
+  Substack (Reddit switched its feeds off in November 2026);
 - the usual paths (`/feed`, `/rss`, `/rss.xml`, `/atom.xml`, `/feed.xml`,
   `/index.xml`) when nothing else turned up.
 

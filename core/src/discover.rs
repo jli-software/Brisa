@@ -7,7 +7,7 @@
 //! 2. the [`directory`] of known sites (those that hide their feeds);
 //! 3. the page: `<link rel="alternate" type="…rss+xml|atom+xml|feed+json">`
 //!    anywhere on it, links that look like feeds (`/rss`, `.xml` …);
-//! 4. services recognised by the address (GitHub, YouTube, Reddit, Bluesky,
+//! 4. services recognised by the address (GitHub, YouTube, Bluesky,
 //!    Mastodon, Medium, Substack);
 //! 5. if all that finds nothing: the usual paths (`/feed`, `/rss`, …).
 //!
@@ -425,9 +425,7 @@ fn service_candidates(address: &str) -> Vec<Candidate> {
         ("youtube.com", ["channel", id, ..]) => vec![service(format!(
             "https://www.youtube.com/feeds/videos.xml?channel_id={id}"
         ))],
-        ("reddit.com" | "old.reddit.com", ["r", sub, ..]) => {
-            vec![service(format!("https://www.reddit.com/r/{sub}/.rss"))]
-        }
+        // Reddit switched its feeds off in November 2026 (404): nothing to offer.
         ("bsky.app", ["profile", who, ..]) => {
             vec![service(format!("https://bsky.app/profile/{who}/rss"))]
         }
