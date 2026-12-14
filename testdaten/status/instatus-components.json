@@ -1,0 +1,91 @@
+{
+ "components": [
+  {
+   "id": "ckvnzwnon0801w4jlih3ectg5",
+   "name": "Website",
+   "description": "",
+   "status": "DEGRADEDPERFORMANCE",
+   "group": {
+    "id": "ckz4kj4nw94170yhoocmzmu3qw",
+    "name": "IT Dept",
+    "description": ""
+   },
+   "activeIncidents": [
+    {
+     "id": "clq3wa0jh18301b7ogv9747apy",
+     "name": "degraded",
+     "status": "INVESTIGATING",
+     "started": "2023-12-13T14:56:36.026Z",
+     "impact": "DEGRADEDPERFORMANCE",
+     "url": "https://instatus.instatus.com/clq3wa0jh18301b7ogv9747apy"
+    },
+    {
+     "id": "clq3wc2ap1350bronl8974nko",
+     "name": "partial",
+     "status": "INVESTIGATING",
+     "started": "2023-12-13T14:58:14.917Z",
+     "impact": "PARTIALOUTAGE",
+     "url": "https://instatus.instatus.com/clq3wc2ap1350bronl8974nko"
+    }
+   ],
+   "activeMaintenances": [
+    {
+     "id": "clkpv1u5c1137685lq23trqgoc",
+     "name": "Testing maintenance notifications",
+     "start": "2023-07-30T19:54:49.616Z",
+     "duration": 60,
+     "end": "2023-07-30T20:54:49.616Z",
+     "status": "INPROGRESS",
+     "url": "https://instatus.instatus.com/clkpv1u5c1137685lq23trqgoc"
+    }
+   ]
+  },
+  {
+   "id": "ckvnzwoy30811w4jlyiabb3n5",
+   "name": "App",
+   "description": "",
+   "status": "UNDERMAINTENANCE",
+   "group": {
+    "id": "ckz4kj4nw94170yhoocmzmu3qw",
+    "name": "IT Dept",
+    "description": ""
+   },
+   "activeIncidents": [
+    {
+     "id": "clq3wa0jh18301b7ogv9747apy",
+     "name": "degraded",
+     "status": "INVESTIGATING",
+     "started": "2023-12-13T14:56:36.026Z",
+     "impact": "DEGRADEDPERFORMANCE",
+     "url": "https://instatus.instatus.com/clq3wa0jh18301b7ogv9747apy"
+    },
+    {
+     "id": "clq3wc2ap1350bronl8974nko",
+     "name": "partial",
+     "status": "INVESTIGATING",
+     "started": "2023-12-13T14:58:14.917Z",
+     "impact": "PARTIALOUTAGE",
+     "url": "https://instatus.instatus.com/clq3wc2ap1350bronl8974nko"
+    }
+   ],
+   "activeMaintenances": [
+    {
+     "id": "clkpv1u5c1137685lq23trqgoc",
+     "name": "Testing maintenance notifications",
+     "start": "2023-07-30T19:54:49.616Z",
+     "duration": 60,
+     "end": "2023-07-30T20:54:49.616Z",
+     "status": "INPROGRESS",
+     "url": "https://instatus.instatus.com/clkpv1u5c1137685lq23trqgoc"
+    }
+   ]
+  },
+  {
+   "id": "ckz4kj4nw94170yhoocmzmu3qw",
+   "name": "IT Dept",
+   "description": "",
+   "status": null,
+   "group": null
+  }
+ ]
+}

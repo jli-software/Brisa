@@ -566,6 +566,29 @@ fn sprache_bleibt_auf_dem_geraet() {
 }
 
 #[test]
+fn waechter_reisen_mit_benachrichtigungen_nicht() {
+    let (_tmp, root) = folder();
+    let mut a = Device::new("mac", A_SOURCES);
+    a.settings.ticker.watch = vec![s("Exchange"), s("Claude Code")];
+    a.settings.ticker.interval_min = 1;
+    a.settings.notify.enabled = true;
+    let r = a.sync(&root, Mode::Normal);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let all = all_text(&root);
+    assert!(all.contains("Claude Code"), "{all}");
+    assert!(
+        !all.contains("interval_min = 1") && !all.contains("[notify]"),
+        "{all}"
+    );
+    let mut b = Device::new("uconsole", &[]);
+    let r = b.sync(&root, Mode::Adopt);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(b.settings.ticker.watch, ["Exchange", "Claude Code"]);
+    assert_eq!(b.settings.ticker.minutes(), 2);
+    assert!(!b.settings.notify.enabled, "jedes Gerät entscheidet selbst");
+}
+
+#[test]
 fn ki_anbieter_bleibt_auf_dem_geraet() {
     use crate::settings::AiProvider;
     let (_tmp, root) = folder();

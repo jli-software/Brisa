@@ -1,0 +1,50 @@
+{
+ "page": {
+  "name": "testing-sms",
+  "url": "https://instatus.instatus.com",
+  "status": "HASISSUES"
+ },
+ "activeIncidents": [
+  {
+   "id": "clq3wc2ap1350bronl8974nko",
+   "name": "partial",
+   "started": "2023-12-13T14:58:14.917Z",
+   "status": "INVESTIGATING",
+   "impact": "PARTIALOUTAGE",
+   "url": "https://instatus.instatus.com/clq3wc2ap1350bronl8974nko",
+   "updatedAt": "2025-10-04T17:08:17.917Z",
+   "lastUpdate": {
+    "message": "We are currently investigating this incident.",
+    "createdAt": "2023-12-13T14:58:15.887Z"
+   }
+  },
+  {
+   "id": "clq3wa0jh18301b7ogv9747apy",
+   "name": "degraded",
+   "started": "2023-12-13T14:56:36.026Z",
+   "status": "INVESTIGATING",
+   "impact": "DEGRADEDPERFORMANCE",
+   "url": "https://instatus.instatus.com/clq3wa0jh18301b7ogv9747apy",
+   "updatedAt": "2025-10-04T17:08:17.528Z",
+   "lastUpdate": {
+    "message": "We are currently investigating this incident.",
+    "createdAt": "2023-12-13T14:56:40.285Z"
+   }
+  }
+ ],
+ "activeMaintenances": [
+  {
+   "id": "clkpv1u5c1137685lq23trqgoc",
+   "name": "Testing maintenance notifications",
+   "start": "2023-07-30T19:54:49.616Z",
+   "status": "INPROGRESS",
+   "duration": 60,
+   "url": "https://instatus.instatus.com/clkpv1u5c1137685lq23trqgoc",
+   "updatedAt": "2025-10-04T11:45:07.471Z",
+   "lastUpdate": {
+    "message": "Testing maintenance udpates",
+    "createdAt": "2023-07-30T19:55:11.383Z"
+   }
+  }
+ ]
+}

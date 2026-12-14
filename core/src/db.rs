@@ -330,7 +330,110 @@ const MIGRATIONS: &[&str] = &[
         name TEXT PRIMARY KEY COLLATE NOCASE,
         added INTEGER NOT NULL
     );",
+    // 14 (stage 26): status and ticker – the services (`status_*`), what
+    // they showed last (components, open incidents, history messages),
+    // their history (`status_events`), the ticker (news from ticker
+    // feeds, status services and watch words) and how far notifications
+    // have looked (`notify_marks`, `notified_articles`).
+    "-- A feed whose news go to the ticker (fetched more often).
+    ALTER TABLE sources ADD COLUMN ticker INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE status_services (
+        id INTEGER PRIMARY KEY,
+        -- `https://host`; for platform `feed` the feed itself.
+        url TEXT NOT NULL UNIQUE,
+        -- `status::Platform::key`.
+        platform TEXT NOT NULL,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        -- Muted component names, one per line.
+        muted TEXT NOT NULL DEFAULT '',
+        added INTEGER NOT NULL,
+        -- 1: looked at once (events only from the second look on).
+        seen INTEGER NOT NULL DEFAULT 0,
+        -- `status::Level::key` of the last look; NULL: none yet.
+        level TEXT,
+        has_light INTEGER NOT NULL DEFAULT 1,
+        last_fetch INTEGER,
+        last_ok INTEGER,
+        last_error TEXT,
+        next_at INTEGER,
+        fails INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE status_components (
+        service_id INTEGER NOT NULL REFERENCES status_services(id) ON DELETE CASCADE,
+        cid TEXT NOT NULL,
+        name TEXT NOT NULL,
+        grp TEXT,
+        level TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (service_id, cid)
+    );
+    CREATE TABLE status_incidents (
+        service_id INTEGER NOT NULL REFERENCES status_services(id) ON DELETE CASCADE,
+        iid TEXT NOT NULL,
+        title TEXT NOT NULL,
+        level TEXT NOT NULL,
+        maintenance INTEGER NOT NULL DEFAULT 0,
+        body TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL DEFAULT 0,
+        url TEXT,
+        -- Component names, one per line.
+        components TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (service_id, iid)
+    );
+    CREATE TABLE status_messages (
+        service_id INTEGER NOT NULL REFERENCES status_services(id) ON DELETE CASCADE,
+        mid TEXT NOT NULL,
+        title TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        url TEXT,
+        PRIMARY KEY (service_id, mid)
+    );
+    CREATE TABLE status_events (
+        id INTEGER PRIMARY KEY,
+        service_id INTEGER NOT NULL REFERENCES status_services(id) ON DELETE CASCADE,
+        at INTEGER NOT NULL,
+        -- `status::events::Change::key`.
+        change TEXT NOT NULL,
+        level TEXT NOT NULL,
+        maintenance INTEGER NOT NULL DEFAULT 0,
+        iid TEXT NOT NULL,
+        title TEXT NOT NULL,
+        components TEXT NOT NULL DEFAULT '',
+        url TEXT,
+        muted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX status_events_at ON status_events(at);
+    CREATE TABLE ticker (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        -- `notify::Source::key`: ticker, status, watch.
+        kind TEXT NOT NULL,
+        -- Feed, service or watch word.
+        origin TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        -- `notify::Prio::number`.
+        prio INTEGER NOT NULL,
+        -- `status::Level::key` for status news.
+        level TEXT,
+        url TEXT,
+        article_id INTEGER,
+        service_id INTEGER,
+        seen INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX ticker_at ON ticker(at);
+    CREATE TABLE notify_marks (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+    CREATE TABLE notified_articles (article_id INTEGER PRIMARY KEY);",
 ];
+
+/// Undoes migration 14 (tests that start from an older database).
+#[cfg(test)]
+pub(crate) const UNDO_14: &str = "DROP TABLE notified_articles; DROP TABLE notify_marks;
+    DROP TABLE ticker; DROP TABLE status_events; DROP TABLE status_messages;
+    DROP TABLE status_incidents; DROP TABLE status_components; DROP TABLE status_services;
+    ALTER TABLE sources DROP COLUMN ticker;";
 
 /// Articles with their source, the source's category (`sc`) and their
 /// effective category (`c`): the AI's, else the source's.
@@ -416,6 +519,8 @@ pub struct Source {
     pub interval_min: Option<i64>,
     /// Room on the start view (right click).
     pub priority: Priority,
+    /// Its news go to the ticker, it is fetched more often (stage 26).
+    pub ticker: bool,
 }
 
 /// What happens to the entries of a feed when they are stored.
@@ -930,7 +1035,7 @@ impl Db {
                     (SELECT COUNT(*) FROM articles a
                       WHERE a.source_id = s.id AND a.read = 0 AND a.twin_of IS NULL),
                     s.last_fetch, s.last_success, s.last_error, s.icon_url, s.icon_state,
-                    s.interval_min, s.priority
+                    s.interval_min, s.priority, s.ticker
              FROM sources s JOIN categories c ON c.id = s.category_id
              ORDER BY c.position, s.position, s.title",
         )?;
@@ -948,6 +1053,7 @@ impl Db {
                 icon_state: ImageState::from_key(&r.get::<_, String>(9)?),
                 interval_min: r.get(10)?,
                 priority: Priority::from_number(r.get(11)?),
+                ticker: r.get::<_, i64>(12)? != 0,
             })
         })?
         .collect()
@@ -3381,6 +3487,66 @@ mod tests {
 
     /// Stage 20: schema 9 adds the AI's category and the significance;
     /// earlier migrations stay as they shipped.
+    /// FNV-1a: enough to notice a changed migration.
+    fn fingerprint(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn fruehere_migrationen_bleiben_unveraendert() {
+        // A released migration never changes: a new one comes after it.
+        // A new migration adds its fingerprint here once it is released.
+        const RELEASED: [u64; 13] = [
+            16176507784696197353,
+            15466400601987492756,
+            12310567924832596066,
+            9988360850178872942,
+            10419941603628755750,
+            7201566498479659679,
+            5060296686404256183,
+            12839139846701173435,
+            18017732352311363489,
+            8886299872732649182,
+            286105554082378060,
+            2911844923005620413,
+            7966466543509682400,
+        ];
+        let now: Vec<u64> = MIGRATIONS[..RELEASED.len()]
+            .iter()
+            .map(|m| fingerprint(m))
+            .collect();
+        assert_eq!(now, RELEASED, "eine frühere Migration wurde geändert");
+    }
+
+    #[test]
+    fn migration_von_schema_13_status_und_ticker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..13] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 13).unwrap();
+            conn.execute_batch(
+                "INSERT INTO categories (id, name) VALUES (1, 'Security');
+                 INSERT INTO sources (id, category_id, title, url)
+                 VALUES (1, 1, 'Q', 'https://q.example/feed');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let q = &db.sources().unwrap()[0];
+        assert!(!q.ticker, "bestehende Quellen sind kein Ticker");
+        db.set_source_ticker(q.id, true).unwrap();
+        assert!(db.sources().unwrap()[0].ticker);
+        assert!(db.status_services().unwrap().is_empty());
+        assert!(db.ticker(10).unwrap().is_empty());
+    }
+
     #[test]
     fn migration_von_schema_8() {
         assert_eq!(

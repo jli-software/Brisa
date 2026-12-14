@@ -1,0 +1,25 @@
+{
+ "page_title": "OpenAI",
+ "page_url": "https://status.openai.com/",
+ "ongoing_incidents": [
+  {
+   "id": "01INC0000000000000000000001",
+   "name": "Erhöhte Fehlerrate",
+   "status": "identified",
+   "url": "https://status.openai.com//incidents/01INC0000000000000000000001",
+   "last_update_at": "2026-12-14T19:30:00Z",
+   "last_update_message": "We have identified the cause and are rolling out a fix.",
+   "current_worst_impact": "partial_outage",
+   "affected_components": [
+    {
+     "id": "01JMXBRMFE6N2NNT7DG6XZQ6PW",
+     "name": "Chat Completions",
+     "group_name": "APIs",
+     "current_status": "partial_outage"
+    }
+   ]
+  }
+ ],
+ "in_progress_maintenances": [],
+ "scheduled_maintenances": []
+}

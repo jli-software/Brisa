@@ -1,0 +1,109 @@
+{
+ "summary": {
+  "id": "01JMDK9XYNY6RXSED6SDWW50WY",
+  "name": "OpenAI",
+  "public_url": "https://status.openai.com/",
+  "components": [
+   {
+    "id": "01JMXBRMFE6N2NNT7DG6XZQ6PW",
+    "name": "Chat Completions"
+   },
+   {
+    "id": "01JP8CD9JR3HR6Y7G4Q75N4DVW",
+    "name": "Responses"
+   },
+   {
+    "id": "01M3Q6W0264T1RJS1YEM47CAQJ",
+    "name": "Agents"
+   },
+   {
+    "id": "01JMXBNJXGV1T5GT2M9XA83XNG",
+    "name": "Conversations"
+   },
+   {
+    "id": "01JMXBNJXG1S2D9V65P1ZZTD94",
+    "name": "Login"
+   },
+   {
+    "id": "01KX45G1SH21AX5DT93D4HMF0P",
+    "name": "ChatGPT Work"
+   }
+  ],
+  "structure": {
+   "items": [
+    {
+     "group": {
+      "id": "01K5H8S53SY1KMS4GQMNMQM1K5",
+      "name": "APIs",
+      "hidden": false,
+      "components": [
+       {
+        "component_id": "01JMXBRMFE6N2NNT7DG6XZQ6PW",
+        "name": "Chat Completions",
+        "hidden": false
+       },
+       {
+        "component_id": "01JP8CD9JR3HR6Y7G4Q75N4DVW",
+        "name": "Responses",
+        "hidden": false
+       },
+       {
+        "component_id": "01M3Q6W0264T1RJS1YEM47CAQJ",
+        "name": "Agents",
+        "hidden": false
+       }
+      ]
+     }
+    },
+    {
+     "group": {
+      "id": "01K5H8S53SY1KMS4GQMNMZXTR1",
+      "name": "ChatGPT",
+      "hidden": false,
+      "components": [
+       {
+        "component_id": "01JMXBNJXGV1T5GT2M9XA83XNG",
+        "name": "Conversations",
+        "hidden": false
+       },
+       {
+        "component_id": "01JMXBNJXG1S2D9V65P1ZZTD94",
+        "name": "Login",
+        "hidden": false
+       },
+       {
+        "component_id": "01KX45G1SH21AX5DT93D4HMF0P",
+        "name": "ChatGPT Work",
+        "hidden": false
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "affected_components": [
+   {
+    "component_id": "01JMXBRMFE6N2NNT7DG6XZQ6PW",
+    "status": "degraded_performance"
+   }
+  ],
+  "ongoing_incidents": [
+   {
+    "id": "01INC0000000000000000000001",
+    "name": "Erhöhte Fehlerrate",
+    "status": "identified",
+    "current_worst_impact": "degraded_performance",
+    "last_update_at": "2026-12-14T19:30:00Z",
+    "last_update_message": "We have identified the cause.",
+    "affected_components": [
+     {
+      "id": "01JMXBRMFE6N2NNT7DG6XZQ6PW",
+      "name": "Chat Completions",
+      "current_status": "degraded_performance"
+     }
+    ]
+   }
+  ],
+  "scheduled_maintenances": []
+ }
+}

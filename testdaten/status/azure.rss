@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss xmlns:a10="http://www.w3.org/2005/Atom"
+  version="2.0">
+  <channel xmlns:slash="http://purl.org/rss/1.0/modules/slash/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:wfw="http://wellformedweb.org/CommentAPI/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <title>Azure Status</title>
+    <link>https://azure.status.microsoft/en-us/status/</link>
+    <description>Azure Status</description>
+    <language>en-us</language>
+    <lastBuildDate>Mon, 14 Dec 2026 19:48:00 Z</lastBuildDate>
+    <item>
+      <guid isPermaLink="false">AZ-1234</guid>
+      <link>https://azure.status.microsoft/en-us/status/</link>
+      <title>Azure Front Door – Service outage in West Europe</title>
+      <description>&lt;p&gt;Starting at 18:20 UTC customers may experience errors.&lt;/p&gt;</description>
+      <pubDate>Mon, 14 Dec 2026 18:40:00 Z</pubDate>
+    </item>
+  </channel>
+</rss>

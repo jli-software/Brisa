@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::list::{CategoryEntry, GithubEntry, SavedEntry, SourceEntry, SourceList};
+use super::list::{CategoryEntry, GithubEntry, SavedEntry, SourceEntry, SourceList, StatusEntry};
 
 /// A settings table flattened: key path → value (tables split up, arrays
 /// whole).
@@ -103,6 +103,7 @@ struct Src {
     category: String,
     interval: Option<i64>,
     priority: Option<String>,
+    ticker: bool,
     extra: toml::Table,
 }
 
@@ -145,6 +146,7 @@ fn index(list: &SourceList) -> Index {
                     category: key.clone(),
                     interval: s.interval_min,
                     priority: s.priority.clone(),
+                    ticker: s.ticker,
                     extra: s.extra.clone(),
                 },
             );
@@ -279,6 +281,12 @@ pub fn merge_sources(
             rs.map(|s| &s.priority),
             prefer_local,
         );
+        let (ticker, c5) = pick(
+            bs.map(|s| &s.ticker),
+            ls.map(|s| &s.ticker),
+            rs.map(|s| &s.ticker),
+            prefer_local,
+        );
         let (extra, _) = pick(
             bs.map(|s| &s.extra),
             ls.map(|s| &s.extra),
@@ -291,9 +299,10 @@ pub fn merge_sources(
             category: category.unwrap_or_else(|| any.category.clone()),
             interval: interval.unwrap_or(any.interval),
             priority: priority.unwrap_or_else(|| any.priority.clone()),
+            ticker: ticker.unwrap_or(any.ticker),
             extra: extra.unwrap_or_default(),
         };
-        if c1 || c2 || c3 || c4 {
+        if c1 || c2 || c3 || c4 || c5 {
             notes.push(crate::t!(
                 "sync.source_note",
                 source = src.title,
@@ -369,6 +378,7 @@ pub fn merge_sources(
                             url: u.clone(),
                             interval_min: s.interval,
                             priority: s.priority.clone(),
+                            ticker: s.ticker,
                             extra: s.extra.clone(),
                         }
                     })
@@ -378,6 +388,7 @@ pub fn merge_sources(
         .collect();
     let github = merge_github(base, local, remote, prefer_local, winner, &mut notes);
     let saved = merge_saved(base, local, remote);
+    let status = merge_status(base, local, remote, prefer_local);
     // Lists of later versions: the newer side's.
     let extra = if prefer_local {
         local.extra.clone()
@@ -389,10 +400,60 @@ pub fn merge_sources(
             categories,
             github,
             saved,
+            status,
             extra,
         },
         notes,
     )
+}
+
+/// Status services (stage 26): added on either side stays, gone on one
+/// side unchanged on the other goes; the muted components as one value.
+fn merge_status(
+    base: &SourceList,
+    local: &SourceList,
+    remote: &SourceList,
+    prefer_local: bool,
+) -> Vec<StatusEntry> {
+    let find = |list: &SourceList, key: &str| -> Option<StatusEntry> {
+        list.status.iter().find(|s| s.url == key).cloned()
+    };
+    let mut order: Vec<String> = Vec::new();
+    for s in local
+        .status
+        .iter()
+        .chain(&remote.status)
+        .chain(&base.status)
+    {
+        if !order.contains(&s.url) {
+            order.push(s.url.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for key in order {
+        let (b, l, r) = (find(base, &key), find(local, &key), find(remote, &key));
+        let muted = |s: &Option<StatusEntry>| s.as_ref().map(|s| s.muted.clone());
+        if !keep(muted(&b).as_ref(), muted(&l).as_ref(), muted(&r).as_ref()) {
+            continue;
+        }
+        let (picked, _) = pick(
+            muted(&b).as_ref(),
+            muted(&l).as_ref(),
+            muted(&r).as_ref(),
+            prefer_local,
+        );
+        let mut any = if prefer_local {
+            l.clone().or(r.clone())
+        } else {
+            r.clone().or(l.clone())
+        }
+        .expect("kept: one side has it");
+        if let Some(m) = picked {
+            any.muted = m;
+        }
+        out.push(any);
+    }
+    out
 }
 
 /// Saved GitHub projects (stage 25): saved on either side stays, removed
@@ -488,6 +549,7 @@ mod tests {
         SourceList {
             github: Vec::new(),
             saved: Vec::new(),
+            status: Vec::new(),
             extra: Default::default(),
             categories: cats
                 .iter()
@@ -501,6 +563,7 @@ mod tests {
                             url: format!("https://{url}/"),
                             interval_min: None,
                             priority: None,
+                            ticker: false,
                             extra: Default::default(),
                         })
                         .collect(),
@@ -601,11 +664,50 @@ mod tests {
     }
 
     #[test]
+    fn statusdienste_zusammenfuehren() {
+        let st = |entries: &[(&str, &[&str])]| SourceList {
+            status: entries
+                .iter()
+                .map(|(url, muted)| StatusEntry {
+                    url: format!("https://{url}"),
+                    platform: "statuspage".into(),
+                    muted: muted.iter().map(|m| m.to_string()).collect(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let base = st(&[("a.example", &[]), ("b.example", &[])]);
+        // Hier: b stumm geschaltet, c neu. Dort: a entfernt, d neu.
+        let local = st(&[
+            ("a.example", &[]),
+            ("b.example", &["API"]),
+            ("c.example", &[]),
+        ]);
+        let remote = st(&[("b.example", &[]), ("d.example", &[])]);
+        let (m, _) = merge_sources(&base, &local, &remote, false);
+        let got: Vec<(&str, Vec<String>)> = m
+            .status
+            .iter()
+            .map(|s| (s.url.as_str(), s.muted.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("https://b.example", vec!["API".to_string()]),
+                ("https://c.example", vec![]),
+                ("https://d.example", vec![]),
+            ]
+        );
+    }
+
+    #[test]
     fn github_projekte_zusammenfuehren() {
         use crate::github::Level;
         let g = |entries: &[(&str, Level)]| SourceList {
             categories: Vec::new(),
             saved: Vec::new(),
+            status: Vec::new(),
             extra: Default::default(),
             github: entries
                 .iter()

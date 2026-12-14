@@ -1,0 +1,49 @@
+{
+ "page": {
+  "id": "kctbh9vrtdwd",
+  "name": "GitHub",
+  "url": "https://www.githubstatus.com",
+  "time_zone": "Etc/UTC",
+  "updated_at": "2026-12-14T19:45:23.852Z"
+ },
+ "components": [
+  {
+   "id": "8l4ygp009s5s",
+   "name": "Git Operations",
+   "status": "operational",
+   "position": 1,
+   "group_id": null,
+   "group": false
+  },
+  {
+   "id": "4230lsnqdsld",
+   "name": "Webhooks",
+   "status": "operational",
+   "position": 2,
+   "group_id": null,
+   "group": false
+  },
+  {
+   "id": "0l2p9nhqnxpd",
+   "name": "Visit www.githubstatus.com for more information",
+   "status": "operational",
+   "position": 3,
+   "group_id": null,
+   "group": false
+  },
+  {
+   "id": "brv1bkgrwx7q",
+   "name": "API Requests",
+   "status": "operational",
+   "position": 4,
+   "group_id": null,
+   "group": false
+  }
+ ],
+ "incidents": [],
+ "scheduled_maintenances": [],
+ "status": {
+  "indicator": "none",
+  "description": "All Systems Operational"
+ }
+}

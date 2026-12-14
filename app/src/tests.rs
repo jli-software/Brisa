@@ -36,6 +36,7 @@ fn ok(body: Vec<u8>, content_type: &str) -> Result<Fetched, String> {
         body,
         not_modified: false,
         final_url: None,
+        ..Default::default()
     })
 }
 

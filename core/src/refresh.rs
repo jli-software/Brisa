@@ -38,6 +38,8 @@ pub struct Plan {
     pub only_due: bool,
     /// Interval of sources without their own, in minutes.
     pub interval_min: u32,
+    /// Interval of ticker sources, in minutes (stage 26).
+    pub ticker_min: u32,
     pub rules: InsertRules,
     /// Delete articles published before this.
     pub keep_after: Option<i64>,
@@ -48,6 +50,7 @@ impl Plan {
     pub const ALL: Plan = Plan {
         only_due: false,
         interval_min: crate::settings::DEFAULT_INTERVAL_MIN,
+        ticker_min: crate::settings::DEFAULT_TICKER_MIN,
         rules: InsertRules::ALL,
         keep_after: None,
     };
@@ -57,18 +60,23 @@ impl Plan {
         Plan {
             only_due,
             interval_min: feeds.interval_min,
+            ticker_min: crate::settings::DEFAULT_TICKER_MIN,
             rules: feeds.rules(now),
             keep_after: feeds.keep_after(now),
         }
     }
 }
 
-/// Is `source` due at `now`?
-pub fn is_due(source: &Source, default_min: u32, now: i64) -> bool {
-    let minutes = source
-        .interval_min
-        .filter(|m| *m > 0)
-        .unwrap_or(i64::from(default_min));
+/// Is `source` due at `now`? A ticker source comes every `ticker_min`
+/// minutes, unless its own interval is shorter.
+pub fn is_due(source: &Source, plan: &Plan, now: i64) -> bool {
+    let own = source.interval_min.filter(|m| *m > 0);
+    let minutes = if source.ticker {
+        let ticker = i64::from(plan.ticker_min.max(1));
+        own.map_or(ticker, |m| m.min(ticker))
+    } else {
+        own.unwrap_or(i64::from(plan.interval_min))
+    };
     source
         .last_fetch
         .is_none_or(|last| now - last >= minutes * 60 - SLACK_SECS)
@@ -90,7 +98,7 @@ pub fn refresh(db: &mut Db, fetch: &FetchFn, now: i64, plan: &Plan) -> Result<Su
     let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
     let mut sources = db.sources().map_err(fail)?;
     if plan.only_due {
-        sources.retain(|s| is_due(s, plan.interval_min, now));
+        sources.retain(|s| is_due(s, plan, now));
     }
     let results = fetch_all(&sources, fetch);
     let mut summary = Summary {

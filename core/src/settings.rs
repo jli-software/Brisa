@@ -185,8 +185,62 @@ pub struct Settings {
     pub mix: crate::mix::MixSettings,
     /// The GitHub area (stage 24).
     pub github: GithubSettings,
+    /// The Status area (stage 26).
+    pub status: StatusSettings,
+    /// The ticker (stage 26): watch words (synced), its interval (per
+    /// device).
+    pub ticker: TickerSettings,
+    /// Notifications (stage 26), per device; all off by default.
+    pub notify: crate::notify::NotifySettings,
     /// The sync folder of this device (0.7.0): never synced itself.
     pub sync: SyncSettings,
+}
+
+/// The Status area (stage 26). Its services are in the database and go
+/// through the sync folder's `quellen.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusSettings {
+    /// The area in the sidebar (default on).
+    pub show: bool,
+}
+
+impl Default for StatusSettings {
+    fn default() -> Self {
+        StatusSettings { show: true }
+    }
+}
+
+/// Ticker feeds are fetched every this many minutes (unless they have an
+/// own interval).
+pub const DEFAULT_TICKER_MIN: u32 = 2;
+/// Choices for the ticker interval.
+pub const TICKER_CHOICES: [u32; 3] = [1, 2, 5];
+
+/// The ticker (stage 26).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TickerSettings {
+    /// Minutes between two fetches of a ticker feed (per device).
+    pub interval_min: u32,
+    /// Watch words: an article with one goes to the ticker (synced).
+    pub watch: Vec<String>,
+}
+
+impl Default for TickerSettings {
+    fn default() -> Self {
+        TickerSettings {
+            interval_min: DEFAULT_TICKER_MIN,
+            watch: Vec::new(),
+        }
+    }
+}
+
+impl TickerSettings {
+    /// The interval, at least one minute.
+    pub fn minutes(&self) -> u32 {
+        self.interval_min.clamp(1, 60)
+    }
 }
 
 /// The GitHub area (stage 24). Its followed projects are in the database
@@ -981,6 +1035,31 @@ pub fn to_toml(settings: &Settings) -> String {
     }
     if let Some(github) = settings.github.to_toml() {
         root.insert("github".into(), github);
+    }
+    if !settings.status.show {
+        let mut status = toml::Table::new();
+        status.insert("show".into(), false.into());
+        root.insert("status".into(), toml::Value::Table(status));
+    }
+    let mut ticker = toml::Table::new();
+    if settings.ticker.interval_min != DEFAULT_TICKER_MIN {
+        ticker.insert(
+            "interval_min".into(),
+            i64::from(settings.ticker.interval_min).into(),
+        );
+    }
+    let words = crate::ticker::clean_words(&settings.ticker.watch);
+    if !words.is_empty() {
+        ticker.insert(
+            "watch".into(),
+            toml::Value::Array(words.into_iter().map(Into::into).collect()),
+        );
+    }
+    if !ticker.is_empty() {
+        root.insert("ticker".into(), toml::Value::Table(ticker));
+    }
+    if let Some(notify) = settings.notify.to_toml() {
+        root.insert("notify".into(), notify);
     }
     let mut sync = toml::Table::new();
     if !settings.sync.folder.is_empty() {

@@ -48,7 +48,23 @@ pub enum Kind {
     /// or JSON, at most [`MAX_BYTES`], never conditional, only from
     /// `github.com` and `api.github.com`.
     Github,
+    /// A status page or its API (stage 26): JSON, a feed or HTML, at most
+    /// [`MAX_BYTES`], [`STATUS_TIMEOUT`], never into the local network;
+    /// conditional, and on a `304` the body of the last answer comes back
+    /// (with [`Fetched::not_modified`] set), so adapters always read one.
+    Status,
 }
+
+/// Status pages: short, Brisa asks again soon anyway.
+pub const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Headers a status page is recognised by ([`crate::status::detect`]).
+pub const KEPT_HEADERS: [&str; 4] = [
+    "x-statuspage-version",
+    "content-security-policy",
+    "x-status-page-id",
+    "server",
+];
 
 /// An answer: its `Content-Type` and body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -60,6 +76,9 @@ pub struct Fetched {
     /// Where the answer came from after redirects, if not from the
     /// requested URL (relative links resolve against it).
     pub final_url: Option<String>,
+    /// [`KEPT_HEADERS`] of the answer (names in lower case), only for
+    /// [`Kind::Check`] and [`Kind::Status`].
+    pub headers: Vec<(String, String)>,
 }
 
 /// Fetches a URL; in the app [`Fetcher::fetch`], in tests a fake.
@@ -89,11 +108,16 @@ pub fn is_not_raster(error: &str) -> bool {
 /// ETag and Last-Modified of a feed's last answer.
 type Validators = (Option<String>, Option<String>);
 
+/// Validators and body of a status page's last answer.
+type Kept = (Validators, Option<String>, Vec<u8>);
+
 /// An HTTP client for feeds. Blocking: call it from a background thread.
 pub struct Fetcher {
     client: reqwest::blocking::Client,
     /// `ETag` and `Last-Modified` of each feed fetched in this run.
     validators: Mutex<HashMap<String, Validators>>,
+    /// Status pages: validators, content type and body of the last answer.
+    status: Mutex<HashMap<String, Kept>>,
 }
 
 impl Fetcher {
@@ -112,6 +136,7 @@ impl Fetcher {
         Ok(Self {
             client,
             validators: Mutex::new(HashMap::new()),
+            status: Mutex::new(HashMap::new()),
         })
     }
 
@@ -130,7 +155,10 @@ impl Fetcher {
         if kind == Kind::Github && !is_github(url) {
             return Err(crate::t!("fetch.not_github").into());
         }
-        if matches!(kind, Kind::Candidate | Kind::Page | Kind::Image) && crate::links::is_local(url)
+        if matches!(
+            kind,
+            Kind::Candidate | Kind::Page | Kind::Image | Kind::Status
+        ) && crate::links::is_local(url)
         {
             return Err(crate::t!("fetch.local").into());
         }
@@ -159,6 +187,11 @@ impl Fetcher {
                 "image/webp, image/jpeg, image/png, image/gif;q=0.9",
                 IMAGE_TIMEOUT,
             ),
+            Kind::Status => (
+                "application/json, application/atom+xml;q=0.9, application/rss+xml;q=0.9, \
+                 text/xml;q=0.8, text/html;q=0.7, */*;q=0.5",
+                STATUS_TIMEOUT,
+            ),
         };
         let mut request = self
             .client
@@ -179,6 +212,17 @@ impl Fetcher {
                 request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
             }
         }
+        if kind == Kind::Status
+            && let Some(((etag, modified), _, _)) =
+                self.status.lock().ok().and_then(|v| v.get(url).cloned())
+        {
+            if let Some(etag) = etag {
+                request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
+            if let Some(modified) = modified {
+                request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
+            }
+        }
         let response = request.send().map_err(describe)?;
         let status = response.status();
         let final_url = Some(response.url().to_string()).filter(|u| u != url);
@@ -187,6 +231,19 @@ impl Fetcher {
                 not_modified: true,
                 final_url,
                 ..Fetched::default()
+            });
+        }
+        if kind == Kind::Status
+            && status == reqwest::StatusCode::NOT_MODIFIED
+            && let Some((_, content_type, body)) =
+                self.status.lock().ok().and_then(|v| v.get(url).cloned())
+        {
+            return Ok(Fetched {
+                content_type,
+                body,
+                not_modified: true,
+                final_url,
+                headers: Vec::new(),
             });
         }
         if !status.is_success() {
@@ -209,9 +266,28 @@ impl Fetcher {
             header(reqwest::header::ETAG),
             header(reqwest::header::LAST_MODIFIED),
         );
+        let headers: Vec<(String, String)> = if matches!(kind, Kind::Check | Kind::Status) {
+            KEPT_HEADERS
+                .iter()
+                .filter_map(|name| {
+                    response
+                        .headers()
+                        .get(*name)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|v| (name.to_string(), v.to_string()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let body = match kind {
             Kind::Page => read_head(response, PAGE_MAX_BYTES)?,
-            Kind::Feed | Kind::Check | Kind::Candidate | Kind::Image | Kind::Github => {
+            Kind::Feed
+            | Kind::Check
+            | Kind::Candidate
+            | Kind::Image
+            | Kind::Github
+            | Kind::Status => {
                 if response.content_length().is_some_and(|n| n > MAX_BYTES) {
                     return Err(too_big());
                 }
@@ -224,7 +300,19 @@ impl Fetcher {
             if validators == (None, None) {
                 known.remove(url);
             } else {
-                known.insert(url.to_string(), validators);
+                known.insert(url.to_string(), validators.clone());
+            }
+        }
+        if kind == Kind::Status
+            && let Ok(mut kept) = self.status.lock()
+        {
+            if validators == (None, None) {
+                kept.remove(url);
+            } else {
+                kept.insert(
+                    url.to_string(),
+                    (validators, content_type.clone(), body.clone()),
+                );
             }
         }
         Ok(Fetched {
@@ -232,6 +320,7 @@ impl Fetcher {
             body,
             not_modified: false,
             final_url,
+            headers,
         })
     }
 }
@@ -241,7 +330,7 @@ impl Fetcher {
 /// [`crate::github::rate::pause_until`]).
 pub fn http_error(status: u16, headers: &reqwest::header::HeaderMap) -> String {
     let mut text = format!("HTTP {status}");
-    if status == 403 || status == 429 {
+    if status == 403 || status == 429 || status == 503 {
         let number = |name: &str| {
             headers
                 .get(name)
@@ -272,7 +361,7 @@ pub fn is_github(url: &str) -> bool {
 pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     match kind {
-        Kind::Feed | Kind::Check | Kind::Candidate => Ok(()),
+        Kind::Feed | Kind::Check | Kind::Candidate | Kind::Status => Ok(()),
         Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
         Kind::Page => Err(crate::t!("fetch.not_html", kind = ct)),
         Kind::Github
@@ -497,7 +586,7 @@ mod tests {
     fn lokal_nur_fuer_eigene_adressen() {
         let fetcher = Fetcher::new().unwrap();
         // Ohne Netz: wird vor dem Abruf abgelehnt.
-        for kind in [Kind::Candidate, Kind::Page, Kind::Image] {
+        for kind in [Kind::Candidate, Kind::Page, Kind::Image, Kind::Status] {
             let err = fetcher.fetch("http://127.0.0.1:9/x", kind).unwrap_err();
             assert!(err.contains("lokalen Netz"), "{kind:?}: {err}");
         }

@@ -722,9 +722,11 @@ impl Brisa {
         let path = self.db_path.clone();
         let fetch = self.fetch.clone();
         let feeds = self.settings.feeds.clone();
+        let ticker_min = self.settings.ticker.minutes();
         let job = cx.background_executor().spawn(async move {
             let now = brisa_core::now();
-            let plan = Plan::from_settings(&feeds, only_due, now);
+            let mut plan = Plan::from_settings(&feeds, only_due, now);
+            plan.ticker_min = ticker_min;
             brisa_core::refresh::refresh_file(&path, &*fetch, now, &plan)
         });
         self.refresh_task = Some(cx.spawn(async move |this, cx| {

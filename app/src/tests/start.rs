@@ -41,6 +41,7 @@ fn flood_fetch() -> FetchFn {
                 .into_bytes(),
                 not_modified: false,
                 final_url: None,
+                ..Default::default()
             })
         };
         if url.contains("heise.de/security") {

@@ -31,6 +31,17 @@
 //! repo = "obra/superpowers"
 //! ```
 //!
+//! Status services (stage 26), `muted` left out when empty:
+//!
+//! ```toml
+//! [[status]]
+//! url = "https://www.githubstatus.com"
+//! platform = "statuspage"
+//! muted = ["Codespaces"]
+//! ```
+//!
+//! A ticker source has `ticker = true` (stage 26).
+//!
 //! Lists of later versions at the top (`extra`) stay as they are, so a
 //! new kind of list survives an older device (since stage 25; 0.18 and
 //! older drop them).
@@ -57,6 +68,10 @@ pub const MAX_SOURCES: usize = 2_000;
 pub const MAX_GITHUB: usize = 500;
 /// Most saved GitHub projects.
 pub const MAX_SAVED: usize = 2_000;
+/// Most status services.
+pub const MAX_STATUS: usize = 200;
+/// Most muted components of one service.
+pub const MAX_MUTED: usize = 200;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SourceList {
@@ -72,7 +87,27 @@ pub struct SourceList {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub saved: Vec<SavedEntry>,
+    /// Status services (stage 26).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<StatusEntry>,
     /// Lists of later versions.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+/// A status service.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StatusEntry {
+    /// `https://host` (for a feed: the feed).
+    pub url: String,
+    /// [`crate::status::Platform::key`].
+    pub platform: String,
+    /// Its name as shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Muted component names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted: Vec<String>,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -132,6 +167,9 @@ pub struct SourceEntry {
     /// Room on the start view: `"high"` or `"low"`; none: normal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
+    /// A ticker source (stage 26); left out when not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ticker: bool,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -152,15 +190,17 @@ pub fn priority_entry(priority: Priority) -> Option<String> {
 }
 
 /// A category as this version compares it: name and (title, URL,
-/// interval, priority) of each source.
-pub type PlainCategory = (String, Vec<(String, String, Option<i64>, Priority)>);
+/// interval, priority, ticker) of each source.
+pub type PlainCategory = (String, Vec<(String, String, Option<i64>, Priority, bool)>);
 
 /// What this version compares: the categories, the followed projects
-/// with their level, and the saved projects.
+/// with their level, the saved projects and the status services (URL,
+/// platform, muted).
 pub type Plain = (
     Vec<PlainCategory>,
     Vec<(String, crate::github::Level)>,
     Vec<String>,
+    Vec<(String, String, Vec<String>)>,
 );
 
 impl SourceList {
@@ -231,6 +271,7 @@ impl SourceList {
                     url,
                     interval_min,
                     priority,
+                    ticker: source.ticker,
                     extra: source.extra,
                 });
                 sources += 1;
@@ -276,10 +317,50 @@ impl SourceList {
                 extra: entry.extra,
             });
         }
+        let mut status: Vec<StatusEntry> = Vec::new();
+        for entry in self.status {
+            let platform = crate::status::Platform::from_key(entry.platform.trim());
+            let url = crate::links::safe_link(entry.url.trim())
+                .filter(|u| !crate::links::is_local(u))
+                .map(|u| match platform {
+                    Some(crate::status::Platform::Feed) | None => u,
+                    Some(_) => crate::status::base_of(&u).unwrap_or(u),
+                });
+            let (Some(url), Some(platform)) = (url, platform) else {
+                problems.push(crate::t!("sync.status_not_page", url = entry.url.trim()));
+                continue;
+            };
+            if status.iter().any(|s| s.url == url) {
+                continue;
+            }
+            if status.len() >= MAX_STATUS {
+                problems.push(crate::t!("sync.too_many_status", max = MAX_STATUS));
+                break;
+            }
+            let mut muted: Vec<String> = Vec::new();
+            for m in entry.muted {
+                let m = crate::status::clean(&m, crate::status::TITLE_MAX);
+                if !m.is_empty()
+                    && muted.len() < MAX_MUTED
+                    && !muted.iter().any(|o| o.eq_ignore_ascii_case(&m))
+                {
+                    muted.push(m);
+                }
+            }
+            muted.sort_by_key(|m| m.to_lowercase());
+            status.push(StatusEntry {
+                url,
+                platform: platform.key().to_string(),
+                name: crate::status::clean(&entry.name, crate::status::TITLE_MAX),
+                muted,
+                extra: entry.extra,
+            });
+        }
         SourceList {
             categories: out,
             github,
             saved,
+            status,
             // `format` is the file's own line.
             extra: self
                 .extra
@@ -316,13 +397,26 @@ impl SourceList {
                     c.name.clone(),
                     c.sources
                         .iter()
-                        .map(|s| (s.title.clone(), s.url.clone(), s.interval_min, s.priority()))
+                        .map(|s| {
+                            (
+                                s.title.clone(),
+                                s.url.clone(),
+                                s.interval_min,
+                                s.priority(),
+                                s.ticker,
+                            )
+                        })
                         .collect(),
                 )
             })
             .collect();
         let saved = self.saved.iter().map(|s| s.repo.to_lowercase()).collect();
-        (categories, github, saved)
+        let status = self
+            .status
+            .iter()
+            .map(|s| (s.url.clone(), s.platform.clone(), s.muted.clone()))
+            .collect();
+        (categories, github, saved, status)
     }
 
     /// The categories and sources in the database, in their order. Fields
@@ -355,6 +449,7 @@ impl SourceList {
                         url: s.url.clone(),
                         interval_min: s.interval_min,
                         priority: priority_entry(s.priority),
+                        ticker: s.ticker,
                         extra: src_extra
                             .get(s.url.as_str())
                             .map(|t| (*t).clone())
@@ -397,10 +492,30 @@ impl SourceList {
                 repo: name,
             })
             .collect();
+        let status_extra: HashMap<&str, &toml::Table> = keep
+            .status
+            .iter()
+            .map(|s| (s.url.as_str(), &s.extra))
+            .collect();
+        let status = db
+            .status_services()?
+            .into_iter()
+            .map(|s| StatusEntry {
+                extra: status_extra
+                    .get(s.url.as_str())
+                    .map(|t| (*t).clone())
+                    .unwrap_or_default(),
+                platform: s.platform.key().to_string(),
+                name: s.name,
+                muted: s.muted,
+                url: s.url,
+            })
+            .collect();
         Ok(SourceList {
             categories,
             github,
             saved,
+            status,
             extra: keep.extra.clone(),
         })
     }
@@ -486,6 +601,9 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
                     if s.priority != source.priority() {
                         db.set_priority(s.id, source.priority()).map_err(fail)?;
                     }
+                    if s.ticker != source.ticker {
+                        db.set_source_ticker(s.id, source.ticker).map_err(fail)?;
+                    }
                 }
                 None => {
                     let id = db.add_source(category_id, &source.title, &source.url)?;
@@ -495,6 +613,9 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
                     }
                     if source.priority() != Priority::Normal {
                         db.set_priority(id, source.priority()).map_err(fail)?;
+                    }
+                    if source.ticker {
+                        db.set_source_ticker(id, true).map_err(fail)?;
                     }
                     applied.added += 1;
                 }
@@ -560,6 +681,44 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
         if !want.saved.iter().any(|s| s.repo.eq_ignore_ascii_case(name)) {
             db.gh_unsave(name).map_err(fail)?;
         }
+    }
+    // Status services: new ones come (looked at at once), muted follows,
+    // gone ones go with their history.
+    let services = db.status_services().map_err(fail)?;
+    for entry in &want.status {
+        let Some(platform) = crate::status::Platform::from_key(&entry.platform) else {
+            continue;
+        };
+        let id = match services.iter().find(|s| s.url == entry.url) {
+            Some(s) => s.id,
+            None => {
+                let name = if entry.name.is_empty() {
+                    crate::status::host_of(&entry.url)
+                } else {
+                    entry.name.clone()
+                };
+                db.add_status_service(&entry.url, platform, &name, now)
+                    .map_err(fail)?
+            }
+        };
+        let have = services.iter().find(|s| s.id == id).map(|s| &s.muted);
+        if have != Some(&entry.muted) {
+            db.set_status_muted(id, &entry.muted).map_err(fail)?;
+        }
+    }
+    for s in &services {
+        if !want.status.iter().any(|e| e.url == s.url) {
+            db.delete_status_service(s.id).map_err(fail)?;
+        }
+    }
+    // The order of the list.
+    for (pos, entry) in want.status.iter().enumerate() {
+        db.conn()
+            .execute(
+                "UPDATE status_services SET position = ?2 WHERE url = ?1 AND position != ?2",
+                params![entry.url, pos as i64],
+            )
+            .map_err(fail)?;
     }
     let after = SourceList::from_db(db, &SourceList::default()).map_err(fail)?;
     applied.changed = before.plain() != after.plain();
@@ -688,6 +847,62 @@ mod tests {
         let old = list("[[category]]\nname = \"KI\"\n");
         assert!(old.saved.is_empty() && old.extra.is_empty());
         assert!(!old.to_text().contains("github_saved"));
+    }
+
+    #[test]
+    fn statusdienste_und_ticker_in_der_liste() {
+        let text = "[[category]]\nname = \"Security\"\n\n\
+                    [[category.source]]\ntitle = \"Eins\"\nurl = \"https://eins.example/feed\"\n\
+                    ticker = true\n\n\
+                    [[status]]\nurl = \"https://www.githubstatus.com/api/v2/summary.json\"\n\
+                    platform = \"statuspage\"\nmuted = [\"Codespaces\", \"codespaces\", \"Actions\"]\n\n\
+                    [[status]]\nurl = \"https://status.openai.com\"\nplatform = \"incidentio\"\n\
+                    kuenftig = 1\n\n\
+                    [[status]]\nurl = \"http://127.0.0.1\"\nplatform = \"statuspage\"\n\n\
+                    [[status]]\nurl = \"https://x.example\"\nplatform = \"unbekannt\"\n";
+        let mut problems = Vec::new();
+        let l = SourceList::from_table(toml::from_str(text).unwrap(), &mut problems).unwrap();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(l.categories[0].sources[0].ticker);
+        assert_eq!(l.status.len(), 2);
+        assert_eq!(
+            l.status[0].url, "https://www.githubstatus.com",
+            "nur die Basis"
+        );
+        assert_eq!(l.status[0].muted, ["Actions", "Codespaces"]);
+        assert_eq!(l.status[1].extra["kuenftig"].as_integer(), Some(1));
+        let out = l.to_text();
+        assert!(
+            out.contains("ticker = true") && out.contains("[[status]]"),
+            "{out}"
+        );
+        // Auf die Datenbank und zurück.
+        let mut db = Db::open_in_memory().unwrap();
+        db.add_status_service(
+            "https://weg.example",
+            crate::status::Platform::Statuspage,
+            "Weg",
+            1,
+        )
+        .unwrap();
+        assert!(apply(&mut db, &l).unwrap().changed);
+        assert!(db.sources().unwrap()[0].ticker);
+        let services = db.status_services().unwrap();
+        let urls: Vec<&str> = services.iter().map(|s| s.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            ["https://www.githubstatus.com", "https://status.openai.com"]
+        );
+        assert_eq!(services[0].muted, ["Actions", "Codespaces"]);
+        assert!(!apply(&mut db, &l).unwrap().changed);
+        let back = SourceList::from_db(&db, &l).unwrap();
+        assert_eq!(back.plain(), l.plain());
+        // Ticker aus: geht als Änderung durch.
+        let mut off = l.clone();
+        off.categories[0].sources[0].ticker = false;
+        assert!(apply(&mut db, &off).unwrap().changed);
+        assert!(!db.sources().unwrap()[0].ticker);
+        assert!(!off.to_text().contains("ticker"));
     }
 
     #[test]

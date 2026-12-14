@@ -1,0 +1,86 @@
+[
+ {
+  "id": "Xs2XTHzAVC9YnafnPyzj",
+  "number": "7057439711403861453",
+  "begin": "2026-10-20T06:00:00+00:00",
+  "created": "2026-10-20T08:35:37+00:00",
+  "modified": "2026-11-05T06:17:42+00:00",
+  "external_desc": "Multiple services were experiencing issues in the europe-west2 region.",
+  "severity": "high",
+  "status_impact": "SERVICE_OUTAGE",
+  "uri": "incidents/Xs2XTHzAVC9YnafnPyzj",
+  "most_recent_update": {
+   "when": "2026-11-04T21:15:26+00:00",
+   "status": "AVAILABLE",
+   "text": "# Incident Report\n## Summary\nOn Monday, 19 Oct 2026 at 22:53 US/Pacific (Tuesday, 20 Oct 2026, 06:53 BST), a data center facility that hosts europe-west2-b, a zone within the europe-west2 cloud region, experienced an external electrical power disruption. This resulted in service unavailability for workloads located in this zone. The subsequent failover of these workloads to unaffected zones and alternate regions caused transient latency and elevated error rates across the broader europe-west2 region.\nThe resolution of the main impact was completed within 6 hours and 8 minutes.\n## Root Cause\n**"
+  },
+  "affected_products": [
+   {
+    "title": "AlloyDB for PostgreSQL",
+    "id": "fPovtKbaWN9UTepMm3kJ"
+   },
+   {
+    "title": "Apigee",
+    "id": "9Y13BNFy4fJydvjdsN3X"
+   },
+   {
+    "title": "BigQuery Data Transfer Service",
+    "id": "UdjkJSWTHMj2b11ftW6E"
+   }
+  ]
+ },
+ {
+  "id": "mSFVt6PiP557bjRyYsut",
+  "number": "2779651412601232975",
+  "begin": "2026-10-08T11:00:00+00:00",
+  "created": "2026-10-08T18:24:18+00:00",
+  "modified": "2026-10-14T07:24:12+00:00",
+  "external_desc": "Google Cloud Storage (GCS) customers experienced elevated latencies and error rates when performing upload or write operations.",
+  "severity": "medium",
+  "status_impact": "SERVICE_DISRUPTION",
+  "uri": "incidents/mSFVt6PiP557bjRyYsut",
+  "end": "2026-10-09T16:46:00+00:00",
+  "most_recent_update": {
+   "when": "2026-10-14T07:15:32+00:00",
+   "status": "AVAILABLE",
+   "text": "## Incident Report\n## Date/Time of the Issue (All time US/Pacific)\n**Incident First Occurrence**\nIncident Start: 08 October 2026 04:00\nIncident End: 08 October 2026 16:30\nDuration: 12 hours, 30 minutes\n**Incident Recurrence**\nRecurrence Start: 09 October 2026 04:05\nRecurrence End: 09 October 2026 09:46\nDuration: 5 hours, 41 minutes\n**Total Duration:** 18 hours, 11 minutes\n## Summary\nOn Thursday, 08 October 2026, Google Cloud Storage experienced elevated write latency and write error rates while performing upload or write operations in the us-central1 region for a duration of 12 hours, 30 minut"
+  },
+  "affected_products": [
+   {
+    "title": "Google Cloud Storage",
+    "id": "UwaYoXQ5bHYHG6EdiPB8"
+   }
+  ]
+ },
+ {
+  "id": "J5ia5t9p3g9Q5Wi7r8Ev",
+  "number": "847028556969787721",
+  "begin": "2026-09-01T14:42:00+00:00",
+  "created": "2026-09-01T16:03:12+00:00",
+  "modified": "2026-10-17T21:49:14+00:00",
+  "external_desc": "Multiple products in us-central1-b are experiencing network service degradation.",
+  "severity": "medium",
+  "status_impact": "SERVICE_DISRUPTION",
+  "uri": "incidents/J5ia5t9p3g9Q5Wi7r8Ev",
+  "end": "2026-09-01T18:52:00+00:00",
+  "most_recent_update": {
+   "when": "2026-09-29T16:09:46+00:00",
+   "status": "AVAILABLE",
+   "text": "## Addendum to Incident Report\nThis addendum extends the Detailed Description of Impact from the previous message. Though only two clusters in a datacenter in us-central1-b and us-central1-f experienced network isolation, a few regional products with a dependency on the affected datacenter were also affected. Between 07:41 and 11:52 US/Pacific on Tuesday, September 1, 2026, the following products were affected:\n- **Compute Engine VMs**: VMs running in the affected data center lost network connectivity to resources located outside of their datacenter. From a Compute Engine perspective, this inc"
+  },
+  "affected_products": [
+   {
+    "title": "AlloyDB for PostgreSQL",
+    "id": "fPovtKbaWN9UTepMm3kJ"
+   },
+   {
+    "title": "Apigee",
+    "id": "9Y13BNFy4fJydvjdsN3X"
+   },
+   {
+    "title": "Cloud Filestore",
+    "id": "jog4nyYkquiLeSK5s26q"
+   }
+  ]
+ }
+]

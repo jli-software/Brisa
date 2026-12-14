@@ -1,0 +1,126 @@
+{
+ "page": {
+  "id": "tymt9n04zgry",
+  "name": "Claude",
+  "url": "https://status.claude.com",
+  "time_zone": "Etc/UTC",
+  "updated_at": "2026-12-14T19:46:05.629Z"
+ },
+ "components": [
+  {
+   "id": "rwppv331jlwc",
+   "name": "claude.ai",
+   "status": "operational",
+   "position": 1,
+   "group_id": null,
+   "group": false
+  },
+  {
+   "id": "0qbwn08sd68x",
+   "name": "Claude Console (platform.claude.com)",
+   "status": "degraded_performance",
+   "position": 2,
+   "group_id": null,
+   "group": false
+  },
+  {
+   "id": "k8w3r06qmzrp",
+   "name": "Claude API (api.anthropic.com)",
+   "status": "operational",
+   "position": 3,
+   "group_id": null,
+   "group": false
+  },
+  {
+   "id": "grp0000000001",
+   "name": "Plattform",
+   "status": "operational",
+   "position": 4,
+   "group_id": null,
+   "group": true,
+   "components": [
+    "cmp0000000001"
+   ]
+  },
+  {
+   "id": "cmp0000000001",
+   "name": "Konsole",
+   "status": "under_maintenance",
+   "position": 5,
+   "group_id": "grp0000000001",
+   "group": false
+  }
+ ],
+ "incidents": [
+  {
+   "id": "0ocqieaifg7h",
+   "name": "Changes to Cloudflare Workers are not producing Event Subscription events",
+   "status": "identified",
+   "created_at": "2026-11-10T01:53:58.905Z",
+   "updated_at": "2026-11-11T05:05:06.331Z",
+   "impact": "minor",
+   "shortlink": "https://www.cloudflarestatus.com/incidents/0ocqieaifg7h",
+   "started_at": "2026-11-10T01:53:58.905Z",
+   "incident_updates": [
+    {
+     "id": "tsd2wb2nx1mq",
+     "status": "identified",
+     "body": "The issue has been identified and a fix is being implemented.",
+     "created_at": "2026-11-11T05:05:06.331Z",
+     "display_at": "2026-11-11T05:05:06.331Z"
+    }
+   ],
+   "components": [
+    {
+     "id": "0qbwn08sd68x",
+     "name": "Claude Console (platform.claude.com)",
+     "status": "degraded_performance"
+    }
+   ]
+  }
+ ],
+ "scheduled_maintenances": [
+  {
+   "id": "mnt0000000001",
+   "name": "Geplante Wartung der Datenbank",
+   "status": "in_progress",
+   "impact": "maintenance",
+   "shortlink": "https://stspg.io/beispiel",
+   "started_at": "2026-12-14T18:00:00.000Z",
+   "updated_at": "2026-12-14T18:00:05.000Z",
+   "scheduled_for": "2026-12-14T18:00:00.000Z",
+   "scheduled_until": "2026-12-14T20:00:00.000Z",
+   "incident_updates": [
+    {
+     "id": "u1",
+     "status": "in_progress",
+     "body": "Scheduled maintenance is currently in progress.",
+     "created_at": "2026-12-14T18:00:05.000Z",
+     "display_at": "2026-12-14T18:00:05.000Z"
+    }
+   ],
+   "components": [
+    {
+     "id": "cmp0000000001",
+     "name": "Konsole",
+     "status": "under_maintenance"
+    }
+   ]
+  },
+  {
+   "id": "mnt0000000002",
+   "name": "Später",
+   "status": "scheduled",
+   "impact": "maintenance",
+   "shortlink": "https://stspg.io/spaeter",
+   "started_at": "2026-12-20T18:00:00.000Z",
+   "updated_at": "2026-12-14T10:00:00.000Z",
+   "incident_updates": [],
+   "components": []
+  }
+ ],
+ "status": {
+  "indicator": "minor",
+  "description": "Partially Degraded Service"
+ }
+}

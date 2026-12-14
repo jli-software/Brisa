@@ -395,9 +395,11 @@ fn migration_von_schema_12() {
         conn.execute_batch(
             "DROP TABLE gh_browse; DROP TABLE gh_browse_state; DROP TABLE gh_browse_pause;
              DROP TABLE gh_saved; ALTER TABLE gh_repos DROP COLUMN area;
-             ALTER TABLE gh_repos DROP COLUMN ai_area; PRAGMA user_version = 12;",
+             ALTER TABLE gh_repos DROP COLUMN ai_area;",
         )
         .unwrap();
+        conn.execute_batch(crate::db::UNDO_14).unwrap();
+        conn.execute_batch("PRAGMA user_version = 12;").unwrap();
     }
     let mut db = Db::open(&path).unwrap();
     assert_eq!(db.gh_follows().unwrap().len(), 1);

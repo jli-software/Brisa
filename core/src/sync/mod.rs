@@ -242,6 +242,8 @@ fn settings_table(settings: &Settings) -> toml::Table {
     s.ai.provider = String::new();
     s.ai.codex_model = String::new();
     s.github.platforms = Vec::new();
+    s.ticker.interval_min = settings::DEFAULT_TICKER_MIN;
+    s.notify = Default::default();
     toml::from_str(&settings::to_toml(&s)).unwrap_or_default()
 }
 
@@ -249,14 +251,17 @@ fn settings_table(settings: &Settings) -> toml::Table {
 /// them): `view.language` (0.8.0), `ai.provider` and `ai.codex_model`
 /// (0.9.0: not every device has Codex signed in), `view.start` and
 /// `view.sidebar` (0.10.0: the screen decides), `github.platforms`
-/// (0.18.0: a Mac wants Mac programs).
+/// (0.18.0: a Mac wants Mac programs), `ticker.interval_min` and all of
+/// `notify` (0.20.0: one device notifies, another stays quiet).
 fn is_device_only(key: &[String]) -> bool {
-    matches!(
-        key,
-        [a, b] if (a == "view" && (b == "language" || b == "start" || b == "sidebar"))
-            || (a == "ai" && (b == "provider" || b == "codex_model"))
-            || (a == "github" && b == "platforms")
-    )
+    key.first().is_some_and(|a| a == "notify")
+        || matches!(
+            key,
+            [a, b] if (a == "view" && (b == "language" || b == "start" || b == "sidebar"))
+                || (a == "ai" && (b == "provider" || b == "codex_model"))
+                || (a == "github" && b == "platforms")
+                || (a == "ticker" && b == "interval_min")
+        )
 }
 
 fn settings_flat(table: &toml::Table) -> Flat {
@@ -478,6 +483,8 @@ fn plan_settings(
     settings.ai.provider = local.settings.ai.provider.clone();
     settings.ai.codex_model = local.settings.ai.codex_model.clone();
     settings.github.platforms = local.settings.github.platforms.clone();
+    settings.ticker.interval_min = local.settings.ticker.interval_min;
+    settings.notify = local.settings.notify.clone();
     if settings != *local.settings {
         plan.settings = Some(settings);
     }
