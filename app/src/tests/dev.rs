@@ -111,7 +111,10 @@ fn bereich_laedt_erst_beim_oeffnen_und_folgt_einer_vorlage(cx: &mut TestAppConte
         let d = brisa.read(cx).dev.as_ref().unwrap();
         (d.vendors[0].id, d.items[0].id)
     });
-    assert!(cx.debug_bounds(leak(format!("dev-tile-{vendor}"))).is_some());
+    assert!(
+        cx.debug_bounds(leak(format!("dev-tile-{vendor}")))
+            .is_some()
+    );
     click(cx, leak(format!("dev-big-{item}")));
     assert!(cx.debug_bounds("dev-card").is_some());
     assert!(cx.debug_bounds("dev-card-open").is_some());
@@ -126,7 +129,11 @@ fn bereich_laedt_erst_beim_oeffnen_und_folgt_einer_vorlage(cx: &mut TestAppConte
         let d = brisa.read(cx).dev.as_ref().unwrap();
         (
             d.items.len(),
-            d.channels.iter().find(|c| c.key == "changelog").unwrap().off,
+            d.channels
+                .iter()
+                .find(|c| c.key == "changelog")
+                .unwrap()
+                .off,
         )
     });
     assert!(off);

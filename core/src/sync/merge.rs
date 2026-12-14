@@ -8,9 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::list::{
-    CategoryEntry, DevEntry, GithubEntry, SourceEntry, SourceList, StatusEntry,
-};
+use super::list::{CategoryEntry, DevEntry, GithubEntry, SourceEntry, SourceList, StatusEntry};
 
 /// A settings table flattened: key path → value (tables split up, arrays
 /// whole).

@@ -3630,7 +3630,7 @@ mod tests {
     fn fruehere_migrationen_bleiben_unveraendert() {
         // A released migration never changes: a new one comes after it.
         // A new migration adds its fingerprint here once it is released.
-        const RELEASED: [u64; 14] = [
+        const RELEASED: [u64; 15] = [
             16176507784696197353,
             15466400601987492756,
             12310567924832596066,
@@ -3645,6 +3645,7 @@ mod tests {
             2911844923005620413,
             7966466543509682400,
             12811930094265166641,
+            7073785887947499763,
         ];
         let now: Vec<u64> = MIGRATIONS[..RELEASED.len()]
             .iter()
