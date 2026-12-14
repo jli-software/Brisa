@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.20.0 – 2026-12-14
+
+Status and ticker: see at a glance whether the services you depend on
+work, and get what just happened in one list.
+
+- **Status** (new area in the left rail, before GitHub): one light per
+  service, the open incidents with their last update, a short history.
+  Add a service by pasting its status page or with a preset (Claude,
+  OpenAI, GitHub, Cloudflare, npm, crates.io, Proton, Tailscale, Google
+  Cloud, Azure, Microsoft 365). Brisa recognises Statuspage, incident.io
+  and Instatus; Google Cloud, Azure and the public Microsoft 365 page
+  have their own readers; any other page is followed by its history
+  feed. Looked at every 5 minutes, every 2 while an incident is open,
+  ±20 %, longer after errors, `Retry-After` honoured, ETag.
+- **Mute** a component with the bell: it keeps its light but no longer
+  reports to the ticker or as a notification.
+- **Ticker:** sources marked as ticker („Quellen verwalten“, broadcast
+  button) are fetched every 2 minutes (1 or 5 in the settings, per
+  device) and every new entry goes to the ticker; status events, articles
+  with a **watch word** and important articles too. The first fetch
+  never floods it.
+- **Notifications** (off by default, per device): a threshold per kind
+  (status, ticker sources, watch words, important articles): Aus / Hoch /
+  Ab Mittel / Alles. Bundled per source, at most three at once; a click
+  opens the Status area.
+- **Sync:** status services with their muted components travel in
+  `quellen.toml` as `[[status]]`, the ticker switch as `ticker = true` on
+  a source, watch words in `einstellungen.toml`; the ticker interval and
+  notifications stay on each device.
+- Database schema 14 (`status_*`, `ticker`, `notify_marks`,
+  `notified_articles`, `sources.ticker`); a test keeps the earlier
+  migrations unchanged.
+
 ## 0.19.1 – 2026-12-14
 
 - **Reddit:** Reddit switched its RSS feeds off in November 2026 (every

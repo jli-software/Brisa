@@ -15,9 +15,10 @@ with the JavaScript framework of the same name.
 - In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own radar (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - **GitHub**: discover the projects of the day, week or month as a wall of their own pictures, browse hundreds of fresh projects by area (AI agents, skills and MCP, frameworks, tools, self-hosted, apps), save what interests you, and follow projects you use – Brisa shows their important versions only, with what is new in your language
-- Microsoft 365 Service Health and Message Center
+- **Status and ticker**: one light per service you depend on (Claude, GitHub, Cloudflare, Azure, Microsoft 365 … or any status page you paste), open incidents at a glance, and one ticker of what just happened – fast sources, status events, your watch words; notifications only if you switch them on
+- Microsoft 365 Service Health and Message Center (with sign-in, later)
 
-Status: **0.18.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
+Status: **0.20.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
 (Apple Silicon) and updates itself from signed GitHub releases. Fetching feeds and reading them works, every article
 shows a picture, and the AI (Claude Haiku 5.5, with your own API key) gives
 the articles of the last 7 days a title in your language and a rating –
@@ -392,6 +393,52 @@ Brisa reads GitHub's public pages and release feeds like a browser, one
 project after another, and needs no GitHub account or key. Only
 „Stöbern“ and the search fallback use GitHub's API; if GitHub asks for a
 pause, Brisa waits (a pause of the search stops only the search).
+
+## Status und Ticker
+
+The pulse in the left rail opens **Status**, before GitHub (Settings →
+**Status und Ticker** hides it). Nothing of it is fetched before you add
+a service.
+
+**Lage** (overview): one light per service – green in order, blue
+maintenance, yellow degraded, red outage – the open incidents with their
+last update, and a short history. A click on a service shows its
+components; the bell beside one mutes it (it still shows its light and
+stays in the history, but no longer reaches the ticker or a
+notification). Details sit in tooltips.
+
+**Dienst hinzufügen** (add service): paste the address of a status page,
+or click a preset (Claude, OpenAI, GitHub, Cloudflare, npm, crates.io,
+Proton, Tailscale, Google Cloud, Azure, Microsoft 365). Brisa recognises
+Statuspage, incident.io and Instatus pages by their headers and HTML and
+reads their public summary (with ETag, never more than needed); Google
+Cloud, Azure and the public Microsoft 365 page have their own readers.
+Any other page is followed through its history feed. Services are looked
+at every 5 minutes, every 2 while something is open (±20 % so not all
+ask at once); after errors Brisa waits longer, and a `Retry-After` is
+honoured. Services and muted components travel in `quellen.toml`
+(`[[status]]`).
+
+**Ticker**: one list of what just happened – new entries of sources you
+marked as ticker (the broadcast button in „Quellen verwalten“; fetched
+every 2 minutes, 1 or 5 in the settings), status events (new, worse,
+resolved), articles with one of your **watch words** (Settings → Status
+und Ticker, from all sources) and important articles. The first fetch
+never floods it.
+
+**Benachrichtigungen** (notifications) are off by default. Settings →
+Benachrichtigungen switches them on for this device and sets a threshold
+per kind – Aus / Hoch / Ab Mittel / Alles. High is an outage or 🔴; middle
+is degraded, 🟡, significance 3 or a watch word; low everything else new.
+What stays below the threshold you see only in Brisa. Several entries of
+one source become one notification, never more than three at once. On
+macOS notifications need the installed app (a bundle); on Linux a
+notification daemon.
+
+Status pages are untrusted like feeds: their text is shown as plain text,
+shortened, without control characters or markup; links open only as
+`http`/`https` in the browser; a status page is never in your own
+network. No AI reads them.
 
 ## Auf mehreren Geräten (sync folder)
 
