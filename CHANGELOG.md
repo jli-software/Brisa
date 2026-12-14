@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.21.0 – 2026-12-15
+
+Colors: mark articles and GitHub projects in five colors and find them
+again in one place.
+
+**Update every device first, then color:** devices before 0.21 do not
+read the colors in the sync folder (they lose nothing, they just do not
+see them).
+
+- **Five colors** – Rot, Orange, Gelb, Grün, Blau – for articles and
+  GitHub projects alike, several on one item.
+- **Mark** with a right click on a tile or card (a row of five circles
+  above the menu, a check and a ring on the set ones), with keys `1`–`5`
+  on the chosen article or project (never in a text field), or `b` for
+  the color used last (red at first).
+- **Dots** top right on every tile's picture, the large tile, the card
+  and GitHub tiles; the tooltip names the color.
+- **Color wall:** below the areas in the left rail (in the list view in
+  the sidebar) a dot per color in use; a click shows its articles and
+  projects mixed, newest coloring first, with pills of all colors in use
+  and their counts. An emptied wall stays open until you go elsewhere.
+  Click the big name to rename the color; empty gives its own name back.
+- **Kept:** colored articles never fall out of the 60 days, and their
+  pictures stay in the cache.
+- **GitHub „Gemerkt“ is now red:** the tab and the bookmark are gone;
+  saved projects became red on update, `[[github_saved]]` of older
+  devices turns red once it arrives, and stays in `quellen.toml` for
+  them.
+- **Sync:** each device appends its colors and names to
+  `farben/<device>.txt` (never pruned); the newest change of any device
+  wins, a removed color too.
+- Database schema 15 (`marks`, `mark_names`, `local_state`); a test keeps
+  the earlier migrations unchanged.
+
 ## 0.20.0 – 2026-12-14
 
 Status and ticker: see at a glance whether the services you depend on

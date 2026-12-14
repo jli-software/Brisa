@@ -205,7 +205,7 @@ Brisa fetches every 5 minutes (per source: 5, 30, 60 or 360 minutes,
 „Quellen verwalten“) and asks with ETag/Last-Modified, so an unchanged feed
 costs almost nothing. A new source marks entries older than 3 days as
 read; articles older than 60 days are deleted with their AI result and
-picture (both in the settings, 0 = never).
+picture (both in the settings, 0 = never) – colored ones stay.
 
 `BRISA_DATA_DIR` points Brisa to another folder, `BRISA_NO_REFRESH=1`
 starts without fetching (and without looking for updates),
@@ -328,7 +328,7 @@ the reading version, cut to at most 6 000 characters and to what fits a
 safe address (8 KB). **Never** your radar („Produkte“, „Firmen“,
 „Brisant“, „Stichwörter“).
 
-## GitHub (Entdecken, Stöbern, Gemerkt, Folgen)
+## GitHub (Entdecken, Stöbern, Folgen)
 
 The GitHub icon in the left rail opens an area of its own; nothing of it
 loads before you open it, so Start stays as fast as before.
@@ -363,13 +363,8 @@ in the same request as its short title. „Neu mischen“ mixes the wall
 anew – popular projects tend to come first, and a project found later
 slots in without moving the others. Settings → GitHub hides areas.
 
-**Gemerkt** (Saved): the bookmark on every tile (Entdecken, Stöbern) and
-in the card – or `b` with the card open – saves a project. „Gemerkt“
-shows them as a wall, newest first, with a pill per area and its count,
-and „Folgen“ on each tile. Unsaving there leaves the tile in place until
-you leave the tab. Saved projects stay even when they fall out of every
-list, and travel to your other devices in `quellen.toml`
-(`[[github_saved]]`). Settings → GitHub lists them to remove.
+To keep a project, give it a color (see **Farben** below): it stays even
+when it falls out of every list. („Gemerkt“ of 0.18–0.20 became red.)
 
 **Folgen** (Follow): follow a project from its card, by pasting its
 address (Ctrl+V anywhere offers „Folgen (wichtige Versionen)“) or in the
@@ -394,7 +389,27 @@ project after another, and needs no GitHub account or key. Only
 „Stöbern“ and the search fallback use GitHub's API; if GitHub asks for a
 pause, Brisa waits (a pause of the search stops only the search).
 
-## Status und Ticker
+## Farben (colors)
+
+Five fixed colors – Rot, Orange, Gelb, Grün, Blau – for articles and
+GitHub projects alike; one item can carry several.
+
+- **Mark:** right-click a tile or card – the row of five circles on top
+  switches a color on or off (a check and a ring: set). Keys `1`–`5`
+  switch a color of the chosen article or project (the open card, the
+  cursor, else the tile under the pointer), `b` the color used last (red
+  at first). In a text field the keys stay letters.
+- **See:** round dots top right on the picture, one per color; the
+  tooltip names it.
+- **Find again:** below the areas in the left rail (in the list view in
+  the sidebar) one dot per color in use. A click opens its wall:
+  articles and projects mixed, newest coloring first, pills of the colors
+  in use with their counts on top. Click the big name to rename the color
+  (Enter saves, empty = its own name again); the name travels to your
+  other devices.
+- Colored articles are never deleted after 60 days, nor their pictures.
+- „Betrifft dich“ of the AI stays apart: colors are only yours.
+
 
 The pulse in the left rail opens **Status**, before GitHub (Settings →
 **Status und Ticker** hides it). Nothing of it is fetched before you add
@@ -449,14 +464,16 @@ your other devices. Brisa keeps a folder `Brisa/` in it:
 | File | What |
 |------|------|
 | `einstellungen.toml` | every setting that differs from the defaults (theme, fetching, updates, AI profile and styles, budget, „Weiterfragen“) |
-| `quellen.toml` | categories in order, their sources and intervals, followed GitHub projects with their level, saved GitHub projects; lists of later versions are kept as they are |
+| `quellen.toml` | categories in order, their sources and intervals, followed GitHub projects with their level; lists of later versions (and the `[[github_saved]]` of 0.18–0.20) are kept as they are |
 | `gelesen/<device>-YYYY-MM.txt` | read / unread, one file per device and month |
 | `ki/<device>-YYYY-MM.jsonl` | AI rating and reading help: another device takes them instead of paying again |
+| `farben/<device>.txt` | colors on and off, the colors' names; never pruned (the newest change of any device wins) |
 | `konflikte/` | merged conflict copies of the cloud client, kept 30 days |
 
 Both TOML files carry `format = 1` and can be edited by hand. `<device>` is
-the computer's name plus a short random id. Device files older than 60
-days are deleted.
+the computer's name plus a short random id. Device files of `gelesen/`
+and `ki/` older than 60 days are deleted. Update every device to 0.21 or
+later before you start coloring: older versions do not read `farben/`.
 
 **Never in the folder:** the API key or any other key or login (they stay
 in each device's keyring), the database, articles, images, and the sync
@@ -495,7 +512,8 @@ this device and leaves the files. Without a sync folder nothing changes.
 | o, Enter           | Open in the browser          |
 | t                  | Reading version / original   |
 | a                  | Weiterfragen: ask the default AI app about the article |
-| b                  | GitHub card: save the project or no longer („Gemerkt“) |
+| 1 – 5              | Color Rot / Orange / Gelb / Grün / Blau on or off |
+| b                  | The color used last on or off (red at first) |
 | Ctrl+C (Cmd+C)     | Copy the selected text (select with the mouse, double/triple click for word/paragraph) |
 | Esc                | Clear the selection, close the card |
 | Ctrl+K             | Command palette (every command) |
