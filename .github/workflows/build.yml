@@ -198,7 +198,11 @@ jobs:
 
   release:
     needs: [deny, build]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Also when a build did not finish (GitHub had no macOS runner for an
+    # hour): the file check below decides. Windows and Linux are required;
+    # macOS may follow – re-run its job, this job runs again and adds the
+    # macOS files to the release it published before.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.deny.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -232,10 +236,22 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           cargo_version="$(./scripts/version.sh)"
           [ "${tag#v}" = "$cargo_version" ] || { echo "Tag $tag ≠ Cargo $cargo_version" >&2; exit 1; }
-          for file in brisa.exe brisa-linux-x86_64.tar.gz brisa-linux-aarch64.tar.gz \
-                      brisa-macos-arm64.tar.gz brisa-macos-arm64.dmg; do
+          for file in brisa.exe brisa-linux-x86_64.tar.gz brisa-linux-aarch64.tar.gz; do
             [ -f "paket/$file" ] || { echo "$file missing" >&2; exit 1; }
           done
+          # macOS both files or none (then it comes with a re-run).
+          mac=0
+          for file in brisa-macos-arm64.tar.gz brisa-macos-arm64.dmg; do
+            [ -f "paket/$file" ] && mac=$((mac + 1))
+          done
+          case "$mac" in
+            2) ;;
+            0) echo "::warning::No macOS files – release without them, re-run the macOS job to add them" ;;
+            *) echo "macOS files incomplete" >&2; exit 1 ;;
+          esac
+          # What the attestation covers: the packages, not the signatures.
+          (cd paket && sha256sum brisa.exe brisa-*.tar.gz $(ls brisa-*.dmg 2>/dev/null)) > "$RUNNER_TEMP/subjects.txt"
+          cat "$RUNNER_TEMP/subjects.txt"
 
       - name: Sign
         env:
@@ -293,12 +309,7 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            paket/brisa.exe
-            paket/brisa-linux-x86_64.tar.gz
-            paket/brisa-linux-aarch64.tar.gz
-            paket/brisa-macos-arm64.tar.gz
-            paket/brisa-macos-arm64.dmg
+          subject-checksums: ${{ runner.temp }}/subjects.txt
 
       - name: Publish release
         env:
@@ -342,4 +353,9 @@ jobs:
 
           prerelease=""
           case "$version" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$tag" --title "$title" --notes-file notes.md $prerelease paket/*
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A re-run (macOS came later): add what is new, replace the sums.
+            gh release upload "$tag" --clobber paket/*
+          else
+            gh release create "$tag" --title "$title" --notes-file notes.md $prerelease paket/*
+          fi
