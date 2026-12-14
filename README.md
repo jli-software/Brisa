@@ -410,6 +410,7 @@ GitHub projects alike; one item can carry several.
 - Colored articles are never deleted after 60 days, nor their pictures.
 - „Betrifft dich“ of the AI stays apart: colors are only yours.
 
+## Status und Ticker
 
 The pulse in the left rail opens **Status**, before GitHub (Settings →
 **Status und Ticker** hides it). Nothing of it is fetched before you add
@@ -455,6 +456,51 @@ shortened, without control characters or markup; links open only as
 `http`/`https` in the browser; a status page is never in your own
 network. No AI reads them.
 
+## Entwickler (developer changes)
+
+The `</>` button in the left rail – after Status, before GitHub – opens
+**Entwickler** (Settings → Status und Ticker hides it). It answers one
+question: what changed in the tools I build on, and do I have to act?
+Nothing is fetched before you follow a maker.
+
+**Änderungen** (changes): one tile per maker. The most pressing entry of
+the last two weeks is big, two more small, with counters per grade;
+a red border means something breaks. Each entry is graded **Breaking**
+(something to do: a removal, a deprecation, a change with a date),
+**Neu** (worth knowing) or **Nebensache** (a fix, a patch version).
+Rules decide first (version numbers, words like “removed” or
+“deprecated”, a date ahead in the text, the page's own tags); only
+unclear entries go to the AI, in the same call as a short title. The
+nearest deadlines stand above the tiles as chips. A click opens an entry
+as a card with its text, grade, date and **Original öffnen** – every
+entry keeps the link to the page it came from.
+
+**Fristen** (deadlines): shutdown dates from the makers' deprecation
+pages with a countdown – orange within 30 days, red within 7. A deadline
+that comes within 30 days is reported once as high.
+
+**Hersteller** (makers): presets for OpenAI, Anthropic, Gemini, Mistral,
+GitHub, Microsoft Graph, Rust and Apple. One click follows all channels
+of a maker (changelog pages, deprecation pages, SDK releases, CLI
+releases, blogs); single channels can be switched off. Filters are part
+of the presets (Codex: only entries with “Codex” in the title; SDK
+releases without alpha, beta or nightly). Or paste any address: a
+Markdown or HTML page with dated headings, a feed, or a page with tables
+of shutdown dates – Brisa finds out which.
+
+Channels are looked at every 45 minutes (±20 %), longer after errors;
+`Retry-After` and ETag are honoured, pages are limited to 12 MiB and
+never in your own network. The first look of a channel shows its
+entries but never reports them. New entries go to the ticker; as
+notifications only from „Hoch“ on by default (Breaking and near
+deadlines; Settings → Benachrichtigungen → Entwickler). Followed makers
+and switched-off channels travel in `quellen.toml` (`[[dev]]`).
+
+Changelog pages are untrusted like feeds: Markdown is never rendered,
+text is shown plain, links open only as `http`/`https` in the browser;
+the AI gets the entries in marked blocks and answers only in a fixed
+schema.
+
 ## Auf mehreren Geräten (sync folder)
 
 Settings → **„Sync“** → „Ordner wählen …“: pick a folder
@@ -464,7 +510,7 @@ your other devices. Brisa keeps a folder `Brisa/` in it:
 | File | What |
 |------|------|
 | `einstellungen.toml` | every setting that differs from the defaults (theme, fetching, updates, AI profile and styles, budget, „Weiterfragen“) |
-| `quellen.toml` | categories in order, their sources and intervals, followed GitHub projects with their level; lists of later versions (and the `[[github_saved]]` of 0.18–0.20) are kept as they are |
+| `quellen.toml` | categories in order, their sources and intervals, followed GitHub projects with their level, status services, followed makers of „Entwickler“ with their switched-off channels; lists of later versions (and the `[[github_saved]]` of 0.18–0.20) are kept as they are |
 | `gelesen/<device>-YYYY-MM.txt` | read / unread, one file per device and month |
 | `ki/<device>-YYYY-MM.jsonl` | AI rating and reading help: another device takes them instead of paying again |
 | `farben/<device>.txt` | colors on and off, the colors' names; never pruned (the newest change of any device wins) |

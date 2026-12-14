@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.22.0 – 2026-12-15
+
+Entwickler: what changed in the tools you build on, and whether you have
+to act.
+
+- **Entwickler** (new area in the left rail, after Status, before
+  GitHub): a tile per maker with the most pressing entry big, two more
+  small, counters per grade and a red border when something breaks; the
+  nearest deadlines as chips above. Each entry opens as a card with its
+  text, grade, date, deadline and „Original öffnen“ – every entry keeps
+  its link.
+- **Grades:** Breaking / Neu / Nebensache. Rules decide first (versions,
+  removal and deprecation words, a date ahead, the page's tags); the AI
+  only grades unclear entries, in the same call as a short title.
+- **Fristen:** shutdown dates from deprecation pages (OpenAI, Anthropic,
+  Gemini) with a countdown, orange within 30 days, red within 7; coming
+  within 30 days is reported once as high.
+- **Hersteller:** presets for OpenAI, Anthropic, Gemini, Mistral,
+  GitHub, Microsoft Graph, Rust and Apple – one click follows all
+  channels, single channels can be switched off; filters are part of the
+  presets (Codex only, SDK releases without previews).
+- **New source kind „Änderungsseite“:** Markdown or HTML changelogs
+  without a feed are cut into entries at their dates (also Markdoc and
+  HTML cards with their own links); deprecation tables in Markdown and
+  Markdoc. Paste any address, Brisa finds out the kind.
+- **Fetching:** every 45 minutes ±20 %, backoff after errors,
+  `Retry-After`, ETag, 12 MiB at most, never local addresses. The first
+  look of a channel stays silent.
+- **Ticker and notifications:** new entries go to the ticker; a new kind
+  „Entwickler“ in Benachrichtigungen, default „Hoch“ (Breaking, near
+  deadlines).
+- **Sync:** followed makers and switched-off channels travel in
+  `quellen.toml` as `[[dev]]`, merged three ways.
+- Database schema 16 (`dev_vendors`, `dev_channels`, `dev_entries`).
+
 ## 0.21.0 – 2026-12-15
 
 Colors: mark articles and GitHub projects in five colors and find them
