@@ -193,6 +193,7 @@ impl Brisa {
             });
         }
         self.github_open = true;
+        self.leave_health();
         self.reader_open = false;
         self.mix_panel = None;
         self.github_reload();
@@ -203,6 +204,7 @@ impl Brisa {
     /// Back to the articles (another filter or space was chosen).
     pub(crate) fn leave_github(&mut self) {
         self.github_open = false;
+        self.leave_health();
         if let Some(g) = &mut self.github {
             g.card = None;
             g.held.clear();

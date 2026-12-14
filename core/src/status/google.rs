@@ -55,8 +55,8 @@ fn incident(base: &str, i: &Value) -> Incident {
             .filter(|t| *t > 0)
             .unwrap_or_else(|| time(i.get("modified").unwrap_or(&Value::Null))),
         started_at: time(i.get("begin").unwrap_or(&Value::Null)),
-        url: Some(format!("{base}/{uri}"))
-            .filter(|_| !uri.is_empty() && !uri.contains(".."))
+        url: (!uri.is_empty() && !uri.contains(".."))
+            .then(|| format!("{base}/{uri}"))
             .filter(|u| crate::links::safe_link(u).is_some()),
         components: i
             .get("affected_products")

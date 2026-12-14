@@ -229,6 +229,7 @@ fn window_ai<'a>(
                     updates: crate::updates::Updates::Off(crate::updates::Why::Disabled),
                     // Tests never open an app (see `tests/ask.rs`).
                     open: Arc::new(|_: &str| Err("Test: nichts öffnen".into())),
+                    notify: crate::status::recorder().0,
                 },
                 window,
                 cx,
@@ -1622,6 +1623,7 @@ mod language;
 mod prefs;
 mod spaces;
 mod start;
+mod status;
 mod sync;
 mod walls;
 
@@ -1789,6 +1791,7 @@ fn zustand_einer_quelle() {
         icon_state: ImageState::None,
         interval_min: None,
         priority: Priority::Normal,
+        ticker: false,
     };
     let state = |s: Source| crate::manage::health_text(&s, now);
     assert!(state(source(Some(now - 60), None)).starts_with("Läuft"));

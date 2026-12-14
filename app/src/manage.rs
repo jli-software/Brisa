@@ -1928,6 +1928,17 @@ impl ManageView {
                     .gap_2()
                     .child(badge)
                     .child(div().flex_1())
+                    .when(source.ticker, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("manage-ticker-on-{sid}"))
+                                .child(
+                                    Icon::new(Ph::Broadcast)
+                                        .size(px(13.))
+                                        .text_color(theme.primary),
+                                ),
+                        )
+                    })
                     .when_some(priority, |d, (icon, c)| {
                         d.child(Icon::new(icon).size(px(13.)).text_color(c))
                     })
@@ -1994,6 +2005,22 @@ impl ManageView {
                                     }),
                             ),
                     )
+                    .child(icon_button(
+                        format!("manage-ticker-{sid}"),
+                        Ph::Broadcast,
+                        if source.ticker {
+                            t!("manage.ticker_off")
+                        } else {
+                            t!("manage.ticker_on")
+                        },
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(b) = this.brisa.upgrade() {
+                                b.update(cx, |b, cx| b.toggle_source_ticker(sid, cx));
+                            }
+                            cx.notify();
+                        }),
+                    ))
                     .child(icon_button(
                         format!("manage-remove-{sid}"),
                         Ph::Trash,

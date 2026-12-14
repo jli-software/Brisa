@@ -40,6 +40,9 @@
 //! first (`BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`). Stage 25:
 //! `stoebern|gemerkt|stoebern-karte` (`BRISA_SHOT_GITHUB_AREA=<area key>`
 //! chooses a pill; fill with `probe -- --github fill <db> --browse`).
+//! Stage 26: `BRISA_SHOT_STATUS=lage|dienst|ticker|hinzufuegen` opens
+//! the Status area, filled with invented services first (real presets
+//! only all green, the incidents at made-up services).
 //! Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
@@ -195,6 +198,36 @@ pub fn after_open(
                         });
                         if let Some(card) = card {
                             this.github_open_card(card, cx);
+                        }
+                    })
+                })?;
+            }
+            if let Ok(what) = std::env::var("BRISA_SHOT_STATUS") {
+                cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| {
+                        if let Some(db) = &mut this.db
+                            && let Err(e) = fill_status(db, brisa_core::now())
+                        {
+                            eprintln!("Status-Demo: {e}");
+                        }
+                        this.open_health(window, cx);
+                        use crate::status::Tab;
+                        match what.as_str() {
+                            "ticker" => this.health_set_tab(Tab::Ticker, cx),
+                            "hinzufuegen" => this.health_set_tab(Tab::Add, cx),
+                            _ => this.health_set_tab(Tab::Overview, cx),
+                        }
+                        if what == "dienst" {
+                            let id = this
+                                .health
+                                .as_ref()
+                                .and_then(|h| {
+                                    h.services.iter().find(|s| s.name == "Wolkenspeicher")
+                                })
+                                .map(|s| s.id);
+                            if let Some(id) = id {
+                                this.health_choose(id, cx);
+                            }
                         }
                     })
                 })?;
@@ -448,4 +481,271 @@ async fn wait_for_ai(brisa: &Entity<Brisa>, cx: &mut AsyncApp) {
         }
     }
     eprintln!("KI nach zwei Minuten noch nicht fertig");
+}
+
+/// Invented services for the Status pictures (once per database).
+fn fill_status(db: &mut brisa_core::db::Db, now: i64) -> Result<(), String> {
+    use brisa_core::notify::{News, Prio, Source};
+    use brisa_core::status::events::{Change, Event};
+    use brisa_core::status::{Component, Incident, Level, Platform, Snapshot};
+    if !db.status_services().map_err(|e| e.to_string())?.is_empty() {
+        return Ok(());
+    }
+    let comp = |id: &str, name: &str, group: Option<&str>, level: Level| Component {
+        id: id.into(),
+        name: name.into(),
+        group: group.map(str::to_string),
+        level,
+    };
+    let services: Vec<(&str, &str, Platform, Snapshot)> = vec![
+        (
+            "https://status.claude.com",
+            "Claude",
+            Platform::Statuspage,
+            Snapshot {
+                components: vec![
+                    comp("1", "claude.ai", None, Level::Ok),
+                    comp("2", "Claude API", None, Level::Ok),
+                    comp("3", "Claude Code", None, Level::Ok),
+                ],
+                has_light: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "https://status.wolkenspeicher.example",
+            "Wolkenspeicher",
+            Platform::Statuspage,
+            Snapshot {
+                components: vec![
+                    comp("1", "Hochladen", Some("Dateien"), Level::Major),
+                    comp("2", "Abgleich", Some("Dateien"), Level::Minor),
+                    comp("3", "Freigaben", Some("Dateien"), Level::Ok),
+                    comp("4", "Web", None, Level::Ok),
+                    comp("5", "Mobile Apps", None, Level::Ok),
+                ],
+                incidents: vec![Incident {
+                    id: "w1".into(),
+                    title: "Hochladen schlägt fehl".into(),
+                    level: Level::Major,
+                    update: "Wir haben die Ursache gefunden und spielen eine Korrektur aus. \
+                             Bereits gespeicherte Dateien sind nicht betroffen."
+                        .into(),
+                    updated_at: now - 7 * 60,
+                    started_at: now - 48 * 60,
+                    url: Some("https://status.wolkenspeicher.example/incidents/w1".into()),
+                    components: vec!["Hochladen".into(), "Abgleich".into()],
+                    ..Default::default()
+                }],
+                has_light: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "https://status.mailrelais.example",
+            "Mailrelais",
+            Platform::IncidentIo,
+            Snapshot {
+                components: vec![
+                    comp("1", "Zustellung", None, Level::Minor),
+                    comp("2", "Webmail", None, Level::Ok),
+                ],
+                incidents: vec![Incident {
+                    id: "m1".into(),
+                    title: "Verzögerte Zustellung an externe Empfänger".into(),
+                    level: Level::Minor,
+                    update: "Mails kommen mit bis zu 20 Minuten Verspätung an.".into(),
+                    updated_at: now - 22 * 60,
+                    started_at: now - 95 * 60,
+                    url: Some("https://status.mailrelais.example/incidents/m1".into()),
+                    components: vec!["Zustellung".into()],
+                    ..Default::default()
+                }],
+                has_light: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "https://status.paketregister.example",
+            "Paketregister",
+            Platform::Instatus,
+            Snapshot {
+                components: vec![
+                    comp("1", "Registry", None, Level::Maintenance),
+                    comp("2", "Suche", None, Level::Ok),
+                ],
+                incidents: vec![Incident {
+                    id: "p1".into(),
+                    title: "Geplante Wartung der Datenbank".into(),
+                    level: Level::Maintenance,
+                    maintenance: true,
+                    update: "Die Wartung läuft wie geplant.".into(),
+                    updated_at: now - 15 * 60,
+                    started_at: now - 40 * 60,
+                    components: vec!["Registry".into()],
+                    ..Default::default()
+                }],
+                has_light: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "https://www.githubstatus.com",
+            "GitHub",
+            Platform::Statuspage,
+            green(&["Git", "Actions", "Codespaces", "Pages"]),
+        ),
+        (
+            "https://status.npmjs.org",
+            "npm",
+            Platform::Statuspage,
+            green(&["Registry", "Website"]),
+        ),
+        (
+            "https://status.crates.io",
+            "crates.io",
+            Platform::Statuspage,
+            green(&["Downloads", "Publishing"]),
+        ),
+        (
+            "https://status.tailscale.com",
+            "Tailscale",
+            Platform::IncidentIo,
+            green(&["Coordination", "DERP"]),
+        ),
+    ];
+    for (ix, (url, name, platform, snapshot)) in services.iter().enumerate() {
+        let id = db
+            .add_status_service(url, *platform, name, now - 86_400)
+            .map_err(|e| e.to_string())?;
+        let events: Vec<Event> = snapshot
+            .incidents
+            .iter()
+            .map(|i| Event {
+                change: Change::Opened,
+                level: i.level,
+                maintenance: i.maintenance,
+                id: i.id.clone(),
+                title: i.title.clone(),
+                components: i.components.clone(),
+                url: i.url.clone(),
+                muted: false,
+            })
+            .collect();
+        db.store_status(id, snapshot, &events, now - 60 * (ix as i64 + 2), now + 300)
+            .map_err(|e| e.to_string())?;
+        if *name == "GitHub" {
+            db.set_status_muted(id, &["Codespaces".to_string()])
+                .map_err(|e| e.to_string())?;
+            let done = Event {
+                change: Change::Resolved,
+                level: Level::Minor,
+                maintenance: false,
+                id: "g0".into(),
+                title: "Langsame Actions-Läufe".into(),
+                components: vec!["Actions".into()],
+                url: None,
+                muted: false,
+            };
+            db.store_status(id, snapshot, &[done], now - 3 * 3_600, now + 300)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    /// Minutes ago, kind, prio, from, title, detail, level.
+    type DemoLine<'a> = (i64, Source, Prio, &'a str, &'a str, &'a str, Option<Level>);
+    let lines: [DemoLine; 7] = [
+        (
+            4,
+            Source::Status,
+            Prio::High,
+            "Wolkenspeicher · Ausfall",
+            "Hochladen schlägt fehl",
+            "Hochladen, Abgleich",
+            Some(Level::Major),
+        ),
+        (
+            11,
+            Source::Ticker,
+            Prio::Low,
+            "CISA KEV",
+            "Neue ausgenutzte Lücke in einem VPN-Gateway",
+            "",
+            None,
+        ),
+        (
+            19,
+            Source::Watch,
+            Prio::Mid,
+            "Exchange",
+            "Sicherheitsupdate für Exchange Server",
+            "heise Security",
+            None,
+        ),
+        (
+            27,
+            Source::Status,
+            Prio::Mid,
+            "Mailrelais · Gestört",
+            "Verzögerte Zustellung an externe Empfänger",
+            "Zustellung",
+            Some(Level::Minor),
+        ),
+        (
+            41,
+            Source::Status,
+            Prio::Low,
+            "Paketregister · Wartung",
+            "Geplante Wartung der Datenbank",
+            "Registry",
+            Some(Level::Maintenance),
+        ),
+        (
+            63,
+            Source::Ticker,
+            Prio::Low,
+            "Rust Blog",
+            "Neue Rust-Version erschienen",
+            "",
+            None,
+        ),
+        (
+            180,
+            Source::Status,
+            Prio::Low,
+            "GitHub · Behoben",
+            "Langsame Actions-Läufe",
+            "Actions",
+            Some(Level::Ok),
+        ),
+    ];
+    for (mins, source, prio, from, title, detail, level) in lines.iter().rev() {
+        let news = News {
+            source: *source,
+            prio: *prio,
+            from: from.to_string(),
+            title: title.to_string(),
+            detail: detail.to_string(),
+            target: String::new(),
+        };
+        db.add_ticker_with(&news, now - mins * 60, *level, None, None, None)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn green(names: &[&str]) -> brisa_core::status::Snapshot {
+    brisa_core::status::Snapshot {
+        components: names
+            .iter()
+            .enumerate()
+            .map(|(ix, n)| brisa_core::status::Component {
+                id: ix.to_string(),
+                name: n.to_string(),
+                group: None,
+                level: brisa_core::status::Level::Ok,
+            })
+            .collect(),
+        has_light: true,
+        ..Default::default()
+    }
 }

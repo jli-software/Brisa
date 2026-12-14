@@ -51,18 +51,24 @@ pub enum Page {
     Ai,
     Categories,
     Ask,
+    /// Status and ticker (stage 26): the area, the ticker, watch words.
+    Status,
+    /// Notifications (stage 26): main switch, a threshold per kind.
+    Notify,
     /// GitHub (stage 24): the area, the followed projects.
     Github,
     Sync,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 9] = [
         Page::General,
         Page::Radar,
         Page::Ai,
         Page::Categories,
         Page::Ask,
+        Page::Status,
+        Page::Notify,
         Page::Github,
         Page::Sync,
     ];
@@ -74,6 +80,8 @@ impl Page {
             Page::Ai => t!("prefs.page_ai"),
             Page::Categories => t!("prefs.page_categories"),
             Page::Ask => t!("prefs.page_ask"),
+            Page::Status => t!("health.page"),
+            Page::Notify => t!("notify.page"),
             Page::Github => t!("github.title"),
             Page::Sync => t!("prefs.page_sync"),
         }
@@ -86,6 +94,8 @@ impl Page {
             Page::Ai => "ki",
             Page::Categories => "kategorien",
             Page::Ask => "weiterfragen",
+            Page::Status => "status",
+            Page::Notify => "benachrichtigungen",
             Page::Github => "github",
             Page::Sync => "sync",
         }
@@ -98,6 +108,8 @@ impl Page {
             Page::Ai => Ph::Sparkle,
             Page::Categories => Ph::SquaresFour,
             Page::Ask => Ph::ChatCircleDots,
+            Page::Status => Ph::Pulse,
+            Page::Notify => Ph::Bell,
             Page::Github => Ph::GithubLogo,
             Page::Sync => Ph::ArrowsClockwise,
         }
@@ -163,6 +175,14 @@ pub struct SettingsView {
     /// „Projekt folgen“: an address of github.com.
     github_address: Entity<InputState>,
     github_error: Option<SharedString>,
+    /// „Status-Bereich anzeigen“ (stage 26).
+    status_show: bool,
+    /// Minutes between two fetches of a ticker source (this device).
+    ticker_min: u32,
+    /// Watch words, one per line (synced).
+    watch: Entity<TextareaState>,
+    /// Notifications (this device).
+    notify: brisa_core::notify::NotifySettings,
     /// The settings as they were: kept for categories not in the list.
     base: Settings,
     categories: Vec<CategoryRow>,
@@ -416,7 +436,17 @@ impl SettingsView {
         let ask = ask_page::AskPage::new(&settings.ask, window, cx);
         let github_address =
             cx.new(|cx| InputState::new(window, cx).placeholder(t!("github.address_placeholder")));
+        let watch = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 4)
+                .placeholder(t!("health.watch_example"))
+                .default_value(settings.ticker.watch.join("\n"))
+        });
         Self {
+            status_show: settings.status.show,
+            ticker_min: settings.ticker.minutes(),
+            watch,
+            notify: settings.notify.clone(),
             brisa,
             page: Page::General,
             github_show: settings.github.show,
@@ -581,6 +611,12 @@ impl SettingsView {
         settings.ask = self.ask.read(cx).map_err(|e| (Page::Ask, e))?;
         settings.update = self.update.clone();
         settings.github.show = self.github_show;
+        settings.status.show = self.status_show;
+        settings.ticker.interval_min = self.ticker_min;
+        settings.ticker.watch = brisa_core::ticker::clean_words(&AiSettings::parse_products(
+            &self.watch.read(cx).value(),
+        ));
+        settings.notify = self.notify.clone();
         for area in brisa_core::github::browse::Area::ALL {
             settings
                 .github
@@ -1552,6 +1588,127 @@ impl SettingsView {
             .child(saved_group)
     }
 
+    /// „Status“ (stage 26): the area, the ticker's pace, watch words.
+    fn render_status(&mut self, cx: &mut Context<Self>) -> Div {
+        let show = Switch::new("settings-status-show")
+            .checked(self.status_show)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.status_show = *on;
+                cx.notify();
+            }));
+        let now = self.ticker_min;
+        let paces = brisa_core::settings::TICKER_CHOICES.map(|min| {
+            div()
+                .debug_selector(move || format!("settings-ticker-{min}"))
+                .child(
+                    Button::new(SharedString::from(format!("settings-ticker-{min}")))
+                        .small()
+                        .label(t!("health.minutes", n = min))
+                        .map(|b| if min == now { b.primary() } else { b.ghost() })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ticker_min = min;
+                            cx.notify();
+                        })),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(
+                group(Ph::Pulse, t!("health.title")).line(
+                    line(t!("health.show")).sub(t!("health.show_hint")).control(
+                        div()
+                            .debug_selector(|| "settings-status-show".into())
+                            .child(show),
+                    ),
+                ),
+            )
+            .child(
+                group(Ph::Broadcast, t!("health.tab.ticker"))
+                    .tip("settings-ticker", t!("health.ticker_hint"))
+                    .line(
+                        line(t!("health.pace")).sub(t!("health.pace_hint")).control(
+                            crate::github::segmented(cx)
+                                .debug_selector(|| "settings-ticker-pace".into())
+                                .children(paces),
+                        ),
+                    ),
+            )
+            .child(
+                group(Ph::MagnifyingGlass, t!("health.watch"))
+                    .tip("settings-watch", t!("health.watch_hint"))
+                    .line(bare(
+                        div()
+                            .debug_selector(|| "settings-watch".into())
+                            .child(Textarea::new(&self.watch)),
+                    )),
+            )
+    }
+
+    /// „Benachrichtigungen“ (stage 26): main switch, a threshold per kind.
+    fn render_notify(&mut self, cx: &mut Context<Self>) -> Div {
+        use brisa_core::notify::{Source, Threshold};
+        let on = self.notify.enabled;
+        let main = Switch::new("settings-notify-on")
+            .checked(on)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.notify.enabled = *on;
+                cx.notify();
+            }));
+        let rows = Source::ALL.map(|source| {
+            let chosen = self.notify.threshold(source);
+            let buttons = Threshold::ALL.map(|threshold| {
+                let key = format!("settings-notify-{}-{}", source.key(), threshold.key());
+                div()
+                    .debug_selector({
+                        let key = key.clone();
+                        move || key.clone()
+                    })
+                    .child(
+                        Button::new(SharedString::from(key))
+                            .small()
+                            .label(threshold.label())
+                            .disabled(!on)
+                            .map(|b| {
+                                if threshold == chosen {
+                                    b.primary()
+                                } else {
+                                    b.ghost()
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notify.set_threshold(source, threshold);
+                                cx.notify();
+                            })),
+                    )
+            });
+            line(source.label())
+                .sub(source.hint())
+                .control(crate::github::segmented(cx).children(buttons))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(
+                group(Ph::Bell, t!("notify.page")).line(
+                    line(t!("notify.enabled"))
+                        .sub(t!("notify.enabled_hint"))
+                        .control(
+                            div()
+                                .debug_selector(|| "settings-notify-on".into())
+                                .child(main),
+                        ),
+                ),
+            )
+            .child(
+                group(Ph::SlidersHorizontal, t!("notify.thresholds"))
+                    .tip("settings-notify", t!("notify.thresholds_hint"))
+                    .lines(rows),
+            )
+    }
+
     fn github_follow_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.github_address.read(cx).value().to_string();
         match brisa_core::github::repo_of(&text) {
@@ -2193,6 +2350,8 @@ impl Render for SettingsView {
             Page::Ai => self.render_ai(cx),
             Page::Categories => self.render_categories(cx),
             Page::Ask => self.render_ask(cx),
+            Page::Status => self.render_status(cx),
+            Page::Notify => self.render_notify(cx),
             Page::Github => self.render_github(cx),
             Page::Sync => self.render_sync(cx),
         };

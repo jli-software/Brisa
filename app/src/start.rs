@@ -1508,7 +1508,7 @@ impl Brisa {
                 "nav-mine",
                 Icon::new(Ph::Flame).text_color(danger),
                 t!("nav.mine").into(),
-                filter == Filter::Mine && !self.github_open(),
+                filter == Filter::Mine && !self.github_open() && !self.health_open(),
                 Box::new(|this, _, cx| this.select_filter(Filter::Mine, cx)),
                 cx,
             )
@@ -1520,16 +1520,50 @@ impl Brisa {
                     "nav-important",
                     Icon::new(Ph::Star).text_color(warning),
                     t!("nav.important").into(),
-                    filter == Filter::Important && !self.github_open(),
+                    filter == Filter::Important && !self.github_open() && !self.health_open(),
                     Box::new(|this, _, cx| this.select_filter(Filter::Important, cx)),
                     cx,
                 )
                 .into_any_element(),
             );
         }
+        if self.settings.status.show || self.settings.github.show {
+            top.push(div().h(px(10.)).into_any_element());
+        }
+        if self.settings.status.show {
+            let open = self.health_open();
+            let color = self
+                .health_level
+                .map(|l| crate::status::level_color(l, cx))
+                .unwrap_or(muted);
+            top.push(
+                div()
+                    .relative()
+                    .child(button(
+                        "nav-health",
+                        Icon::new(Ph::Pulse.when_on(open)).text_color(color),
+                        crate::status::rail_tip(self.health_level, self.ticker_unseen),
+                        open,
+                        Box::new(|this, window, cx| this.open_health(window, cx)),
+                        cx,
+                    ))
+                    .when(self.ticker_unseen > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "nav-health-dot".into())
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(4.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(cx.theme().primary),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
         if self.settings.github.show {
             let open = self.github_open();
-            top.push(div().h(px(10.)).into_any_element());
             top.push(
                 div()
                     .relative()

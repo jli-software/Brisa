@@ -233,7 +233,8 @@ impl Db {
         self.add_ticker_with(news, at, Some(level), url, service_id, None)
     }
 
-    fn add_ticker_with(
+    /// Adds any news to the ticker.
+    pub fn add_ticker_with(
         &self,
         news: &News,
         at: i64,

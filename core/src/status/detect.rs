@@ -106,7 +106,7 @@ fn useful(s: &Snapshot) -> bool {
 pub fn find(input: &str, fetch: &FetchFn) -> Result<Found, String> {
     let url = crate::discover::normalize(input)?;
     if crate::links::is_local(&url) {
-        return Err(crate::t!("fetch.local").into());
+        return Err(crate::t!("health.error.local").into());
     }
     let done = |platform: Platform, base: String, snapshot: Snapshot| {
         let name = presets::by_base(&base)

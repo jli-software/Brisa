@@ -123,6 +123,16 @@ impl Source {
         Source::ALL.into_iter().find(|s| s.key() == key.trim())
     }
 
+    /// What counts as high and middle for this kind (the settings line).
+    pub fn hint(self) -> &'static str {
+        match self {
+            Source::Ticker => crate::t!("notify.hint.ticker"),
+            Source::Status => crate::t!("notify.hint.status"),
+            Source::Watch => crate::t!("notify.hint.watch"),
+            Source::Articles => crate::t!("notify.hint.articles"),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Source::Ticker => crate::t!("notify.source.ticker"),

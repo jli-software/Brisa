@@ -187,12 +187,19 @@ phosphor! {
     Wrench => "wrench",
     X => "x",
     XCircle => "x-circle",
+    Pulse => "pulse",
+    Broadcast => "broadcast",
+    BellSlash => "bell-slash",
 }
 
 impl Ph {
     /// The filled form, if Brisa carries it.
     fn filled(self) -> Option<&'static [u8]> {
         match self {
+            Ph::Pulse => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/pulse.svg"
+            ))),
             Ph::AppWindow => Some(include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/assets/icons/ph/fill/app-window.svg"

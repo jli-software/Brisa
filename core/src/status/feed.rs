@@ -35,7 +35,7 @@ impl Adapter for Feed {
             })
             .filter(|m| !m.title.is_empty())
             .collect();
-        messages.sort_by(|a, b| b.at.cmp(&a.at));
+        messages.sort_by_key(|m| std::cmp::Reverse(m.at));
         messages.truncate(KEEP);
         Ok(Snapshot {
             name: feed

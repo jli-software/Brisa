@@ -15,6 +15,7 @@ mod prefs;
 mod screenshot;
 mod spaces;
 mod start;
+mod status;
 mod sync;
 mod theme;
 mod updates;
@@ -195,6 +196,8 @@ fn main() {
         fonts::init(cx);
         gpui_kit::init(cx);
         theme::init(cx);
+        // Notifications (stage 26) carry Brisa's name and bundle id.
+        cx.set_app_identity("io.github.jli-software.brisa", "Brisa");
         bind_keys(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let title_bar = own_title_bar();
@@ -258,6 +261,12 @@ fn main() {
         } else {
             Arc::new(|_: &str| Err("Bildschirmfoto: nichts öffnen".into()))
         };
+        // Screenshots never notify.
+        let notify = if shot.is_none() {
+            status::Notify::System
+        } else {
+            status::recorder().0
+        };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 Brisa::new(
@@ -275,6 +284,7 @@ fn main() {
                         codex_home: brisa_core::ai::codex::auth::home(),
                         updates,
                         open,
+                        notify,
                     },
                     window,
                     cx,

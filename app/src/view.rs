@@ -91,6 +91,8 @@ pub struct Options {
     pub updates: Updates,
     /// Opens an address of „Weiterfragen“ (in tests: only writes down).
     pub open: brisa_core::ask::OpenFn,
+    /// Where notifications go (in tests: only written down).
+    pub notify: crate::status::Notify,
 }
 
 /// What the AI is doing, for the status line and the reader.
@@ -418,6 +420,18 @@ pub struct Brisa {
     /// Followed projects are being checked (with the refresh).
     pub(crate) github_checking: bool,
     pub(crate) github_follow_task: Option<Task<()>>,
+    /// The Status area (stage 26), made when opened.
+    pub(crate) health: Option<crate::status::HealthState>,
+    pub(crate) health_open: bool,
+    /// The worst light of all services; `None`: none looked at.
+    pub(crate) health_level: Option<brisa_core::status::Level>,
+    pub(crate) health_services: usize,
+    pub(crate) health_working: bool,
+    pub(crate) health_task: Option<Task<()>>,
+    /// A notification was clicked: open this tab at the next frame.
+    pub(crate) health_pending: Option<crate::status::Tab>,
+    pub(crate) ticker_unseen: usize,
+    pub(crate) notify: crate::status::Notify,
 }
 
 impl Brisa {
@@ -592,12 +606,29 @@ impl Brisa {
             github_net: std::env::var_os("BRISA_SCREENSHOT").is_none(),
             github_checking: false,
             github_follow_task: None,
+            health: None,
+            health_open: false,
+            health_level: None,
+            health_services: 0,
+            health_working: false,
+            health_task: None,
+            health_pending: None,
+            ticker_unseen: 0,
+            notify: options.notify.clone(),
         };
         this.reload();
         // One light count; the area itself loads only when opened.
         if this.settings.github.show {
             this.github_count();
         }
+        this.health_summary();
+        // A click on a notification brings Brisa and its Status area.
+        let weak = cx.entity().downgrade();
+        cx.on_system_notification_response(move |response, cx| {
+            if let Some(view) = weak.upgrade() {
+                view.update(cx, |this, cx| this.open_from_note(&response.tag, cx));
+            }
+        });
         this.fill_medium(cx);
         if this.settings.ai.provider() == AiProvider::Codex {
             this.refresh_access();
@@ -701,6 +732,7 @@ impl Brisa {
     /// The sources that are due (automatic refresh, a new source).
     pub(crate) fn refresh_due(&mut self, cx: &mut Context<Self>) {
         self.start_refresh(true, cx);
+        self.health_tick(false, cx);
     }
 
     /// A refresh nobody asked for, of all sources (tests: the automatic
@@ -772,6 +804,8 @@ impl Brisa {
             self.run_ai(cx);
         }
         self.github_check_follows(cx);
+        // New articles: ticker feeds and watch words.
+        self.health_tick(false, cx);
         cx.notify();
     }
 
@@ -1719,6 +1753,54 @@ impl Brisa {
             })
     }
 
+    /// „Status“ in the sidebar (stage 26): the worst light, unseen ticker
+    /// lines.
+    fn health_nav_item(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let active = self.health_open();
+        let count = self.ticker_unseen;
+        let color = self
+            .health_level
+            .map(|l| crate::status::level_color(l, cx))
+            .unwrap_or(theme.muted_foreground);
+        let theme = cx.theme();
+        div()
+            .id("nav-health")
+            .debug_selector(|| "nav-health".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .mx_2()
+            .h(px(30.))
+            .pl(px(10.))
+            .pr_2()
+            .rounded_md()
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.sidebar_foreground)
+            .when(active, |d| {
+                d.bg(theme.list_active).text_color(theme.foreground)
+            })
+            .when(!active, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_health(window, cx)))
+            .child(
+                Icon::new(Ph::Pulse.when_on(active))
+                    .xsmall()
+                    .text_color(color),
+            )
+            .child(div().flex_1().min_w_0().child(t!("health.title")))
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.primary)
+                        .child(count.to_string()),
+                )
+            })
+            .into_any_element()
+    }
+
     /// „GitHub“ in the sidebar (stage 24), the number of unread versions.
     fn github_nav_item(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -1898,8 +1980,13 @@ impl Brisa {
                 );
             }
         }
-        if self.settings.github.show {
+        if self.settings.status.show || self.settings.github.show {
             items.push(div().h(px(8.)).into_any_element());
+        }
+        if self.settings.status.show {
+            items.push(self.health_nav_item(cx));
+        }
+        if self.settings.github.show {
             items.push(self.github_nav_item(cx));
         }
         items.push(
@@ -3836,13 +3923,19 @@ impl Render for Brisa {
         } else {
             self.render_rail(cx)
         };
+        self.health_take_pending(window, cx);
         let github = self.github_open();
-        let top = if github {
+        let health = self.health_open();
+        let top = if health {
+            self.render_health_top(cx)
+        } else if github {
             self.render_github_top(cx)
         } else {
             self.render_top_bar(cx)
         };
-        let main: Vec<AnyElement> = if github {
+        let main: Vec<AnyElement> = if health {
+            vec![self.render_health(cx)]
+        } else if github {
             vec![self.render_github(cx)]
         } else {
             match self.layout() {
