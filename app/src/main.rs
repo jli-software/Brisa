@@ -5,6 +5,7 @@
 
 mod ask;
 mod card;
+mod colors;
 mod fonts;
 mod github;
 mod icons;
@@ -54,7 +55,12 @@ actions!(
         Rerate,
         AskAi,
         ShowNew,
-        ToggleSaved
+        MarkLast,
+        Color1,
+        Color2,
+        Color3,
+        Color4,
+        Color5
     ]
 );
 
@@ -91,7 +97,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("t", ToggleOriginal, keys),
         KeyBinding::new("a", AskAi, keys),
         KeyBinding::new("r", ShowNew, keys),
-        KeyBinding::new("b", ToggleSaved, keys),
+        // Colors (stage 28): 1–5 switch one, b the one used last.
+        KeyBinding::new("b", MarkLast, keys),
+        KeyBinding::new("1", Color1, keys),
+        KeyBinding::new("2", Color2, keys),
+        KeyBinding::new("3", Color3, keys),
+        KeyBinding::new("4", Color4, keys),
+        KeyBinding::new("5", Color5, keys),
         KeyBinding::new(primary!("q"), Quit, ctx),
         KeyBinding::new(primary!(","), OpenSettings, ctx),
         KeyBinding::new(primary!("c"), CopyText, keys),

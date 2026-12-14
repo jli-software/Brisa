@@ -38,11 +38,15 @@
 //! card of the first project, `version`: of the first version) – without
 //! asking GitHub: fill a test database with `probe -- --github fill`
 //! first (`BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`). Stage 25:
-//! `stoebern|gemerkt|stoebern-karte` (`BRISA_SHOT_GITHUB_AREA=<area key>`
+//! `stoebern|stoebern-karte` (`BRISA_SHOT_GITHUB_AREA=<area key>`
 //! chooses a pill; fill with `probe -- --github fill <db> --browse`).
 //! Stage 26: `BRISA_SHOT_STATUS=lage|dienst|ticker|hinzufuegen` opens
 //! the Status area, filled with invented services first (real presets
 //! only all green, the incidents at made-up services).
+//! Stage 28: `BRISA_SHOT_COLORS=1` fills invented articles and projects
+//! with colors (`=1`–`5`: opens that color's wall, `=umbenennen`: the red
+//! wall renaming its color); with `BRISA_SHOT_MENU=x,y` on a tile the
+//! menu's row of colors.
 //! Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
@@ -62,6 +66,30 @@ pub fn after_open(
         let result = async {
             let (window, brisa) = opened.await?;
             wait_for_ai(&brisa, cx).await;
+            if let Ok(what) = std::env::var("BRISA_SHOT_COLORS") {
+                cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| {
+                        if let Some(db) = &mut this.db
+                            && let Err(e) = fill_colors(db, brisa_core::now())
+                        {
+                            eprintln!("Farben-Demo: {e}");
+                        }
+                        this.reload();
+                        this.reload_colors();
+                        let wall = match what.as_str() {
+                            "umbenennen" => Some(1),
+                            n => n.parse().ok(),
+                        };
+                        if let Some(color) = wall.and_then(brisa_core::marks::Color::from_number) {
+                            this.open_colors(color, cx);
+                            if what == "umbenennen" {
+                                this.shot_rename(color, window, cx);
+                            }
+                        }
+                        cx.notify();
+                    })
+                })?;
+            }
             let filter = match std::env::var("BRISA_SHOT_FILTER").as_deref() {
                 Ok("mine") => Some(brisa_core::db::Filter::Mine),
                 Ok("wichtig") => Some(brisa_core::db::Filter::Important),
@@ -178,7 +206,6 @@ pub fn after_open(
                         match what.as_str() {
                             "folgen" | "version" => this.github_set_tab(Tab::Follow, cx),
                             "stoebern" | "stoebern-karte" => this.github_set_tab(Tab::Browse, cx),
-                            "gemerkt" => this.github_set_tab(Tab::Saved, cx),
                             _ => {}
                         }
                         if let Some(area) = std::env::var("BRISA_SHOT_GITHUB_AREA")
@@ -748,4 +775,150 @@ fn green(names: &[&str]) -> brisa_core::status::Snapshot {
         has_light: true,
         ..Default::default()
     }
+}
+
+/// Invented articles and projects with colors (stage 28): three sources
+/// of a made-up category, two projects, blue renamed.
+fn fill_colors(db: &mut brisa_core::db::Db, now: i64) -> Result<(), String> {
+    use brisa_core::db::NewArticle;
+    use brisa_core::github::{Listed, Period};
+    use brisa_core::marks::{Color, Item};
+    let category = match db
+        .categories()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|c| c.name == "Werkstatt")
+    {
+        Some(c) => c.id,
+        None => db.add_category("Werkstatt")?,
+    };
+    let sources = [
+        ("Nordwind Journal", "https://nordwind.example/feed"),
+        ("Fjordblick", "https://fjordblick.example/rss"),
+        ("Laborbuch", "https://laborbuch.example/atom"),
+    ];
+    let titles: [(&str, &str); 9] = [
+        (
+            "Leuchtturm-Server: Update schliesst Lücke im Anmeldedienst",
+            "Die Version 4.2 behebt einen Fehler, über den sich Angreifer ohne Passwort anmelden konnten.",
+        ),
+        (
+            "Neue Sprachmodelle laufen jetzt auch auf kleinen Rechnern",
+            "Eine Bastlergruppe zeigt, wie ein Modell auf einem Mini-PC mit 8 GB Speicher antwortet.",
+        ),
+        (
+            "Warum gute Werkzeuge leise sind",
+            "Ein Essay über Oberflächen, die nicht um Aufmerksamkeit buhlen.",
+        ),
+        (
+            "Paketverwaltung Kranich 3.0 mit schnellerem Abgleich",
+            "Der Abgleich der Abhängigkeiten dauert nun Sekunden statt Minuten.",
+        ),
+        (
+            "Phishing-Welle mit gefälschten Paketmeldungen",
+            "Die Mails ahmen Zustelldienste nach und führen auf täuschend echte Seiten.",
+        ),
+        (
+            "Rust in der Werkstatt: ein Jahr später",
+            "Was sich bewährt hat, was nicht – ein Erfahrungsbericht.",
+        ),
+        (
+            "Firmware für Funk-Thermostate bekommt Notfall-Patch",
+            "Der Hersteller rät, das Update sofort einzuspielen.",
+        ),
+        (
+            "Kleine Netze, grosse Wirkung: Mesh im Garten",
+            "Drei Knoten reichen, um Haus und Werkstatt zu verbinden.",
+        ),
+        (
+            "Offene Karten: Wanderwege jetzt mit Höhenprofil",
+            "Die Gemeinschaft hat 12'000 Wege nachgezeichnet.",
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (k, (title, url)) in sources.iter().enumerate() {
+        let source = match db
+            .sources()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|s| s.url == *url)
+        {
+            Some(s) => s.id,
+            None => db.add_source(category, title, url)?,
+        };
+        let items: Vec<NewArticle> = titles
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 3 == k)
+            .map(|(i, (t, text))| NewArticle {
+                guid: format!("farben-demo-{i}"),
+                link: Some(format!("{}/{i}", url.trim_end_matches("/feed"))),
+                title: (*t).into(),
+                content: (*text).into(),
+                published: Some(now - 3_600 * (i as i64 + 1)),
+                image: None,
+                revised: false,
+            })
+            .collect();
+        db.insert_articles(source, &items, now)
+            .map_err(|e| e.to_string())?;
+    }
+    for row in db
+        .articles(brisa_core::db::Filter::All, 500)
+        .map_err(|e| e.to_string())?
+    {
+        if let Some(i) = titles.iter().position(|(t, _)| *t == row.original_title) {
+            ids.push((i, row.id));
+        }
+    }
+    ids.sort();
+    let listed = [
+        Listed {
+            name: "nordlicht/fjord".into(),
+            description: "Ein kleiner, schneller Editor für Notizen im Terminal".into(),
+            language: Some("Rust".into()),
+            stars: 4_210,
+            forks: 120,
+            gained: 310,
+        },
+        Listed {
+            name: "werkbank/kranich".into(),
+            description: "Paketverwaltung mit Abgleich in Sekunden".into(),
+            language: Some("Go".into()),
+            stars: 12_800,
+            forks: 640,
+            gained: 95,
+        },
+    ];
+    db.gh_store_list(Period::Week, &listed, false, now)
+        .map_err(|e| e.to_string())?;
+    let article = |n: usize| {
+        ids.iter()
+            .find(|(i, _)| *i == n)
+            .map(|(_, id)| Item::Article(*id))
+    };
+    let marks: [(Option<Item>, Color, i64); 9] = [
+        (article(0), Color::Red, 60),
+        (article(0), Color::Blue, 50),
+        (article(4), Color::Red, 40),
+        (article(6), Color::Red, 30),
+        (article(1), Color::Green, 20),
+        (article(3), Color::Yellow, 10),
+        (Some(Item::Repo("nordlicht/fjord".into())), Color::Red, 55),
+        (
+            Some(Item::Repo("werkbank/kranich".into())),
+            Color::Green,
+            45,
+        ),
+        (article(7), Color::Orange, 5),
+    ];
+    for (item, color, ago) in marks {
+        if let Some(item) = item {
+            db.set_color(&item, color, true, now - ago * 60)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    db.set_color_name(Color::Blue, "Ausprobieren", now)
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }

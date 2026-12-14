@@ -1618,6 +1618,7 @@ mod ask;
 mod browse;
 mod card;
 mod codex;
+mod colors;
 mod github;
 mod language;
 mod prefs;

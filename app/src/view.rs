@@ -38,9 +38,10 @@ use gpui_kit::*;
 
 use crate::updates::{UpdateState, Updates};
 use crate::{
-    AddCategory, AddSource, AskAi, ClearSelection, CopyText, ExportOpml, FocusSearch, ImportOpml,
-    ManageSources, NextArticle, OpenInBrowser, OpenPalette, OpenSettings, PrevArticle, Quit,
-    Refresh, Rerate, ShowNew, ToggleLanguage, ToggleOriginal, ToggleRead, ToggleSaved, ToggleTheme,
+    AddCategory, AddSource, AskAi, ClearSelection, Color1, Color2, Color3, Color4, Color5,
+    CopyText, ExportOpml, FocusSearch, ImportOpml, ManageSources, MarkLast, NextArticle,
+    OpenInBrowser, OpenPalette, OpenSettings, PrevArticle, Quit, Refresh, Rerate, ShowNew,
+    ToggleLanguage, ToggleOriginal, ToggleRead, ToggleTheme,
 };
 
 /// Automatic refresh: this often Brisa looks which sources are due (each
@@ -432,6 +433,17 @@ pub struct Brisa {
     pub(crate) health_pending: Option<crate::status::Tab>,
     pub(crate) ticker_unseen: usize,
     pub(crate) notify: crate::status::Notify,
+    /// Colors (stage 28): how many items carry each, their names.
+    pub(crate) color_counts: [usize; 5],
+    pub(crate) color_names: brisa_core::marks::Names,
+    /// The color wall is open (instead of the articles).
+    pub(crate) color_wall: Option<brisa_core::marks::Color>,
+    pub(crate) color_entries: Vec<crate::colors::ColorEntry>,
+    pub(crate) color_scroll: ScrollHandle,
+    /// The color's name being renamed.
+    pub(crate) color_rename: Option<(Entity<InputState>, Subscription)>,
+    /// The tile under the pointer.
+    pub(crate) color_hover: Option<brisa_core::marks::Item>,
 }
 
 impl Brisa {
@@ -615,8 +627,16 @@ impl Brisa {
             health_pending: None,
             ticker_unseen: 0,
             notify: options.notify.clone(),
+            color_counts: [0; 5],
+            color_names: Default::default(),
+            color_wall: None,
+            color_entries: Vec::new(),
+            color_scroll: ScrollHandle::new(),
+            color_rename: None,
+            color_hover: None,
         };
         this.reload();
+        this.reload_colors();
         // One light count; the area itself loads only when opened.
         if this.settings.github.show {
             this.github_count();
@@ -677,6 +697,11 @@ impl Brisa {
                 self.fresh = s.fresh;
             }
             Err(e) => self.status = e.into(),
+        }
+        if self.colors_open() {
+            // The color wall shows its own articles.
+            self.load_color_wall();
+            return;
         }
         let current = self.current.as_ref().map(|a| a.id);
         self.selected = current.and_then(|id| self.articles.iter().position(|a| a.id == id));
@@ -1444,9 +1469,17 @@ impl Brisa {
         self.refresh(cx);
     }
 
-    /// `b`: the bookmark of the GitHub project in the open card.
-    fn on_toggle_saved(&mut self, _: &ToggleSaved, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.github_toggle_card_saved(cx) {
+    /// `b`: the color used last on the chosen article or project.
+    fn on_mark_last(&mut self, _: &MarkLast, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.mark_last(cx) {
+            cx.propagate();
+        }
+    }
+
+    /// `1`–`5`: a color on the chosen article or project, or off.
+    fn on_color(&mut self, n: i64, cx: &mut Context<Self>) {
+        let done = brisa_core::marks::Color::from_number(n).is_some_and(|c| self.color_key(c, cx));
+        if !done {
             cx.propagate();
         }
     }
@@ -1539,7 +1572,7 @@ impl Brisa {
             self.mix_panel = None;
             window.focus(&self.focus, cx);
             cx.notify();
-        } else if self.github_open() && self.github_close_card(cx) {
+        } else if (self.github_open() || self.colors_open()) && self.github_close_card(cx) {
         } else if self.reader_open && self.layout() != crate::start::Layout::List {
             self.close_card(cx);
         } else {
@@ -1689,7 +1722,10 @@ impl Brisa {
             warning,
             lead,
         } = item;
-        let active = self.filter == filter && !self.github_open();
+        let active = self.filter == filter
+            && !self.github_open()
+            && !self.health_open()
+            && !self.colors_open();
         let warning_id = ElementId::from(SharedString::from(format!("{id}-warning")));
         div()
             .id(SharedString::from(id.clone()))
@@ -1989,6 +2025,7 @@ impl Brisa {
         if self.settings.github.show {
             items.push(self.github_nav_item(cx));
         }
+        items.extend(self.sidebar_colors(cx));
         items.push(
             div()
                 .debug_selector(|| "open-manage".into())
@@ -3180,7 +3217,11 @@ impl Brisa {
         let article = self.current.as_ref()?;
         let sel = Sel;
         let color = crate::theme::category_color(self.category_position(article.category_id), cx);
-        let hero = self.render_hero(article, color, card);
+        let hero = div()
+            .relative()
+            .child(self.render_hero(article, color, card))
+            .children(self.color_dots(self.article_colors(article.id), cx))
+            .into_any_element();
         // The text: the German reading version, unless the original is
         // wanted (`t`) or there is none (yet).
         let german = article
@@ -3386,8 +3427,16 @@ impl Brisa {
         &self,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let focus = self.focus.clone();
+        let colors = self
+            .current
+            .as_ref()
+            .map(|a| (self.weak.clone(), brisa_core::marks::Item::Article(a.id)));
         move |menu, window, cx| {
             let none = !TextSelection::has_selection(window, cx);
+            let menu = match &colors {
+                Some((this, item)) => crate::colors::color_menu(this, item.clone(), menu),
+                None => menu,
+            };
             menu.action_context(focus.clone()).menu_with_disabled(
                 t!("reader.copy"),
                 Box::new(CopyText),
@@ -3926,14 +3975,19 @@ impl Render for Brisa {
         self.health_take_pending(window, cx);
         let github = self.github_open();
         let health = self.health_open();
-        let top = if health {
+        let colors = self.colors_open();
+        let top = if colors {
+            self.render_colors_top(cx)
+        } else if health {
             self.render_health_top(cx)
         } else if github {
             self.render_github_top(cx)
         } else {
             self.render_top_bar(cx)
         };
-        let main: Vec<AnyElement> = if health {
+        let main: Vec<AnyElement> = if colors {
+            vec![self.render_colors(cx)]
+        } else if health {
             vec![self.render_health(cx)]
         } else if github {
             vec![self.render_github(cx)]
@@ -3968,7 +4022,12 @@ impl Render for Brisa {
             .text_sm()
             .on_action(cx.listener(Self::on_refresh))
             .on_action(cx.listener(Self::on_show_new))
-            .on_action(cx.listener(Self::on_toggle_saved))
+            .on_action(cx.listener(Self::on_mark_last))
+            .on_action(cx.listener(|this, _: &Color1, _, cx| this.on_color(1, cx)))
+            .on_action(cx.listener(|this, _: &Color2, _, cx| this.on_color(2, cx)))
+            .on_action(cx.listener(|this, _: &Color3, _, cx| this.on_color(3, cx)))
+            .on_action(cx.listener(|this, _: &Color4, _, cx| this.on_color(4, cx)))
+            .on_action(cx.listener(|this, _: &Color5, _, cx| this.on_color(5, cx)))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_prev))
             .on_action(cx.listener(Self::on_toggle_read))

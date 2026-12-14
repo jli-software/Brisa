@@ -146,6 +146,12 @@ impl Brisa {
         self.sync_soon(cx);
     }
 
+    /// A color or a color's name changed here (stage 28): into the folder
+    /// soon.
+    pub(crate) fn sync_colors(&mut self, cx: &mut Context<Self>) {
+        self.sync_soon(cx);
+    }
+
     fn sync_soon(&mut self, cx: &mut Context<Self>) {
         if self.sync_root().is_none() {
             return;
@@ -340,6 +346,8 @@ impl Brisa {
         }
         if changed {
             self.sources_changed(cx);
+            // Saved projects of older devices may have become red.
+            self.reload_colors();
             // Followed GitHub projects may have come or gone.
             self.github_reload();
             self.github_check_follows(cx);
@@ -399,6 +407,9 @@ impl Brisa {
                 self.reload();
                 self.reload_current_ai();
                 self.update_ai_status();
+            }
+            if report.colors_changed {
+                self.colors_changed(cx);
             }
             self.sync.last = Some(brisa_core::now());
         }

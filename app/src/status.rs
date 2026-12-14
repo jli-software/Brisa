@@ -171,6 +171,7 @@ impl Brisa {
     /// Back to the articles.
     pub(crate) fn leave_health(&mut self) {
         self.health_open = false;
+        self.leave_colors();
     }
 
     fn health_count(&self) -> usize {

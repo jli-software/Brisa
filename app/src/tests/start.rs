@@ -18,7 +18,7 @@ use crate::view::{Brisa, FetchFn};
 
 /// heise Security with eight undated items (all „Gerade eben“), Simon
 /// Willison with one; everything else 404.
-fn flood_fetch() -> FetchFn {
+pub(super) fn flood_fetch() -> FetchFn {
     Arc::new(move |url: &str, _kind: Kind| {
         let items = |n: usize, name: &str| -> String {
             (0..n)
@@ -55,7 +55,7 @@ fn flood_fetch() -> FetchFn {
 }
 
 /// A window as after the update to 0.10: wall and rail (no `[view]`).
-fn wall_window<'a>(
+pub(super) fn wall_window<'a>(
     dir: &std::path::Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Brisa>, &'a mut VisualTestContext) {

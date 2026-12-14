@@ -10,6 +10,7 @@
 use crate::icons::Ph;
 use brisa_core::ai::Rating;
 use brisa_core::db::{ArticleRow, Filter, ImageState};
+use brisa_core::marks::Item as Marked;
 use brisa_core::mix::Space;
 use brisa_core::settings::StartView;
 use brisa_core::sources::Priority;
@@ -233,6 +234,9 @@ impl Brisa {
     /// How the content is drawn: „Leicht“ its own way, else as the view
     /// switch says („Dringend“ is a wall like „Start“ since stage 21).
     pub(crate) fn layout(&self) -> Layout {
+        if self.colors_open() {
+            return Layout::Wall;
+        }
         match self.space() {
             Some(Space::Light) if !self.searching() => Layout::Light,
             _ => match self.view_mode {
@@ -708,6 +712,7 @@ impl Brisa {
         let meta = self.meta_line(row, color, cx);
         let sentence = row.gist.clone().unwrap_or_else(|| row.teaser.clone());
         let source_id = row.source_id;
+        let article_id = row.id;
         // News: ⭐ and the marks say the kind (without the separator).
         let news = row.important || !row.marks.is_empty();
         let mut marks = crate::view::news_marks(ix, row, cx);
@@ -798,9 +803,13 @@ impl Brisa {
             )
             .context_menu({
                 let this = self.weak.clone();
-                move |menu, _, cx| match this.upgrade() {
-                    Some(b) => b.read(cx).priority_menu(source_id, menu),
-                    None => menu,
+                let item = Marked::Article(article_id);
+                move |menu, _, cx| {
+                    let menu = crate::colors::color_menu(&this, item.clone(), menu);
+                    match this.upgrade() {
+                        Some(b) => b.read(cx).priority_menu(source_id, menu),
+                        None => menu,
+                    }
                 }
             })
             .into_any_element()
@@ -822,6 +831,7 @@ impl Brisa {
         let caption = caption(row, cx);
         let alarm = brisa_core::mix::alarm(row, &self.settings.ai, brisa_core::now());
         let source_id = row.source_id;
+        let article_id = row.id;
         let read = row.read;
         let width = if hero {
             2. * self.tile_width + GAP
@@ -865,6 +875,9 @@ impl Brisa {
             .when(read && !selected, |d| d.opacity(0.62))
             .when(!alarm, |d| d.hover(|s| s.border_color(theme.border)))
             .on_click(cx.listener(move |this, _, _, cx| this.open_index(ix, cx)))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, _| {
+                this.hover_item(Marked::Article(article_id), *hovered)
+            }))
             .child(
                 div()
                     .relative()
@@ -872,7 +885,8 @@ impl Brisa {
                     .overflow_hidden()
                     .when(hero, |d| d.flex_1().min_h(px(160.)))
                     .when(!hero, |d| d.flex_none().h(px((width - 4.) * 9. / 16.)))
-                    .child(picture),
+                    .child(picture)
+                    .children(self.color_dots(row.colors, cx)),
             )
             .child(
                 div()
@@ -913,9 +927,13 @@ impl Brisa {
             )
             .context_menu({
                 let this = self.weak.clone();
-                move |menu, _, cx| match this.upgrade() {
-                    Some(b) => b.read(cx).priority_menu(source_id, menu),
-                    None => menu,
+                let item = Marked::Article(article_id);
+                move |menu, _, cx| {
+                    let menu = crate::colors::color_menu(&this, item.clone(), menu);
+                    match this.upgrade() {
+                        Some(b) => b.read(cx).priority_menu(source_id, menu),
+                        None => menu,
+                    }
                 }
             })
             .into_any_element()
@@ -1312,6 +1330,7 @@ impl Brisa {
         let alarm = brisa_core::mix::alarm(row, &self.settings.ai, brisa_core::now());
         let sentence = row.gist.clone().unwrap_or_else(|| row.teaser.clone());
         let source_id = row.source_id;
+        let article_id = row.id;
         let ask = (!self.reader_open).then(|| self.render_ask(cx));
         let theme = cx.theme();
         div()
@@ -1393,9 +1412,13 @@ impl Brisa {
             )
             .context_menu({
                 let this = self.weak.clone();
-                move |menu, _, cx| match this.upgrade() {
-                    Some(b) => b.read(cx).priority_menu(source_id, menu),
-                    None => menu,
+                let item = Marked::Article(article_id);
+                move |menu, _, cx| {
+                    let menu = crate::colors::color_menu(&this, item.clone(), menu);
+                    match this.upgrade() {
+                        Some(b) => b.read(cx).priority_menu(source_id, menu),
+                        None => menu,
+                    }
                 }
             })
             .into_any_element()
@@ -1508,7 +1531,10 @@ impl Brisa {
                 "nav-mine",
                 Icon::new(Ph::Flame).text_color(danger),
                 t!("nav.mine").into(),
-                filter == Filter::Mine && !self.github_open() && !self.health_open(),
+                filter == Filter::Mine
+                    && !self.github_open()
+                    && !self.health_open()
+                    && !self.colors_open(),
                 Box::new(|this, _, cx| this.select_filter(Filter::Mine, cx)),
                 cx,
             )
@@ -1520,7 +1546,10 @@ impl Brisa {
                     "nav-important",
                     Icon::new(Ph::Star).text_color(warning),
                     t!("nav.important").into(),
-                    filter == Filter::Important && !self.github_open() && !self.health_open(),
+                    filter == Filter::Important
+                        && !self.github_open()
+                        && !self.health_open()
+                        && !self.colors_open(),
                     Box::new(|this, _, cx| this.select_filter(Filter::Important, cx)),
                     cx,
                 )
@@ -1590,6 +1619,7 @@ impl Brisa {
                     .into_any_element(),
             );
         }
+        top.extend(self.rail_colors(cx));
         let bottom: Vec<AnyElement> = vec![
             button(
                 "add-source",

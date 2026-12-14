@@ -43,6 +43,9 @@ pub struct Palette {
     /// topic pictures, dots, source initials. Kept away from `danger` and
     /// `warning`, which the rating (stage 5) and fetch errors use.
     pub categories: [&'static str; 5],
+    /// The user's five colors (stage 28): red, orange, yellow, green, blue.
+    /// On pictures they stand on a white ring.
+    pub marks: [&'static str; 5],
 }
 
 /// „Brisa Dunkel“: cool blue-grey with a sea-green accent (a breeze).
@@ -63,6 +66,7 @@ pub const DARK: Palette = Palette {
     success: "#83c08f",
     link: "#82bfe0",
     categories: ["#e08a5f", "#5ea4e3", "#a98be6", "#6cc09b", "#d98cb6"],
+    marks: ["#ef6461", "#f0a04b", "#e6cb45", "#5dc48a", "#5b9cf0"],
 };
 
 /// „Brisa Hell“: the same breeze by day. Darker accent and category colors,
@@ -84,6 +88,7 @@ pub const LIGHT: Palette = Palette {
     success: "#2c7d3f",
     link: "#1d68a3",
     categories: ["#c05d26", "#2b70bd", "#7552c4", "#23845b", "#b0467f"],
+    marks: ["#d63c35", "#d9791a", "#c9a50a", "#25965a", "#2f74d0"],
 };
 
 /// The gpui-kit theme for a palette.
@@ -191,6 +196,14 @@ pub fn category_color(index: usize, cx: &App) -> gpui_kit::Hsla {
         3 => theme.chart_4,
         _ => theme.chart_5,
     }
+}
+
+/// One of the user's colors (stage 28) in the current theme.
+pub fn mark_color(color: brisa_core::marks::Color, cx: &App) -> gpui_kit::Hsla {
+    use gpui_kit::component::ActiveTheme as _;
+    let palette = if cx.theme().is_dark() { &DARK } else { &LIGHT };
+    let [r, g, b] = rgb(palette.marks[color as usize]).unwrap_or([128, 128, 128]);
+    gpui_kit::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
 }
 
 /// Sets Brisa's two themes and starts dark (the window then chooses with
