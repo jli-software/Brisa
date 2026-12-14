@@ -103,8 +103,39 @@ pub struct GithubState {
     pub address: Entity<InputState>,
     pub address_error: Option<String>,
     pub scroll: ScrollHandle,
+    /// The rows of „Stöbern“ and „Gemerkt“: only the visible ones are
+    /// drawn (hundreds of tiles, 40 pictures kept).
+    pub rows: UniformListScrollHandle,
     task: Option<Task<()>>,
     _subscription: Subscription,
+}
+
+impl GithubState {
+    /// Back to the top of the wall.
+    fn to_top(&self) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.rows
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.), px(0.)));
+    }
+
+    /// The projects of „Stöbern“ in the chosen area.
+    fn browse_shown(&self) -> Vec<&Repo> {
+        self.browse
+            .iter()
+            .filter(|r| self.browse_area.is_none() || r.area == self.browse_area)
+            .collect()
+    }
+
+    /// The projects of „Gemerkt“ in the chosen area.
+    fn saved_shown(&self) -> Vec<&Repo> {
+        self.saved
+            .iter()
+            .filter(|r| self.saved_area.is_none() || r.area == self.saved_area)
+            .collect()
+    }
 }
 
 fn fail(e: impl std::fmt::Display) -> String {
@@ -156,6 +187,7 @@ impl Brisa {
                 address,
                 address_error: None,
                 scroll: ScrollHandle::new(),
+                rows: UniformListScrollHandle::new(),
                 task: None,
                 _subscription: subscription,
             });
@@ -248,7 +280,7 @@ impl Brisa {
             }
             g.tab = tab;
             g.card = None;
-            g.scroll.set_offset(point(px(0.), px(0.)));
+            g.to_top();
             if tab == Tab::Browse && !g.browsing {
                 g.browsing = true;
                 start = true;
@@ -270,7 +302,7 @@ impl Brisa {
                 _ => g.browse_area = area,
             }
             g.card = None;
-            g.scroll.set_offset(point(px(0.), px(0.)));
+            g.to_top();
         }
         cx.notify();
     }
@@ -282,7 +314,7 @@ impl Brisa {
                 .seed
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(brisa_core::now() as u64 | 1);
-            g.scroll.set_offset(point(px(0.), px(0.)));
+            g.to_top();
         }
         self.github_reload();
         cx.notify();
@@ -366,7 +398,7 @@ impl Brisa {
         self.save_github_settings(|g| g.set_period(period), cx);
         if let Some(g) = &mut self.github {
             g.card = None;
-            g.scroll.set_offset(point(px(0.), px(0.)));
+            g.to_top();
         }
         self.github_reload();
         self.github_work(false, cx);
@@ -929,8 +961,8 @@ impl Brisa {
         };
         let body = match g.tab {
             Tab::Discover => self.discover_wall(g, cx),
-            Tab::Browse => self.browse_wall(g, cx),
-            Tab::Saved => self.saved_wall(g, cx),
+            Tab::Browse => self.browse_empty(g, cx),
+            Tab::Saved => self.saved_empty(cx),
             Tab::Follow => self.follow_wall(g, cx),
         };
         let pills = match g.tab {
@@ -938,6 +970,16 @@ impl Brisa {
             _ => None,
         };
         let card = self.github_card(g, cx);
+        let wall = self.wall_rows(g, cx).unwrap_or_else(|| {
+            div()
+                .image_cache(self.tiles.clone())
+                .id("github-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&g.scroll)
+                .child(body)
+                .into_any_element()
+        });
         div()
             .debug_selector(|| "github".into())
             .relative()
@@ -952,15 +994,7 @@ impl Brisa {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .image_cache(self.tiles.clone())
-                            .id("github-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&g.scroll)
-                            .child(body),
-                    )
+                    .child(wall)
                     .children(card),
             )
             .into_any_element()
@@ -1057,63 +1091,98 @@ impl Brisa {
             .into_any_element()
     }
 
-    /// „Stöbern“: the chosen area (or all), mixed.
-    fn browse_wall(&self, g: &GithubState, cx: &mut Context<Self>) -> AnyElement {
-        let shown: Vec<&Repo> = g
-            .browse
-            .iter()
-            .filter(|r| g.browse_area.is_none() || r.area == g.browse_area)
-            .collect();
-        if shown.is_empty() {
-            let (title, hint) = if g.working {
-                (
-                    t!("github.browse_loading"),
-                    t!("github.browse_loading_hint"),
-                )
-            } else if g.browse.is_empty() {
-                (t!("github.browse_empty"), t!("github.browse_empty_hint"))
-            } else {
-                (
-                    t!("github.browse_area_empty"),
-                    t!("github.browse_loading_hint"),
-                )
-            };
-            return empty(Ph::Binoculars, title, hint, cx);
-        }
-        let tiles: Vec<AnyElement> = shown
-            .into_iter()
-            .enumerate()
-            .map(|(ix, repo)| self.repo_tile(ix, repo, TileFoot::Area, cx))
-            .collect();
-        div()
-            .debug_selector(|| "github-browse-wall".into())
-            .child(self.lines_of(tiles))
-            .into_any_element()
+    /// „Stöbern“ without a project to show.
+    fn browse_empty(&self, g: &GithubState, cx: &mut Context<Self>) -> AnyElement {
+        let (title, hint) = if g.working {
+            (
+                t!("github.browse_loading"),
+                t!("github.browse_loading_hint"),
+            )
+        } else if g.browse.is_empty() {
+            (t!("github.browse_empty"), t!("github.browse_empty_hint"))
+        } else {
+            (
+                t!("github.browse_area_empty"),
+                t!("github.browse_loading_hint"),
+            )
+        };
+        empty(Ph::Binoculars, title, hint, cx)
     }
 
-    /// „Gemerkt“: the saved projects, the newest first.
-    fn saved_wall(&self, g: &GithubState, cx: &mut Context<Self>) -> AnyElement {
-        let shown: Vec<&Repo> = g
-            .saved
-            .iter()
-            .filter(|r| g.saved_area.is_none() || r.area == g.saved_area)
-            .collect();
-        if shown.is_empty() {
-            return empty(
-                Ph::BookmarkSimple,
-                t!("github.saved_empty"),
-                t!("github.saved_empty_hint"),
-                cx,
-            );
+    /// „Gemerkt“ without a project.
+    fn saved_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        empty(
+            Ph::BookmarkSimple,
+            t!("github.saved_empty"),
+            t!("github.saved_empty_hint"),
+            cx,
+        )
+    }
+
+    /// „Stöbern“ (mixed) or „Gemerkt“ (newest first) as rows of tiles of
+    /// which only the visible ones are drawn; `None` without a project.
+    fn wall_rows(&self, g: &GithubState, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (count, foot, name) = match g.tab {
+            Tab::Browse => (g.browse_shown().len(), TileFoot::Area, "github-browse-wall"),
+            Tab::Saved => (g.saved_shown().len(), TileFoot::Follow, "github-saved-wall"),
+            _ => return None,
+        };
+        if count == 0 {
+            return None;
         }
-        let tiles: Vec<AnyElement> = shown
-            .into_iter()
-            .enumerate()
-            .map(|(ix, repo)| self.repo_tile(ix, repo, TileFoot::Follow, cx))
-            .collect();
+        let columns = self.wall_columns.max(1);
+        let rows = count.div_ceil(columns);
+        let list = uniform_list(
+            "github-rows",
+            rows,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let this = &*this;
+                let Some(g) = this.github.as_ref() else {
+                    return Vec::new();
+                };
+                let shown = match foot {
+                    TileFoot::Follow => g.saved_shown(),
+                    _ => g.browse_shown(),
+                };
+                range
+                    .map(|row| {
+                        let from = (row * columns).min(shown.len());
+                        let to = (from + columns).min(shown.len());
+                        let tiles = shown[from..to]
+                            .iter()
+                            .enumerate()
+                            .map(|(k, repo)| this.repo_tile(from + k, repo, foot, cx))
+                            .collect();
+                        this.wall_line(tiles)
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&g.rows)
+        .size_full();
+        Some(
+            div()
+                .debug_selector(move || name.into())
+                .image_cache(self.tiles.clone())
+                .size_full()
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
+    /// One line of tiles (empty places keep the columns).
+    fn wall_line(&self, mut line: Vec<AnyElement>) -> AnyElement {
+        let columns = self.wall_columns.max(1);
+        while line.len() < columns {
+            line.push(div().w(px(self.tile_width)).flex_none().into_any_element());
+        }
         div()
-            .debug_selector(|| "github-saved-wall".into())
-            .child(self.lines_of(tiles))
+            .flex()
+            .items_stretch()
+            .gap(px(GAP))
+            .px(px(PAD))
+            .pt(px(GAP))
+            .children(line)
             .into_any_element()
     }
 
