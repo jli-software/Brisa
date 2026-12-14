@@ -27,6 +27,8 @@
 //! projects and their versions (`gh_*`, see `crate::github::store`).
 //! Schema 15 (stage 28) adds the colors (`marks`, `mark_names`, see
 //! `crate::marks`); `gh_saved` stays for now, unused.
+//! Schema 16 (stage 27) adds Entwickler (`dev_vendors`, `dev_channels`,
+//! `dev_entries`, see `crate::dev`).
 //! A migration that shipped is never changed: new columns get a new one.
 //!
 //! The interface reads on its own connection; a refresh writes on another
@@ -454,12 +456,75 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE local_state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT OR IGNORE INTO marks (kind, key, color, at, state)
         SELECT 'repo', name, 1, added, 1 FROM gh_saved;",
+    // 16 (stage 27): Entwickler – makers, their channels and the entries
+    // (`dev::store`). A changelog page has no ids: an entry's key comes
+    // from its date and title; `told` = went to the ticker (the first look
+    // of a channel sets it for all: no flood).
+    "CREATE TABLE dev_vendors (
+        id INTEGER PRIMARY KEY,
+        -- `dev::presets::Vendor::key`, or `site:<address>` for one the user added.
+        key TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        added INTEGER NOT NULL
+    );
+    CREATE TABLE dev_channels (
+        id INTEGER PRIMARY KEY,
+        vendor_id INTEGER NOT NULL REFERENCES dev_vendors(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        -- `dev::Format::key`.
+        format TEXT NOT NULL,
+        -- Only titles with one of these words, one per line.
+        only TEXT NOT NULL DEFAULT '',
+        skip_pre INTEGER NOT NULL DEFAULT 0,
+        -- Switched off by the user: not fetched, entries hidden.
+        off INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0,
+        seen INTEGER NOT NULL DEFAULT 0,
+        last_fetch INTEGER,
+        last_ok INTEGER,
+        last_error TEXT,
+        next_at INTEGER,
+        fails INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (vendor_id, key)
+    );
+    CREATE TABLE dev_entries (
+        id INTEGER PRIMARY KEY,
+        channel_id INTEGER NOT NULL REFERENCES dev_channels(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        -- Its date, else when Brisa first saw it.
+        at INTEGER NOT NULL,
+        first_seen INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        derived INTEGER NOT NULL DEFAULT 0,
+        body TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT '',
+        url TEXT,
+        due INTEGER,
+        replacement TEXT NOT NULL DEFAULT '',
+        -- `dev::Grade::key` of the code; NULL: unclear.
+        grade TEXT,
+        ai_grade TEXT,
+        ai_title TEXT,
+        ai_tried INTEGER NOT NULL DEFAULT 0,
+        told INTEGER NOT NULL DEFAULT 0,
+        near_told INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (channel_id, key)
+    );
+    CREATE INDEX dev_entries_at ON dev_entries(at);",
 ];
 
 /// Undoes migration 15 (tests that start from an older database).
 #[cfg(test)]
 pub(crate) const UNDO_15: &str = "DROP TABLE local_state; DROP TABLE mark_names;
     DROP TABLE marks;";
+
+/// Undoes migration 16 (tests that start from an older database).
+#[cfg(test)]
+pub(crate) const UNDO_16: &str =
+    "DROP TABLE dev_entries; DROP TABLE dev_channels; DROP TABLE dev_vendors;";
 
 /// Undoes migration 14 (tests that start from an older database).
 #[cfg(test)]

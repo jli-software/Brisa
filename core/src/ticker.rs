@@ -145,7 +145,7 @@ pub fn news_of(fresh: &[Fresh], words: &[String], now: i64) -> Vec<(i64, News)> 
 }
 
 impl Db {
-    fn mark(&self, name: &str) -> rusqlite::Result<Option<i64>> {
+    pub(crate) fn mark(&self, name: &str) -> rusqlite::Result<Option<i64>> {
         self.conn()
             .query_row(
                 "SELECT value FROM notify_marks WHERE name = ?1",
@@ -155,7 +155,7 @@ impl Db {
             .optional()
     }
 
-    fn set_mark(&self, name: &str, value: i64) -> rusqlite::Result<()> {
+    pub(crate) fn set_mark(&self, name: &str, value: i64) -> rusqlite::Result<()> {
         self.conn().execute(
             "INSERT INTO notify_marks (name, value) VALUES (?1, ?2)
              ON CONFLICT(name) DO UPDATE SET value = excluded.value",

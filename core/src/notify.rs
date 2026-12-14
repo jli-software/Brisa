@@ -100,11 +100,14 @@ pub enum Source {
     Watch,
     /// Important articles (🔴/🟡 of the rating).
     Articles,
+    /// Entwickler (stage 27): breaking changes and near deadlines.
+    Developer,
 }
 
 impl Source {
-    pub const ALL: [Source; 4] = [
+    pub const ALL: [Source; 5] = [
         Source::Status,
+        Source::Developer,
         Source::Ticker,
         Source::Watch,
         Source::Articles,
@@ -116,6 +119,7 @@ impl Source {
             Source::Status => "status",
             Source::Watch => "watch",
             Source::Articles => "articles",
+            Source::Developer => "developer",
         }
     }
 
@@ -130,6 +134,7 @@ impl Source {
             Source::Status => crate::t!("notify.hint.status"),
             Source::Watch => crate::t!("notify.hint.watch"),
             Source::Articles => crate::t!("notify.hint.articles"),
+            Source::Developer => crate::t!("notify.hint.developer"),
         }
     }
 
@@ -139,6 +144,7 @@ impl Source {
             Source::Status => crate::t!("notify.source.status"),
             Source::Watch => crate::t!("notify.source.watch"),
             Source::Articles => crate::t!("notify.source.articles"),
+            Source::Developer => crate::t!("notify.source.developer"),
         }
     }
 }
@@ -154,6 +160,7 @@ pub struct NotifySettings {
     pub ticker: String,
     pub watch: String,
     pub articles: String,
+    pub developer: String,
 }
 
 impl NotifySettings {
@@ -166,6 +173,7 @@ impl NotifySettings {
             Source::Ticker => (&self.ticker, Threshold::All),
             Source::Watch => (&self.watch, Threshold::All),
             Source::Articles => (&self.articles, Threshold::High),
+            Source::Developer => (&self.developer, Threshold::High),
         };
         Threshold::from_key(stored).unwrap_or(default)
     }
@@ -182,6 +190,7 @@ impl NotifySettings {
             Source::Ticker => self.ticker = value,
             Source::Watch => self.watch = value,
             Source::Articles => self.articles = value,
+            Source::Developer => self.developer = value,
         }
     }
 

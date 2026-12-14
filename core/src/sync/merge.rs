@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::list::{CategoryEntry, GithubEntry, SourceEntry, SourceList, StatusEntry};
+use super::list::{
+    CategoryEntry, DevEntry, GithubEntry, SourceEntry, SourceList, StatusEntry,
+};
 
 /// A settings table flattened: key path → value (tables split up, arrays
 /// whole).
@@ -388,6 +390,7 @@ pub fn merge_sources(
         .collect();
     let github = merge_github(base, local, remote, prefer_local, winner, &mut notes);
     let status = merge_status(base, local, remote, prefer_local);
+    let dev = merge_dev(base, local, remote, prefer_local);
     // Lists of later versions: the newer side's.
     let extra = if prefer_local {
         local.extra.clone()
@@ -399,10 +402,56 @@ pub fn merge_sources(
             categories,
             github,
             status,
+            dev,
             extra,
         },
         notes,
     )
+}
+
+/// Followed makers (stage 27): added on either side stays, gone on one
+/// side unchanged on the other goes; the switched off channels as one
+/// value.
+fn merge_dev(
+    base: &SourceList,
+    local: &SourceList,
+    remote: &SourceList,
+    prefer_local: bool,
+) -> Vec<DevEntry> {
+    let find = |list: &SourceList, key: &str| -> Option<DevEntry> {
+        list.dev.iter().find(|d| d.vendor == key).cloned()
+    };
+    let mut order: Vec<String> = Vec::new();
+    for d in local.dev.iter().chain(&remote.dev).chain(&base.dev) {
+        if !order.contains(&d.vendor) {
+            order.push(d.vendor.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for key in order {
+        let (b, l, r) = (find(base, &key), find(local, &key), find(remote, &key));
+        let off = |d: &Option<DevEntry>| d.as_ref().map(|d| d.off.clone());
+        if !keep(off(&b).as_ref(), off(&l).as_ref(), off(&r).as_ref()) {
+            continue;
+        }
+        let (picked, _) = pick(
+            off(&b).as_ref(),
+            off(&l).as_ref(),
+            off(&r).as_ref(),
+            prefer_local,
+        );
+        let mut any = if prefer_local {
+            l.clone().or(r.clone())
+        } else {
+            r.clone().or(l.clone())
+        }
+        .expect("kept: one side has it");
+        if let Some(o) = picked {
+            any.off = o;
+        }
+        out.push(any);
+    }
+    out
 }
 
 /// Status services (stage 26): added on either side stays, gone on one
@@ -520,6 +569,7 @@ mod tests {
         SourceList {
             github: Vec::new(),
             status: Vec::new(),
+            dev: Vec::new(),
             extra: Default::default(),
             categories: cats
                 .iter()
@@ -652,11 +702,45 @@ mod tests {
     }
 
     #[test]
+    fn hersteller_zusammenfuehren() {
+        let d = |entries: &[(&str, &[&str])]| SourceList {
+            dev: entries
+                .iter()
+                .map(|(vendor, off)| DevEntry {
+                    vendor: vendor.to_string(),
+                    off: off.iter().map(|m| m.to_string()).collect(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let base = d(&[("openai", &[]), ("rust", &[])]);
+        // Hier: Forum bei OpenAI aus, Apple neu. Dort: Rust entfernt, Gemini neu.
+        let local = d(&[("openai", &["forum"]), ("rust", &[]), ("apple", &[])]);
+        let remote = d(&[("openai", &[]), ("gemini", &[])]);
+        let (m, _) = merge_sources(&base, &local, &remote, false);
+        let got: Vec<(&str, Vec<String>)> = m
+            .dev
+            .iter()
+            .map(|d| (d.vendor.as_str(), d.off.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("openai", vec!["forum".to_string()]),
+                ("apple", vec![]),
+                ("gemini", vec![]),
+            ]
+        );
+    }
+
+    #[test]
     fn github_projekte_zusammenfuehren() {
         use crate::github::Level;
         let g = |entries: &[(&str, Level)]| SourceList {
             categories: Vec::new(),
             status: Vec::new(),
+            dev: Vec::new(),
             extra: Default::default(),
             github: entries
                 .iter()

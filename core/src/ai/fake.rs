@@ -440,6 +440,7 @@ impl Provider for Fake {
             TaskKind::Ping => "OK".to_string(),
             TaskKind::GithubRepos => crate::github::ai::fake_repos(&task.user, de),
             TaskKind::GithubReleases => crate::github::ai::fake_releases(&task.user, de),
+            TaskKind::DevEntries => crate::dev::ai::fake(&task.user),
             TaskKind::Overview => json!({
                 "articles": seen
                     .iter()

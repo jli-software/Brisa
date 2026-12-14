@@ -53,7 +53,15 @@ pub enum Kind {
     /// conditional, and on a `304` the body of the last answer comes back
     /// (with [`Fetched::not_modified`] set), so adapters always read one.
     Status,
+    /// A maker's changelog, deprecation page or feed (stage 27): Markdown,
+    /// HTML, a feed (also one sent as `text/plain`), at most
+    /// [`CHANGELOG_MAX_BYTES`] (the Codex feed has 4.6 MB, Graph 5 MB),
+    /// never into the local network; conditional like a feed.
+    Changelog,
 }
+
+/// Largest changelog Brisa reads.
+pub const CHANGELOG_MAX_BYTES: u64 = 12 * 1024 * 1024;
 
 /// Status pages: short, Brisa asks again soon anyway.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -157,7 +165,7 @@ impl Fetcher {
         }
         if matches!(
             kind,
-            Kind::Candidate | Kind::Page | Kind::Image | Kind::Status
+            Kind::Candidate | Kind::Page | Kind::Image | Kind::Status | Kind::Changelog
         ) && crate::links::is_local(url)
         {
             return Err(crate::t!("fetch.local").into());
@@ -187,6 +195,12 @@ impl Fetcher {
                 "image/webp, image/jpeg, image/png, image/gif;q=0.9",
                 IMAGE_TIMEOUT,
             ),
+            Kind::Changelog => (
+                "text/markdown, text/plain;q=0.9, application/rss+xml;q=0.9, \
+                 application/atom+xml;q=0.9, application/xml;q=0.8, text/xml;q=0.8, \
+                 text/html;q=0.7, */*;q=0.5",
+                TIMEOUT,
+            ),
             Kind::Status => (
                 "application/json, application/atom+xml;q=0.9, application/rss+xml;q=0.9, \
                  text/xml;q=0.8, text/html;q=0.7, */*;q=0.5",
@@ -198,7 +212,7 @@ impl Fetcher {
             .get(url)
             .header(reqwest::header::ACCEPT, accept)
             .timeout(timeout);
-        if kind == Kind::Feed
+        if matches!(kind, Kind::Feed | Kind::Changelog)
             && let Some((etag, modified)) = self
                 .validators
                 .lock()
@@ -226,7 +240,9 @@ impl Fetcher {
         let response = request.send().map_err(describe)?;
         let status = response.status();
         let final_url = Some(response.url().to_string()).filter(|u| u != url);
-        if kind == Kind::Feed && status == reqwest::StatusCode::NOT_MODIFIED {
+        if matches!(kind, Kind::Feed | Kind::Changelog)
+            && status == reqwest::StatusCode::NOT_MODIFIED
+        {
             return Ok(Fetched {
                 not_modified: true,
                 final_url,
@@ -282,6 +298,15 @@ impl Fetcher {
         };
         let body = match kind {
             Kind::Page => read_head(response, PAGE_MAX_BYTES)?,
+            Kind::Changelog => {
+                if response
+                    .content_length()
+                    .is_some_and(|n| n > CHANGELOG_MAX_BYTES)
+                {
+                    return Err(too_big());
+                }
+                read_limited(response, CHANGELOG_MAX_BYTES)?
+            }
             Kind::Feed
             | Kind::Check
             | Kind::Candidate
@@ -294,7 +319,7 @@ impl Fetcher {
                 read_limited(response, MAX_BYTES)?
             }
         };
-        if kind == Kind::Feed
+        if matches!(kind, Kind::Feed | Kind::Changelog)
             && let Ok(mut known) = self.validators.lock()
         {
             if validators == (None, None) {
@@ -361,7 +386,7 @@ pub fn is_github(url: &str) -> bool {
 pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     match kind {
-        Kind::Feed | Kind::Check | Kind::Candidate | Kind::Status => Ok(()),
+        Kind::Feed | Kind::Check | Kind::Candidate | Kind::Status | Kind::Changelog => Ok(()),
         Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
         Kind::Page => Err(crate::t!("fetch.not_html", kind = ct)),
         Kind::Github

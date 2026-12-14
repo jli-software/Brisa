@@ -41,6 +41,21 @@
 //!
 //! A ticker source has `ticker = true` (stage 26).
 //!
+//! Followed makers of Entwickler (stage 27), `off` = switched off
+//! channels, left out when empty; a page the user added has its address
+//! in `vendor` and its `format`:
+//!
+//! ```toml
+//! [[dev]]
+//! vendor = "openai"
+//! off = ["forum"]
+//!
+//! [[dev]]
+//! vendor = "site:https://example.com/changelog.md"
+//! name = "Example"
+//! format = "changelog"
+//! ```
+//!
 //! Lists of later versions at the top (`extra`) stay as they are, so a
 //! new kind of list survives an older device (since stage 25; 0.18 and
 //! older drop them).
@@ -71,6 +86,8 @@ pub const MAX_SAVED: usize = 2_000;
 pub const MAX_STATUS: usize = 200;
 /// Most muted components of one service.
 pub const MAX_MUTED: usize = 200;
+/// Most followed makers (Entwickler).
+pub const MAX_DEV: usize = 100;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SourceList {
@@ -82,7 +99,28 @@ pub struct SourceList {
     /// Status services (stage 26).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status: Vec<StatusEntry>,
+    /// Followed makers (stage 27).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dev: Vec<DevEntry>,
     /// Lists of later versions.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+/// A followed maker (Entwickler).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DevEntry {
+    /// [`crate::dev::presets::Vendor::key`] or `site:<address>`.
+    pub vendor: String,
+    /// Its name as shown (a page the user added).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Keys of switched off channels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// [`crate::dev::Format::key`] of a page the user added.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -177,11 +215,13 @@ pub fn priority_entry(priority: Priority) -> Option<String> {
 pub type PlainCategory = (String, Vec<(String, String, Option<i64>, Priority, bool)>);
 
 /// What this version compares: the categories, the followed projects
-/// with their level and the status services (URL, platform, muted).
+/// with their level, the status services (URL, platform, muted) and the
+/// makers of Entwickler (key, switched-off channels).
 pub type Plain = (
     Vec<PlainCategory>,
     Vec<(String, crate::github::Level)>,
     Vec<(String, String, Vec<String>)>,
+    Vec<(String, Vec<String>)>,
 );
 
 impl SourceList {
@@ -318,10 +358,59 @@ impl SourceList {
                 extra: entry.extra,
             });
         }
+        let mut dev: Vec<DevEntry> = Vec::new();
+        for entry in self.dev {
+            let key = entry.vendor.trim().to_string();
+            let known = crate::dev::presets::vendor(&key).is_some();
+            let site = crate::dev::presets::custom_url(&key)
+                .and_then(crate::links::safe_link)
+                .filter(|u| !crate::links::is_local(u));
+            let format = crate::dev::Format::from_key(&entry.format);
+            let vendor = match (known, &site, format) {
+                (true, _, _) => key,
+                (false, Some(url), Some(_)) => crate::dev::presets::custom_key(url),
+                _ => {
+                    problems.push(crate::t!("sync.dev_unknown", vendor = key));
+                    continue;
+                }
+            };
+            if dev.iter().any(|d| d.vendor == vendor) {
+                continue;
+            }
+            if dev.len() >= MAX_DEV {
+                problems.push(crate::t!("sync.too_many_dev", max = MAX_DEV));
+                break;
+            }
+            let mut off: Vec<String> = entry
+                .off
+                .iter()
+                .map(|k| crate::status::clean(k, 60))
+                .filter(|k| !k.is_empty())
+                .collect();
+            off.sort();
+            off.dedup();
+            off.truncate(50);
+            dev.push(DevEntry {
+                name: if known {
+                    String::new()
+                } else {
+                    crate::status::clean(&entry.name, crate::status::TITLE_MAX)
+                },
+                format: if known {
+                    String::new()
+                } else {
+                    format.map(|f| f.key().to_string()).unwrap_or_default()
+                },
+                vendor,
+                off,
+                extra: entry.extra,
+            });
+        }
         SourceList {
             categories: out,
             github,
             status,
+            dev,
             // `format` is the file's own line.
             extra: self
                 .extra
@@ -376,7 +465,16 @@ impl SourceList {
             .iter()
             .map(|s| (s.url.clone(), s.platform.clone(), s.muted.clone()))
             .collect();
-        (categories, github, status)
+        let dev = self
+            .dev
+            .iter()
+            .map(|d| {
+                let mut off = d.off.clone();
+                off.sort();
+                (d.vendor.clone(), off)
+            })
+            .collect();
+        (categories, github, status, dev)
     }
 
     /// The categories and sources in the database, in their order. Fields
@@ -455,10 +553,52 @@ impl SourceList {
                 url: s.url,
             })
             .collect();
+        let dev_extra: HashMap<&str, &toml::Table> = keep
+            .dev
+            .iter()
+            .map(|d| (d.vendor.as_str(), &d.extra))
+            .collect();
+        let channels = db.dev_channels()?;
+        let dev = db
+            .dev_vendors()?
+            .into_iter()
+            .map(|v| {
+                let mine: Vec<&crate::dev::store::Channel> =
+                    channels.iter().filter(|c| c.vendor_id == v.id).collect();
+                let custom = v.custom_url().is_some();
+                let mut off: Vec<String> = mine
+                    .iter()
+                    .filter(|c| c.off)
+                    .map(|c| c.key.clone())
+                    .collect();
+                off.sort();
+                DevEntry {
+                    extra: dev_extra
+                        .get(v.key.as_str())
+                        .map(|t| (*t).clone())
+                        .unwrap_or_default(),
+                    name: if custom {
+                        v.name.clone()
+                    } else {
+                        String::new()
+                    },
+                    format: if custom {
+                        mine.first()
+                            .map(|c| c.format.key().to_string())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    },
+                    off,
+                    vendor: v.key,
+                }
+            })
+            .collect();
         Ok(SourceList {
             categories,
             github,
             status,
+            dev,
             extra: keep.extra.clone(),
         })
     }
@@ -650,6 +790,50 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
             .execute(
                 "UPDATE status_services SET position = ?2 WHERE url = ?1 AND position != ?2",
                 params![entry.url, pos as i64],
+            )
+            .map_err(fail)?;
+    }
+    // Followed makers: new ones come with their channels, switched off
+    // channels follow, gone ones go with their entries.
+    let vendors = db.dev_vendors().map_err(fail)?;
+    for entry in &want.dev {
+        let have = vendors.iter().find(|v| v.key == entry.vendor);
+        let off_now = match have {
+            Some(v) => {
+                let mut off = db.dev_off(v.id).map_err(fail)?;
+                off.sort();
+                Some(off)
+            }
+            None => None,
+        };
+        if off_now.as_ref() == Some(&entry.off) {
+            continue;
+        }
+        if let Some(preset) = crate::dev::presets::vendor(&entry.vendor) {
+            db.dev_follow(preset, &entry.off, now).map_err(fail)?;
+        } else if let (Some(url), Some(format)) = (
+            crate::dev::presets::custom_url(&entry.vendor),
+            crate::dev::Format::from_key(&entry.format),
+        ) && have.is_none()
+        {
+            let name = if entry.name.is_empty() {
+                crate::status::host_of(url)
+            } else {
+                entry.name.clone()
+            };
+            db.dev_follow_site(url, &name, format, now).map_err(fail)?;
+        }
+    }
+    for v in &vendors {
+        if !want.dev.iter().any(|e| e.vendor == v.key) {
+            db.dev_unfollow(v.id).map_err(fail)?;
+        }
+    }
+    for (pos, entry) in want.dev.iter().enumerate() {
+        db.conn()
+            .execute(
+                "UPDATE dev_vendors SET position = ?2 WHERE key = ?1 AND position != ?2",
+                params![entry.vendor, pos as i64],
             )
             .map_err(fail)?;
     }
@@ -877,6 +1061,50 @@ mod tests {
         assert!(apply(&mut db, &off).unwrap().changed);
         assert!(!db.sources().unwrap()[0].ticker);
         assert!(!off.to_text().contains("ticker"));
+    }
+
+    #[test]
+    fn entwickler_in_der_liste() {
+        let text = "[[dev]]\nvendor = \"openai\"\noff = [\"forum\", \"codex\", \"forum\"]\n\n\
+                    [[dev]]\nvendor = \"site:https://example.com/changelog.md\"\nname = \"Beispiel\"\n\
+                    format = \"changelog\"\nkuenftig = 1\n\n\
+                    [[dev]]\nvendor = \"site:http://127.0.0.1/x.md\"\nformat = \"changelog\"\n\n\
+                    [[dev]]\nvendor = \"unbekannt\"\n\n\
+                    [[dev]]\nvendor = \"rust\"\n";
+        let mut problems = Vec::new();
+        let l = SourceList::from_table(toml::from_str(text).unwrap(), &mut problems).unwrap();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        let vendors: Vec<&str> = l.dev.iter().map(|d| d.vendor.as_str()).collect();
+        assert_eq!(
+            vendors,
+            ["openai", "site:https://example.com/changelog.md", "rust"]
+        );
+        assert_eq!(l.dev[0].off, ["codex", "forum"]);
+        assert_eq!(l.dev[1].extra["kuenftig"].as_integer(), Some(1));
+        assert!(l.to_text().contains("[[dev]]"));
+        // Auf die Datenbank und zurück.
+        let mut db = Db::open_in_memory().unwrap();
+        db.dev_follow(crate::dev::presets::vendor("apple").unwrap(), &[], 1)
+            .unwrap();
+        assert!(apply(&mut db, &l).unwrap().changed);
+        let names: Vec<String> = db
+            .dev_vendors()
+            .unwrap()
+            .into_iter()
+            .map(|v| v.name)
+            .collect();
+        assert_eq!(names, ["OpenAI", "Beispiel", "Rust"], "Apple ist weg");
+        let openai = db.dev_vendors().unwrap()[0].id;
+        assert_eq!(db.dev_off(openai).unwrap(), ["codex", "forum"]);
+        assert!(!apply(&mut db, &l).unwrap().changed);
+        let back = SourceList::from_db(&db, &l).unwrap();
+        assert_eq!(back.plain(), l.plain());
+        assert_eq!(back.dev[1].format, "changelog");
+        // Ein Kanal wieder an: geht als Änderung durch.
+        let mut on = l.clone();
+        on.dev[0].off = vec!["forum".into()];
+        assert!(apply(&mut db, &on).unwrap().changed);
+        assert_eq!(db.dev_off(openai).unwrap(), ["forum"]);
     }
 
     #[test]

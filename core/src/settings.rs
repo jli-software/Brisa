@@ -187,6 +187,8 @@ pub struct Settings {
     pub github: GithubSettings,
     /// The Status area (stage 26).
     pub status: StatusSettings,
+    /// The Entwickler area (stage 27).
+    pub dev: DevSettings,
     /// The ticker (stage 26): watch words (synced), its interval (per
     /// device).
     pub ticker: TickerSettings,
@@ -208,6 +210,21 @@ pub struct StatusSettings {
 impl Default for StatusSettings {
     fn default() -> Self {
         StatusSettings { show: true }
+    }
+}
+
+/// The Entwickler area (stage 27). Its makers are in the database and go
+/// through the sync folder's `quellen.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevSettings {
+    /// The area in the sidebar (default on).
+    pub show: bool,
+}
+
+impl Default for DevSettings {
+    fn default() -> Self {
+        DevSettings { show: true }
     }
 }
 
@@ -1040,6 +1057,11 @@ pub fn to_toml(settings: &Settings) -> String {
         let mut status = toml::Table::new();
         status.insert("show".into(), false.into());
         root.insert("status".into(), toml::Value::Table(status));
+    }
+    if !settings.dev.show {
+        let mut dev = toml::Table::new();
+        dev.insert("show".into(), false.into());
+        root.insert("dev".into(), toml::Value::Table(dev));
     }
     let mut ticker = toml::Table::new();
     if settings.ticker.interval_min != DEFAULT_TICKER_MIN {

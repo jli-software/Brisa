@@ -485,6 +485,9 @@ pub enum TaskKind {
     /// GitHub: significance 1–3, a title and „Was ist neu“ for a few
     /// versions of followed projects.
     GithubReleases,
+    /// Entwickler (stage 27): a grade and a short title for changelog
+    /// entries the code could not grade (`crate::dev::ai`).
+    DevEntries,
 }
 
 /// One request to the AI. Only `system` and `user` (and the schema of
