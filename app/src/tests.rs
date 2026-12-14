@@ -1619,6 +1619,7 @@ mod browse;
 mod card;
 mod codex;
 mod colors;
+mod dev;
 mod github;
 mod language;
 mod prefs;

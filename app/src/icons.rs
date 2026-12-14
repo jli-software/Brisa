@@ -190,6 +190,7 @@ phosphor! {
     Pulse => "pulse",
     Broadcast => "broadcast",
     BellSlash => "bell-slash",
+    Hourglass => "hourglass",
 }
 
 impl Ph {

@@ -46,7 +46,9 @@
 //! Stage 28: `BRISA_SHOT_COLORS=1` fills invented articles and projects
 //! with colors (`=1`–`5`: opens that color's wall, `=umbenennen`: the red
 //! wall renaming its color); with `BRISA_SHOT_MENU=x,y` on a tile the
-//! menu's row of colors.
+//! menu's row of colors. Stage 27:
+//! `BRISA_SHOT_DEV=aenderungen|liste|karte|fristen|hersteller` opens the
+//! Entwickler area, filled with invented makers first.
 //! Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
@@ -255,6 +257,34 @@ pub fn after_open(
                             if let Some(id) = id {
                                 this.health_choose(id, cx);
                             }
+                        }
+                    })
+                })?;
+            }
+            if let Ok(what) = std::env::var("BRISA_SHOT_DEV") {
+                cx.update_window(window, |_, window, cx| {
+                    brisa.update(cx, |this, cx| {
+                        if let Some(db) = &mut this.db
+                            && let Err(e) = fill_dev(db, brisa_core::now())
+                        {
+                            eprintln!("Entwickler-Demo: {e}");
+                        }
+                        this.open_dev(window, cx);
+                        use crate::dev::Tab;
+                        match what.as_str() {
+                            "fristen" => this.dev_set_tab(Tab::Deadlines, cx),
+                            "hersteller" => this.dev_set_tab(Tab::Vendors, cx),
+                            _ => this.dev_set_tab(Tab::Changes, cx),
+                        }
+                        let first = this.dev.as_ref().and_then(|d| {
+                            let v = d.vendors.first()?;
+                            let item = d.items.iter().find(|i| i.vendor_id == v.id)?;
+                            Some((v.id, item.id))
+                        });
+                        match (what.as_str(), first) {
+                            ("liste", Some((vendor, _))) => this.dev_show_vendor(Some(vendor), cx),
+                            ("karte", Some((_, item))) => this.dev_open_card(item, cx),
+                            _ => {}
                         }
                     })
                 })?;
@@ -920,5 +950,332 @@ fn fill_colors(db: &mut brisa_core::db::Db, now: i64) -> Result<(), String> {
     }
     db.set_color_name(Color::Blue, "Ausprobieren", now)
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// One invented entry: hours ago (or days until its deadline), page key,
+/// grade, title, text, tags, replacement.
+type DemoEntry<'a> = (
+    i64,
+    &'a str,
+    Option<brisa_core::dev::Grade>,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+);
+
+/// Invented makers for the Entwickler pictures (once per database): no
+/// real company, nothing they did not do.
+fn fill_dev(db: &mut brisa_core::db::Db, now: i64) -> Result<(), String> {
+    use brisa_core::dev::{Entry, Format, Grade, key_of};
+    let err = |e: brisa_core::db::DbError| e.to_string();
+    if !db.dev_vendors().map_err(err)?.is_empty() {
+        return Ok(());
+    }
+    let (b, n, m) = (Some(Grade::Breaking), Some(Grade::New), Some(Grade::Minor));
+    /// Maker, its pages (key, name, kind), its entries; a deadline has a
+    /// negative first number: in that many days.
+    type Maker<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str, Format)],
+        Vec<DemoEntry<'a>>,
+    );
+    let makers: Vec<Maker> = vec![
+        (
+            "Nordlicht",
+            &[
+                ("api", "API-Changelog", Format::Changelog),
+                ("dep", "Abschaltungen", Format::Deprecations),
+            ],
+            vec![
+                (
+                    2,
+                    "api",
+                    b,
+                    "The legacy completions endpoint is removed on January 20",
+                    "Requests to /v1/legacy-completions return 410 from January 20, 2027. Move to the responses endpoint; the migration guide lists the changed fields.",
+                    "Update · API: legacy-completions",
+                    "",
+                ),
+                (
+                    26,
+                    "api",
+                    n,
+                    "Streaming tool calls are now available in the responses endpoint",
+                    "Tool calls stream as they are generated, so clients can start work before the answer is complete.",
+                    "Feature · API: responses",
+                    "",
+                ),
+                (
+                    50,
+                    "api",
+                    m,
+                    "Fixed rounding of token counts in usage reports",
+                    "Usage reports rounded cached tokens down; they are exact now.",
+                    "Fix",
+                    "",
+                ),
+                (
+                    120,
+                    "api",
+                    n,
+                    "Batch jobs can now run for up to 48 hours",
+                    "The limit was 24 hours.",
+                    "Feature · Batch",
+                    "",
+                ),
+                (
+                    -5,
+                    "dep",
+                    None,
+                    "nordlicht-2-mini",
+                    "",
+                    "deprecation",
+                    "nordlicht-3-mini",
+                ),
+                (
+                    -23,
+                    "dep",
+                    None,
+                    "/v1/embeddings-classic",
+                    "",
+                    "deprecation",
+                    "/v1/embeddings",
+                ),
+            ],
+        ),
+        (
+            "Kieselstein",
+            &[
+                ("notes", "Release Notes", Format::Feed),
+                ("sdk", "SDK Python", Format::Releases),
+                ("dep", "Abschaltungen", Format::Deprecations),
+            ],
+            vec![
+                (
+                    6,
+                    "sdk",
+                    b,
+                    "v4.0.0",
+                    "Drops Python 3.9. The client is now async by default; the old sync client stays as kieselstein.SyncClient.",
+                    "",
+                    "",
+                ),
+                (
+                    30,
+                    "notes",
+                    n,
+                    "Prompt caching for long system prompts",
+                    "Prompts over 4,000 tokens are cached for five minutes. Cached reads cost a tenth.",
+                    "",
+                    "",
+                ),
+                (
+                    75,
+                    "sdk",
+                    m,
+                    "v3.9.2",
+                    "Retries on connection resets.",
+                    "",
+                    "",
+                ),
+                (
+                    -64,
+                    "dep",
+                    None,
+                    "kiesel-vision-1",
+                    "",
+                    "deprecation",
+                    "kiesel-vision-2",
+                ),
+            ],
+        ),
+        (
+            "Wolkenwerk",
+            &[("changelog", "Changelog", Format::Changelog)],
+            vec![
+                (
+                    3,
+                    "changelog",
+                    n,
+                    "Webhooks can now be signed with Ed25519",
+                    "Choose the signature per endpoint; HMAC stays the default.",
+                    "Feature",
+                    "",
+                ),
+                (
+                    28,
+                    "changelog",
+                    m,
+                    "The dashboard shows usage per project",
+                    "",
+                    "Update",
+                    "",
+                ),
+                (
+                    98,
+                    "changelog",
+                    n,
+                    "The artifacts API is generally available",
+                    "No more preview header needed.",
+                    "Feature",
+                    "",
+                ),
+            ],
+        ),
+        (
+            "Fjord",
+            &[("blog", "Changelog", Format::Feed)],
+            vec![
+                (
+                    20,
+                    "blog",
+                    b,
+                    "Personal access tokens without expiry stop working on March 1",
+                    "Tokens created without an expiry date are revoked on March 1, 2027. Create new tokens with an expiry before then.",
+                    "",
+                    "",
+                ),
+                (
+                    44,
+                    "blog",
+                    n,
+                    "The package firewall now supports Python packages",
+                    "",
+                    "",
+                    "",
+                ),
+                (
+                    150,
+                    "blog",
+                    m,
+                    "The status page has a new address",
+                    "",
+                    "",
+                    "",
+                ),
+            ],
+        ),
+        (
+            "Ostwind",
+            &[
+                ("cli", "Ostwind CLI", Format::Releases),
+                ("dep", "Abschaltungen", Format::Deprecations),
+            ],
+            vec![
+                (
+                    8,
+                    "cli",
+                    m,
+                    "v2.1.347",
+                    "Fixes the progress bar on narrow terminals.",
+                    "",
+                    "",
+                ),
+                (
+                    52,
+                    "cli",
+                    n,
+                    "v2.2.0",
+                    "New command: ostwind diff. Shows what a deploy would change.",
+                    "",
+                    "",
+                ),
+                (
+                    -12,
+                    "dep",
+                    None,
+                    "Ostwind CLI 1.x",
+                    "",
+                    "deprecation",
+                    "Ostwind CLI 2",
+                ),
+            ],
+        ),
+        (
+            "Murmel",
+            &[("blog", "Blog", Format::Feed)],
+            vec![
+                (
+                    70,
+                    "blog",
+                    n,
+                    "Murmel 1.100 is out",
+                    "Faster builds and a smaller standard library.",
+                    "",
+                    "",
+                ),
+                (
+                    210,
+                    "blog",
+                    None,
+                    "Rückblick auf die Umfrage 2026",
+                    "",
+                    "",
+                    "",
+                ),
+            ],
+        ),
+    ];
+    for (name, pages, entries) in &makers {
+        let base = format!("https://{}.example", name.to_lowercase());
+        let first = &pages[0];
+        let id = db
+            .dev_follow_site(&format!("{base}/{}", first.0), name, first.2, now)
+            .map_err(err)?;
+        for (key, page, format) in &pages[1..] {
+            db.dev_add_page(id, key, page, &format!("{base}/{key}"), *format)
+                .map_err(err)?;
+        }
+        let channels = db.dev_channels().map_err(err)?;
+        for (ix, (key, page, _)) in pages.iter().enumerate() {
+            let key = if ix == 0 {
+                brisa_core::dev::presets::CUSTOM_CHANNEL
+            } else {
+                key
+            };
+            let Some(channel) = channels.iter().find(|c| c.vendor_id == id && c.key == key) else {
+                continue;
+            };
+            let page_key = pages[ix].0;
+            let list: Vec<(Entry, Option<Grade>)> = entries
+                .iter()
+                .filter(|e| e.1 == page_key)
+                .map(|(hours, _, grade, title, text, tags, repl)| {
+                    let (at, due) = if *hours < 0 {
+                        (
+                            None,
+                            Some(brisa_core::dev::noon(brisa_core::dev::day_of(
+                                now - hours * 86_400,
+                            ))),
+                        )
+                    } else {
+                        (Some(now - hours * 3_600), None)
+                    };
+                    let entry = Entry {
+                        key: key_of(&[title]),
+                        at,
+                        title: title.to_string(),
+                        text: text.to_string(),
+                        tags: tags.to_string(),
+                        url: Some(format!("{base}/{page_key}#{}", key_of(&[title]))),
+                        due,
+                        replacement: repl.to_string(),
+                        derived_title: false,
+                    };
+                    let grade = if due.is_some() {
+                        Some(Grade::Breaking)
+                    } else {
+                        *grade
+                    };
+                    (entry, grade)
+                })
+                .collect();
+            let _ = page;
+            db.dev_store(channel, &list, now, now + 3_600)
+                .map_err(err)?;
+        }
+    }
     Ok(())
 }

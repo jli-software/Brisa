@@ -1534,7 +1534,8 @@ impl Brisa {
                 filter == Filter::Mine
                     && !self.github_open()
                     && !self.health_open()
-                    && !self.colors_open(),
+                    && !self.colors_open()
+                    && !self.dev_open(),
                 Box::new(|this, _, cx| this.select_filter(Filter::Mine, cx)),
                 cx,
             )
@@ -1549,14 +1550,15 @@ impl Brisa {
                     filter == Filter::Important
                         && !self.github_open()
                         && !self.health_open()
-                        && !self.colors_open(),
+                        && !self.colors_open()
+                        && !self.dev_open(),
                     Box::new(|this, _, cx| this.select_filter(Filter::Important, cx)),
                     cx,
                 )
                 .into_any_element(),
             );
         }
-        if self.settings.status.show || self.settings.github.show {
+        if self.settings.status.show || self.settings.dev.show || self.settings.github.show {
             top.push(div().h(px(10.)).into_any_element());
         }
         if self.settings.status.show {
@@ -1586,6 +1588,35 @@ impl Brisa {
                                 .size(px(8.))
                                 .rounded_full()
                                 .bg(cx.theme().primary),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        if self.settings.dev.show {
+            let open = self.dev_open();
+            let color = if self.dev_unseen > 0 { danger } else { muted };
+            top.push(
+                div()
+                    .relative()
+                    .child(button(
+                        "nav-dev",
+                        Icon::new(Ph::Code.when_on(open)).text_color(color),
+                        crate::dev::rail_tip(self.dev_unseen),
+                        open,
+                        Box::new(|this, window, cx| this.open_dev(window, cx)),
+                        cx,
+                    ))
+                    .when(self.dev_unseen > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "nav-dev-dot".into())
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(4.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(cx.theme().danger),
                         )
                     })
                     .into_any_element(),

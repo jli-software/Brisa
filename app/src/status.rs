@@ -172,6 +172,7 @@ impl Brisa {
     pub(crate) fn leave_health(&mut self) {
         self.health_open = false;
         self.leave_colors();
+        self.leave_dev();
     }
 
     fn health_count(&self) -> usize {
@@ -408,7 +409,7 @@ impl Brisa {
     }
 
     /// Notifications for `news` under the user's thresholds.
-    fn notify_news(&mut self, news: &[News], cx: &mut Context<Self>) {
+    pub(crate) fn notify_news(&mut self, news: &[News], cx: &mut Context<Self>) {
         let notes = notify::notes(&self.settings.notify, news);
         if notes.is_empty() {
             return;
@@ -418,6 +419,12 @@ impl Brisa {
 
     /// A click on a notification: Brisa to the front, the Status area.
     pub(crate) fn open_from_note(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if tag.starts_with("dev:") {
+            self.dev_pending = true;
+            cx.activate(true);
+            cx.notify();
+            return;
+        }
         self.health_pending = Some(if tag.starts_with("status:") {
             Tab::Overview
         } else {
@@ -1102,6 +1109,7 @@ impl Brisa {
                 (Ph::Pulse, level_color(level, cx))
             }
             Source::Ticker => (Ph::Broadcast, primary),
+            Source::Developer => (Ph::Code, primary),
             Source::Watch => (Ph::MagnifyingGlass, warning),
             Source::Articles => (Ph::Star, warning),
         };

@@ -444,6 +444,15 @@ pub struct Brisa {
     pub(crate) color_rename: Option<(Entity<InputState>, Subscription)>,
     /// The tile under the pointer.
     pub(crate) color_hover: Option<brisa_core::marks::Item>,
+    /// The Entwickler area (stage 27), made when opened.
+    pub(crate) dev: Option<crate::dev::DevState>,
+    pub(crate) dev_open: bool,
+    /// Breaking entries since the area was looked at.
+    pub(crate) dev_unseen: usize,
+    pub(crate) dev_working: bool,
+    pub(crate) dev_task: Option<Task<()>>,
+    /// A notification of it was clicked: open it at the next frame.
+    pub(crate) dev_pending: bool,
 }
 
 impl Brisa {
@@ -634,6 +643,12 @@ impl Brisa {
             color_scroll: ScrollHandle::new(),
             color_rename: None,
             color_hover: None,
+            dev: None,
+            dev_open: false,
+            dev_unseen: 0,
+            dev_working: false,
+            dev_task: None,
+            dev_pending: false,
         };
         this.reload();
         this.reload_colors();
@@ -642,6 +657,9 @@ impl Brisa {
             this.github_count();
         }
         this.health_summary();
+        // Channels added to the presets reach makers followed earlier.
+        this.dev_refresh_presets();
+        this.dev_summary();
         // A click on a notification brings Brisa and its Status area.
         let weak = cx.entity().downgrade();
         cx.on_system_notification_response(move |response, cx| {
@@ -758,6 +776,7 @@ impl Brisa {
     pub(crate) fn refresh_due(&mut self, cx: &mut Context<Self>) {
         self.start_refresh(true, cx);
         self.health_tick(false, cx);
+        self.dev_tick(false, cx);
     }
 
     /// A refresh nobody asked for, of all sources (tests: the automatic
@@ -1041,6 +1060,9 @@ impl Brisa {
         self.settings = settings;
         if !self.settings.github.show {
             self.leave_github();
+        }
+        if !self.settings.dev.show {
+            self.leave_dev();
         }
         // Areas of „Stöbern“ shown or hidden.
         self.github_reload();
@@ -1572,7 +1594,9 @@ impl Brisa {
             self.mix_panel = None;
             window.focus(&self.focus, cx);
             cx.notify();
-        } else if (self.github_open() || self.colors_open()) && self.github_close_card(cx) {
+        } else if ((self.github_open() || self.colors_open()) && self.github_close_card(cx))
+            || (self.dev_open() && self.dev_close_card(cx))
+        {
         } else if self.reader_open && self.layout() != crate::start::Layout::List {
             self.close_card(cx);
         } else {
@@ -1725,7 +1749,8 @@ impl Brisa {
         let active = self.filter == filter
             && !self.github_open()
             && !self.health_open()
-            && !self.colors_open();
+            && !self.colors_open()
+            && !self.dev_open();
         let warning_id = ElementId::from(SharedString::from(format!("{id}-warning")));
         div()
             .id(SharedString::from(id.clone()))
@@ -2016,11 +2041,14 @@ impl Brisa {
                 );
             }
         }
-        if self.settings.status.show || self.settings.github.show {
+        if self.settings.status.show || self.settings.dev.show || self.settings.github.show {
             items.push(div().h(px(8.)).into_any_element());
         }
         if self.settings.status.show {
             items.push(self.health_nav_item(cx));
+        }
+        if self.settings.dev.show {
+            items.push(self.dev_nav_item(cx));
         }
         if self.settings.github.show {
             items.push(self.github_nav_item(cx));
@@ -3520,12 +3548,18 @@ fn ai_step(
         // (stage 24; nothing to do unless the area was opened or a project
         // is followed).
         let github = brisa_core::github::ai::step(&mut db, &*provider, settings, now)?;
+        // Then the unclear entries of Entwickler (stage 27).
+        let dev = if github.more || github.stop.is_some() {
+            work::StepReport::default()
+        } else {
+            brisa_core::dev::ai::step(&mut db, &*provider, settings, now)?
+        };
         Ok(work::StepReport {
-            requests: report.requests + github.requests,
-            saved: report.saved + github.saved,
-            refused: report.refused + github.refused,
-            more: github.more,
-            stop: github.stop,
+            requests: report.requests + github.requests + dev.requests,
+            saved: report.saved + github.saved + dev.saved,
+            refused: report.refused + github.refused + dev.refused,
+            more: github.more || dev.more,
+            stop: github.stop.or(dev.stop),
         })
     });
     (Some(provider), result)
@@ -3973,11 +4007,17 @@ impl Render for Brisa {
             self.render_rail(cx)
         };
         self.health_take_pending(window, cx);
+        if std::mem::take(&mut self.dev_pending) {
+            self.open_dev(window, cx);
+        }
         let github = self.github_open();
         let health = self.health_open();
         let colors = self.colors_open();
+        let dev = self.dev_open();
         let top = if colors {
             self.render_colors_top(cx)
+        } else if dev {
+            self.render_dev_top(cx)
         } else if health {
             self.render_health_top(cx)
         } else if github {
@@ -3987,6 +4027,8 @@ impl Render for Brisa {
         };
         let main: Vec<AnyElement> = if colors {
             vec![self.render_colors(cx)]
+        } else if dev {
+            vec![self.render_dev(cx)]
         } else if health {
             vec![self.render_health(cx)]
         } else if github {

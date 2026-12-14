@@ -177,6 +177,7 @@ pub struct SettingsView {
     github_error: Option<SharedString>,
     /// „Status-Bereich anzeigen“ (stage 26).
     status_show: bool,
+    dev_show: bool,
     /// Minutes between two fetches of a ticker source (this device).
     ticker_min: u32,
     /// Watch words, one per line (synced).
@@ -444,6 +445,7 @@ impl SettingsView {
         });
         Self {
             status_show: settings.status.show,
+            dev_show: settings.dev.show,
             ticker_min: settings.ticker.minutes(),
             watch,
             notify: settings.notify.clone(),
@@ -612,6 +614,7 @@ impl SettingsView {
         settings.update = self.update.clone();
         settings.github.show = self.github_show;
         settings.status.show = self.status_show;
+        settings.dev.show = self.dev_show;
         settings.ticker.interval_min = self.ticker_min;
         settings.ticker.watch = brisa_core::ticker::clean_words(&AiSettings::parse_products(
             &self.watch.read(cx).value(),
@@ -1551,6 +1554,12 @@ impl SettingsView {
                 this.status_show = *on;
                 cx.notify();
             }));
+        let dev_show = Switch::new("settings-dev-show")
+            .checked(self.dev_show)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.dev_show = *on;
+                cx.notify();
+            }));
         let now = self.ticker_min;
         let paces = brisa_core::settings::TICKER_CHOICES.map(|min| {
             div()
@@ -1576,6 +1585,15 @@ impl SettingsView {
                         div()
                             .debug_selector(|| "settings-status-show".into())
                             .child(show),
+                    ),
+                ),
+            )
+            .child(
+                group(Ph::Code, t!("dev.title")).line(
+                    line(t!("dev.show")).sub(t!("dev.show_hint")).control(
+                        div()
+                            .debug_selector(|| "settings-dev-show".into())
+                            .child(dev_show),
                     ),
                 ),
             )
