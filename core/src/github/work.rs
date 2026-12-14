@@ -6,6 +6,7 @@
 //! Nothing runs before the user opens the GitHub area (Start must not get
 //! slower); followed projects are checked with the normal refresh.
 
+use super::browse::{self, Area};
 use super::release::{self, Release};
 use super::{Period, page, rate, search, trending};
 use crate::db::Db;
@@ -28,6 +29,12 @@ pub struct Report {
     pub offline: bool,
     /// GitHub said „too many“: Brisa waits until then.
     pub paused_until: Option<i64>,
+    /// „Stöbern“: the next search may go at this time (10 a minute); call
+    /// [`browse_step`] again then.
+    pub wait_until: Option<i64>,
+    /// „Stöbern“: the search said „too many“ and waits until then (pages
+    /// and pictures go on).
+    pub search_paused_until: Option<i64>,
 }
 
 fn fail(e: rusqlite::Error) -> String {
@@ -111,10 +118,81 @@ pub fn refresh_list(
     Ok(report)
 }
 
+/// One search of „Stöbern“ if one is due: the topics of `prefer` first,
+/// never two within `gap` seconds ([`browse::SEARCH_GAP`]; then
+/// `wait_until` says when), nothing while the search is paused.
+pub fn browse_step(
+    db: &mut Db,
+    fetch: &FetchFn,
+    now: i64,
+    prefer: Option<Area>,
+    gap: i64,
+) -> Result<Report, String> {
+    let mut report = Report::default();
+    if let Some(until) = db
+        .gh_browse_paused_until()
+        .map_err(fail)?
+        .filter(|u| *u > now)
+    {
+        report.search_paused_until = Some(until);
+        return Ok(report);
+    }
+    let Some((area, topic)) = db.gh_browse_next(now, prefer).map_err(fail)? else {
+        return Ok(report);
+    };
+    if let Some(last) = db.gh_browse_last_asked().map_err(fail)?
+        && last <= now
+        && now < last + gap
+    {
+        report.wait_until = Some(last + gap);
+        report.more = true;
+        return Ok(report);
+    }
+    match fetch(&browse::url(topic, now), Kind::Github) {
+        Ok(answer) => match browse::parse(&answer.body) {
+            Ok(found) => {
+                db.gh_store_found(topic, area, &found, now).map_err(fail)?;
+                report.changed = true;
+            }
+            Err(_) => db.gh_browse_failed(topic, now).map_err(fail)?,
+        },
+        Err(e) => {
+            if let Some(until) = rate::pause_until(&e, now) {
+                db.gh_browse_pause(until).map_err(fail)?;
+                db.gh_browse_failed(topic, now).map_err(fail)?;
+                report.search_paused_until = Some(until);
+                return Ok(report);
+            }
+            if crate::fetch::is_offline(&e) {
+                report.offline = true;
+                return Ok(report);
+            }
+            db.gh_browse_failed(topic, now).map_err(fail)?;
+        }
+    }
+    report.more = db.gh_browse_next(now, prefer).map_err(fail)?.is_some();
+    if report.more {
+        report.wait_until = Some(now + gap);
+    }
+    Ok(report)
+}
+
 /// One round of details for projects in lists and followed ones: pages
 /// (description, pictures), then newest versions and downloads, then
 /// pictures.
 pub fn step(db: &mut Db, fetch: &FetchFn, cache: &Cache, now: i64) -> Result<Report, String> {
+    step_for(db, fetch, cache, now, None)
+}
+
+/// Like [`step`], the projects of the area `prefer` of „Stöbern“ before
+/// the other areas.
+pub fn step_for(
+    db: &mut Db,
+    fetch: &FetchFn,
+    cache: &Cache,
+    now: i64,
+    prefer: Option<Area>,
+) -> Result<Report, String> {
     let mut report = Report::default();
     if let Some(until) = paused(db, now)? {
         report.paused_until = Some(until);
@@ -124,7 +202,7 @@ pub fn step(db: &mut Db, fetch: &FetchFn, cache: &Cache, now: i64) -> Result<Rep
     // 1. Details, in the order of the wall (followed ones first): the
     // page and the newest version with its downloads, each when due.
     let jobs = db
-        .gh_detail_jobs(now, rate::PAGE_EVERY, rate::ASSETS_EVERY, PER_STEP)
+        .gh_detail_jobs(now, rate::PAGE_EVERY, rate::ASSETS_EVERY, PER_STEP, prefer)
         .map_err(fail)?;
     if !jobs.is_empty() {
         let fetched = crate::parallel_n(&jobs, PARALLEL, |job| {

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::list::{CategoryEntry, GithubEntry, SourceEntry, SourceList};
+use super::list::{CategoryEntry, GithubEntry, SavedEntry, SourceEntry, SourceList};
 
 /// A settings table flattened: key path → value (tables split up, arrays
 /// whole).
@@ -377,7 +377,49 @@ pub fn merge_sources(
         })
         .collect();
     let github = merge_github(base, local, remote, prefer_local, winner, &mut notes);
-    (SourceList { categories, github }, notes)
+    let saved = merge_saved(base, local, remote);
+    // Lists of later versions: the newer side's.
+    let extra = if prefer_local {
+        local.extra.clone()
+    } else {
+        remote.extra.clone()
+    };
+    (
+        SourceList {
+            categories,
+            github,
+            saved,
+            extra,
+        },
+        notes,
+    )
+}
+
+/// Saved GitHub projects (stage 25): saved on either side stays, removed
+/// on one side and still there unchanged on the other goes.
+fn merge_saved(base: &SourceList, local: &SourceList, remote: &SourceList) -> Vec<SavedEntry> {
+    let find = |list: &SourceList, key: &str| -> Option<SavedEntry> {
+        list.saved
+            .iter()
+            .find(|s| s.repo.to_lowercase() == key)
+            .cloned()
+    };
+    let mut order: Vec<String> = Vec::new();
+    for s in local.saved.iter().chain(&remote.saved).chain(&base.saved) {
+        let key = s.repo.to_lowercase();
+        if !order.contains(&key) {
+            order.push(key);
+        }
+    }
+    let mut out = Vec::new();
+    for key in order {
+        let (b, l, r) = (find(base, &key), find(local, &key), find(remote, &key));
+        let here = |s: &Option<SavedEntry>| s.as_ref().map(|_| ());
+        if keep(here(&b).as_ref(), here(&l).as_ref(), here(&r).as_ref()) {
+            out.push(l.or(r).expect("kept: one side has it"));
+        }
+    }
+    out
 }
 
 /// Followed GitHub projects (stage 24): added on either side stays, gone
@@ -445,6 +487,8 @@ mod tests {
     fn l(cats: &[(&str, &[(&str, &str)])]) -> SourceList {
         SourceList {
             github: Vec::new(),
+            saved: Vec::new(),
+            extra: Default::default(),
             categories: cats
                 .iter()
                 .map(|(name, sources)| CategoryEntry {
@@ -525,10 +569,44 @@ mod tests {
     }
 
     #[test]
+    fn gemerkte_zusammenfuehren() {
+        let s = |names: &[&str]| SourceList {
+            saved: names
+                .iter()
+                .map(|n| SavedEntry {
+                    repo: n.to_string(),
+                    extra: Default::default(),
+                })
+                .collect(),
+            ..SourceList::default()
+        };
+        let base = s(&["a/a", "b/b", "c/c"]);
+        // Hier „b“ entfernt und „d“ gemerkt, dort „c“ entfernt und „e“ gemerkt.
+        let local = s(&["a/a", "c/c", "d/d"]);
+        let remote = s(&["a/a", "B/b", "e/e"]);
+        let (m, notes) = merge_sources(&base, &local, &remote, true);
+        let names: Vec<&str> = m.saved.iter().map(|s| s.repo.as_str()).collect();
+        assert_eq!(names, ["a/a", "d/d", "e/e"]);
+        assert!(notes.is_empty());
+        // Beide merken dasselbe neu: einmal.
+        let (m, _) = merge_sources(&s(&[]), &s(&["x/x"]), &s(&["X/x"]), false);
+        assert_eq!(m.saved.len(), 1);
+        // Eine künftige Liste der neueren Seite bleibt.
+        let mut newer = s(&[]);
+        newer
+            .extra
+            .insert("kuenftig".into(), toml::Value::Boolean(true));
+        let (m, _) = merge_sources(&s(&[]), &s(&[]), &newer, false);
+        assert!(m.extra.contains_key("kuenftig"));
+    }
+
+    #[test]
     fn github_projekte_zusammenfuehren() {
         use crate::github::Level;
         let g = |entries: &[(&str, Level)]| SourceList {
             categories: Vec::new(),
+            saved: Vec::new(),
+            extra: Default::default(),
             github: entries
                 .iter()
                 .map(|(repo, level)| GithubEntry {

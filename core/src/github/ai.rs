@@ -11,6 +11,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::browse::Area;
 use super::store::{ReleaseJob, RepoJob};
 use crate::ai::work::{StepReport, Stop};
 use crate::ai::{AiError, Answer, Provider, Style, Task, TaskKind};
@@ -42,9 +43,13 @@ pub fn repos_schema() -> Value {
                     "properties": {
                         "id": { "type": "integer" },
                         "short_de": { "type": "string" },
-                        "about_de": { "type": "string" }
+                        "about_de": { "type": "string" },
+                        "area": {
+                            "type": "string",
+                            "enum": Area::ALL.map(Area::key)
+                        }
                     },
-                    "required": ["id", "short_de", "about_de"],
+                    "required": ["id", "short_de", "about_de", "area"],
                     "additionalProperties": false
                 }
             }
@@ -94,6 +99,11 @@ dem Projekt macht (z. B. „Dateien im eigenen Netz teilen, ohne Cloud“). Kein
 Anfang, keine Werbung, keine Anführungszeichen.
 - about_de: höchstens zwei kurze Sätze in der Zielsprache, höchstens 40 Wörter: was es ist \
 und für wen. Nur was die Beschreibung hergibt, nichts erfinden.
+- area: der Bereich, der am besten passt: agents (KI-Agenten, Assistenten, die selbst \
+handeln), skills (Skills, Plugins und MCP-Server für KI-Agenten), frameworks (Frameworks, \
+Bibliotheken, KI-Modelle, Training, Inferenz), tools (Werkzeuge für Entwickler und die \
+Kommandozeile), selfhosted (Dienste für den eigenen Server), apps (Programme und Apps für \
+Desktop oder Handy).
 
 Versionen (releases): eine neue Version eines Projekts, das der Leser verfolgt. Er will nur \
 wichtige Versionen sehen, keine kleinen Korrekturen.
@@ -117,6 +127,10 @@ with the project (e.g. \"Share files on your own network, no cloud\"). No projec
 front, no advertising, no quotes.
 - about_de: at most two short sentences in the target language, at most 40 words: what it \
 is and who it is for. Only what the description says, invent nothing.
+- area: the area that fits best: agents (AI agents, assistants that act on their own), \
+skills (skills, plugins and MCP servers for AI agents), frameworks (frameworks, libraries, \
+AI models, training, inference), tools (tools for developers and the command line), \
+selfhosted (services for one's own server), apps (programs and apps for desktop or phone).
 
 Versions (releases): a new version of a project the reader follows. They only want to see \
 important versions, no small fixes.
@@ -196,6 +210,19 @@ struct RepoItem {
     id: i64,
     short_de: String,
     about_de: String,
+    #[serde(default)]
+    area: String,
+}
+
+/// A checked project answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoAi {
+    /// Position in the request.
+    pub pos: usize,
+    pub short: String,
+    pub about: String,
+    /// `None`: no known area.
+    pub area: Option<Area>,
 }
 
 #[derive(Deserialize)]
@@ -218,21 +245,20 @@ fn tidy(text: &str, chars: usize) -> String {
     crate::ai::prompt::shorten(line, chars)
 }
 
-/// Checked project answers: (position, short title, about).
-pub fn check_repos(text: &str, count: usize) -> Result<Vec<(usize, String, String)>, String> {
+/// Checked project answers.
+pub fn check_repos(text: &str, count: usize) -> Result<Vec<RepoAi>, String> {
     let answer: RepoAnswer = serde_json::from_str(text).map_err(|e| e.to_string())?;
     Ok(answer
         .repos
         .into_iter()
         .filter(|r| r.id >= 0 && (r.id as usize) < count)
-        .map(|r| {
-            (
-                r.id as usize,
-                tidy(&r.short_de, SHORT_CHARS),
-                tidy(&r.about_de, TEXT_CHARS),
-            )
+        .map(|r| RepoAi {
+            pos: r.id as usize,
+            short: tidy(&r.short_de, SHORT_CHARS),
+            about: tidy(&r.about_de, TEXT_CHARS),
+            area: Area::from_key(&r.area),
         })
-        .filter(|(_, short, _)| !short.is_empty())
+        .filter(|r| !r.short.is_empty())
         .collect())
 }
 
@@ -303,9 +329,9 @@ pub fn step(
         };
         let checked = check_repos(&text, repos.len()).unwrap_or_default();
         for (i, repo) in repos.iter().enumerate() {
-            match checked.iter().find(|(id, _, _)| *id == i) {
-                Some((_, short, about)) => {
-                    db.gh_store_repo_ai(&repo.name, short, about)
+            match checked.iter().find(|r| r.pos == i) {
+                Some(r) => {
+                    db.gh_store_repo_ai(&repo.name, &r.short, &r.about, r.area)
                         .map_err(fail)?;
                     report.saved += 1;
                 }
@@ -425,7 +451,13 @@ pub fn fake_repos(user: &str, german: bool) -> String {
             } else {
                 format!("A project from GitHub: {description}")
             };
-            json!({ "id": id, "short_de": short, "about_de": about })
+            let topics: Vec<String> = between(&inner, "topics")
+                .split(", ")
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect();
+            let area = super::browse::area_of(&topics, &description, &name).unwrap_or(Area::Tools);
+            json!({ "id": id, "short_de": short, "about_de": about, "area": area.key() })
         })
         .collect();
     json!({ "repos": repos }).to_string()

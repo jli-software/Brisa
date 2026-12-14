@@ -14,7 +14,7 @@ with the JavaScript framework of the same name.
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
 - In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own radar (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
-- **GitHub**: discover the projects of the day, week or month as a wall of their own pictures, and follow projects you use – Brisa shows their important versions only, with what is new in your language
+- **GitHub**: discover the projects of the day, week or month as a wall of their own pictures, browse hundreds of fresh projects by area (AI agents, skills and MCP, frameworks, tools, self-hosted, apps), save what interests you, and follow projects you use – Brisa shows their important versions only, with what is new in your language
 - Microsoft 365 Service Health and Message Center
 
 Status: **0.18.0** – runs on Windows, Linux (x86_64, aarch64) and macOS
@@ -327,7 +327,7 @@ the reading version, cut to at most 6 000 characters and to what fits a
 safe address (8 KB). **Never** your radar („Produkte“, „Firmen“,
 „Brisant“, „Stichwörter“).
 
-## GitHub (Entdecken und Folgen)
+## GitHub (Entdecken, Stöbern, Gemerkt, Folgen)
 
 The GitHub icon in the left rail opens an area of its own; nothing of it
 loads before you open it, so Start stays as fast as before.
@@ -345,6 +345,30 @@ the project as a card: description, stars, language, licence, latest
 version, platforms, „Auf GitHub“, the project's website and „Folgen“. If
 the trending page cannot be read, Brisa quietly shows the week's new
 projects from GitHub's search (50 stars or more) instead.
+
+**Stöbern** (Browse): fresh, popular projects of all kinds – not only
+programs to install – in areas: KI-Agenten · Skills & MCP · Frameworks &
+Modelle · Werkzeuge · Self-hosted · Apps (pills on top, „Alles“ for all).
+Brisa asks GitHub's search for projects created in the last 90 days with
+100 stars or more, one topic at a time (`ai-agents`, `mcp`,
+`agent-skills`, `llm`, `cli`, `self-hosted`, `desktop-app` …), the most
+stars first, and keeps the 60 with the most stars per area. Without a
+GitHub key the search allows 10 questions a minute, so Brisa asks one
+every 7 seconds, each topic at most every 12 hours, and only once you
+opened „Stöbern“ (the first full round takes about two minutes; every
+area has projects after the first six). The area of a project comes from
+its topics, else its description; the AI decides only the unclear ones,
+in the same request as its short title. „Neu mischen“ mixes the wall
+anew – popular projects tend to come first, and a project found later
+slots in without moving the others. Settings → GitHub hides areas.
+
+**Gemerkt** (Saved): the bookmark on every tile (Entdecken, Stöbern) and
+in the card – or `b` with the card open – saves a project. „Gemerkt“
+shows them as a wall, newest first, with a pill per area and its count,
+and „Folgen“ on each tile. Unsaving there leaves the tile in place until
+you leave the tab. Saved projects stay even when they fall out of every
+list, and travel to your other devices in `quellen.toml`
+(`[[github_saved]]`). Settings → GitHub lists them to remove.
 
 **Folgen** (Follow): follow a project from its card, by pasting its
 address (Ctrl+V anywhere offers „Folgen (wichtige Versionen)“) or in the
@@ -365,8 +389,9 @@ versions of one project in a row become one tile. The follow list syncs
 with `quellen.toml`.
 
 Brisa reads GitHub's public pages and release feeds like a browser, one
-project after another, and needs no GitHub account or key. Only the
-search fallback uses GitHub's API; if GitHub asks for a pause, Brisa waits.
+project after another, and needs no GitHub account or key. Only
+„Stöbern“ and the search fallback use GitHub's API; if GitHub asks for a
+pause, Brisa waits (a pause of the search stops only the search).
 
 ## Auf mehreren Geräten (sync folder)
 
@@ -377,7 +402,7 @@ your other devices. Brisa keeps a folder `Brisa/` in it:
 | File | What |
 |------|------|
 | `einstellungen.toml` | every setting that differs from the defaults (theme, fetching, updates, AI profile and styles, budget, „Weiterfragen“) |
-| `quellen.toml` | categories in order, their sources and intervals, followed GitHub projects with their level |
+| `quellen.toml` | categories in order, their sources and intervals, followed GitHub projects with their level, saved GitHub projects; lists of later versions are kept as they are |
 | `gelesen/<device>-YYYY-MM.txt` | read / unread, one file per device and month |
 | `ki/<device>-YYYY-MM.jsonl` | AI rating and reading help: another device takes them instead of paying again |
 | `konflikte/` | merged conflict copies of the cloud client, kept 30 days |
@@ -423,6 +448,7 @@ this device and leaves the files. Without a sync folder nothing changes.
 | o, Enter           | Open in the browser          |
 | t                  | Reading version / original   |
 | a                  | Weiterfragen: ask the default AI app about the article |
+| b                  | GitHub card: save the project or no longer („Gemerkt“) |
 | Ctrl+C (Cmd+C)     | Copy the selected text (select with the mouse, double/triple click for word/paragraph) |
 | Esc                | Clear the selection, close the card |
 | Ctrl+K             | Command palette (every command) |
@@ -441,10 +467,12 @@ On macOS Cmd replaces Ctrl.
   `-- --find <address> …` lists all feeds of a site like „Quelle
   hinzufügen“ (`BRISA_TRACE=1`: every request);
   `-- --into <brisa.db>` fills a test database and loads its images;
-  `-- --github trending | repo <owner/name> … | follow <owner/name> … |
-  fill <brisa.db> [<owner/name> …]` reads GitHub with Brisa's own code
-  (lists, a project page, releases with their levels, or a whole test
-  database with pictures and followed projects).
+  `-- --github trending | browse [<topic> …] | repo <owner/name> … |
+  follow <owner/name> … | fill <brisa.db> [--browse] [--save <owner/name>]
+  [<owner/name> …]` reads GitHub with Brisa's own code (lists, the
+  searches of „Stöbern“ with projects per area and time, a project page,
+  releases with their levels, or a whole test database with pictures,
+  „Stöbern“, saved and followed projects).
 - `cargo run -p brisa --features screenshot` with
   `BRISA_SCREENSHOT=shot.png` renders the window into a PNG without showing
   it (`BRISA_SHOT_OPEN=<n>` opens article n first).
@@ -454,8 +482,9 @@ On macOS Cmd replaces Ctrl.
   `BRISA_SHOT_ASK=1|<target>` (the menu of „Weiterfragen“),
   `BRISA_SHOT_SYNC=<folder>|1` (with `BRISA_SHOT_SETTINGS=allgemein`: the
   section „Sync-Ordner“; a folder is set up, so never a real cloud folder),
-  `BRISA_SHOT_GITHUB=entdecken|folgen|karte|version` (the GitHub area,
-  `BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`),
+  `BRISA_SHOT_GITHUB=entdecken|stoebern|stoebern-karte|gemerkt|folgen|karte|version`
+  (the GitHub area, `BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`,
+  `BRISA_SHOT_GITHUB_AREA=agents|skills|frameworks|tools|selfhosted|apps`),
   `BRISA_SHOT_VIEW=wand|liste|fokus`, `BRISA_SHOT_SIDEBAR=1`,
   `BRISA_SHOT_BUNDLE=<source>` (opens its bundle), `BRISA_SHOT_READER=0`,
   `BRISA_SHOT_MENU=x,y` (right click there: priority of a source),

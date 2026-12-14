@@ -165,7 +165,7 @@ const KEEP_TEST_DATA: &str = "[feeds]\nkeep_days = 0\nfirst_read_days = 0\n\n\
                               [view]\nstart = \"list\"\nsidebar = true\n";
 
 /// `settings.toml` with a profile (Exchange) and `extra` lines in `[ai]`.
-fn write_settings(dir: &Path, extra: &str) {
+pub(super) fn write_settings(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("settings.toml"),
         format!("[ai]\nproducts = [\"Exchange\"]\n{extra}\n{KEEP_TEST_DATA}"),
@@ -1613,6 +1613,7 @@ fn nur_betroffenes_zeigen_klappt_ein(cx: &mut TestAppContext) {
 }
 
 mod ask;
+mod browse;
 mod card;
 mod codex;
 mod github;

@@ -52,7 +52,8 @@ actions!(
         ExportOpml,
         Rerate,
         AskAi,
-        ShowNew
+        ShowNew,
+        ToggleSaved
     ]
 );
 
@@ -89,6 +90,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("t", ToggleOriginal, keys),
         KeyBinding::new("a", AskAi, keys),
         KeyBinding::new("r", ShowNew, keys),
+        KeyBinding::new("b", ToggleSaved, keys),
         KeyBinding::new(primary!("q"), Quit, ctx),
         KeyBinding::new(primary!(","), OpenSettings, ctx),
         KeyBinding::new(primary!("c"), CopyText, keys),

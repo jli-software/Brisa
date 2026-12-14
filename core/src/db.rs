@@ -307,6 +307,29 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX gh_releases_by_date ON gh_releases (published DESC);
     -- Paused after GitHub said „too many“ (`github::rate`).
     CREATE TABLE gh_pause (id INTEGER PRIMARY KEY CHECK (id = 1), until INTEGER NOT NULL);",
+    // 13 (stage 25): GitHub „Stöbern“ and „Gemerkt“ – the area of a
+    // project (by code, else the AI's), the projects the searches found,
+    // when each topic was searched, the search's own pause, and the
+    // projects the user saved (they never leave).
+    "ALTER TABLE gh_repos ADD COLUMN area TEXT;
+    ALTER TABLE gh_repos ADD COLUMN ai_area TEXT;
+    CREATE TABLE gh_browse (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        -- Last time a search found it.
+        found INTEGER NOT NULL
+    );
+    CREATE TABLE gh_browse_state (
+        topic TEXT PRIMARY KEY,
+        -- Due again `BROWSE_EVERY` after this (earlier after a failure).
+        fetched INTEGER NOT NULL,
+        -- When it was really asked (the gap between two searches).
+        asked INTEGER NOT NULL
+    );
+    CREATE TABLE gh_browse_pause (id INTEGER PRIMARY KEY CHECK (id = 1), until INTEGER NOT NULL);
+    CREATE TABLE gh_saved (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        added INTEGER NOT NULL
+    );",
 ];
 
 /// Articles with their source, the source's category (`sc`) and their

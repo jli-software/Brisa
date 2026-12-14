@@ -204,6 +204,9 @@ pub struct GithubSettings {
     /// [`crate::github::Platform::key`]s Entdecken shows; empty: all. Per
     /// device: a Mac wants Mac programs.
     pub platforms: Vec<String>,
+    /// [`crate::github::browse::Area::key`]s „Stöbern“ does not show
+    /// (stage 25); empty: all.
+    pub hidden_areas: Vec<String>,
 }
 
 impl Default for GithubSettings {
@@ -213,6 +216,7 @@ impl Default for GithubSettings {
             period: String::new(),
             only_software: true,
             platforms: Vec::new(),
+            hidden_areas: Vec::new(),
         }
     }
 }
@@ -245,6 +249,30 @@ impl GithubSettings {
             .collect();
     }
 
+    /// The areas „Stöbern“ shows, in their order.
+    pub fn areas(&self) -> Vec<crate::github::browse::Area> {
+        crate::github::browse::Area::ALL
+            .into_iter()
+            .filter(|a| !self.hidden_areas.iter().any(|k| k == a.key()))
+            .collect()
+    }
+
+    pub fn set_area_shown(&mut self, area: crate::github::browse::Area, shown: bool) {
+        let mut hidden: Vec<crate::github::browse::Area> = crate::github::browse::Area::ALL
+            .into_iter()
+            .filter(|a| !self.areas().contains(a))
+            .collect();
+        hidden.retain(|a| *a != area);
+        if !shown {
+            hidden.push(area);
+        }
+        self.hidden_areas = crate::github::browse::Area::ALL
+            .into_iter()
+            .filter(|a| hidden.contains(a))
+            .map(|a| a.key().to_string())
+            .collect();
+    }
+
     fn to_toml(&self) -> Option<toml::Value> {
         let defaults = GithubSettings::default();
         let mut table = toml::Table::new();
@@ -268,6 +296,15 @@ impl GithubSettings {
                         .collect(),
                 ),
             );
+        }
+        let shown = self.areas();
+        let hidden: Vec<toml::Value> = crate::github::browse::Area::ALL
+            .into_iter()
+            .filter(|a| !shown.contains(a))
+            .map(|a| a.key().to_string().into())
+            .collect();
+        if !hidden.is_empty() {
+            table.insert("hidden_areas".into(), toml::Value::Array(hidden));
         }
         (!table.is_empty()).then_some(toml::Value::Table(table))
     }
@@ -1081,6 +1118,34 @@ mod tests {
         // Zurück auf die Vorgaben: Datei weg.
         save(&path, &Settings::default()).unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn bereiche_von_stoebern_ausblenden() {
+        use crate::github::browse::Area;
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings_file(dir.path());
+        let mut s = Settings::default();
+        assert_eq!(s.github.areas(), Area::ALL.to_vec());
+        s.github.set_area_shown(Area::Apps, false);
+        s.github.set_area_shown(Area::Agents, false);
+        s.github.set_area_shown(Area::Agents, false);
+        assert_eq!(s.github.hidden_areas, ["agents", "apps"]);
+        assert!(!s.github.areas().contains(&Area::Apps));
+        save(&path, &s).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("hidden_areas = [\"agents\", \"apps\"]"),
+            "{text}"
+        );
+        assert_eq!(load(&path).unwrap(), s);
+        s.github.set_area_shown(Area::Apps, true);
+        s.github.set_area_shown(Area::Agents, true);
+        assert!(s.github.hidden_areas.is_empty());
+        // Unbekannte Namen von Hand zählen nicht.
+        let mut odd = Settings::default();
+        odd.github.hidden_areas = vec!["spiele".into()];
+        assert_eq!(odd.github.areas(), Area::ALL.to_vec());
     }
 
     #[test]

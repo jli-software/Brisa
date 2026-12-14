@@ -178,6 +178,13 @@ phosphor! {
     LinuxLogo => "linux-logo",
     Package => "package",
     Tag => "tag",
+    AppWindow => "app-window",
+    Binoculars => "binoculars",
+    BookmarkSimple => "bookmark-simple",
+    HardDrives => "hard-drives",
+    Shuffle => "shuffle",
+    Stack => "stack",
+    Wrench => "wrench",
     X => "x",
     XCircle => "x-circle",
 }
@@ -186,6 +193,38 @@ impl Ph {
     /// The filled form, if Brisa carries it.
     fn filled(self) -> Option<&'static [u8]> {
         match self {
+            Ph::AppWindow => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/app-window.svg"
+            ))),
+            Ph::Bell => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/bell.svg"
+            ))),
+            Ph::Binoculars => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/binoculars.svg"
+            ))),
+            Ph::BookmarkSimple => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/bookmark-simple.svg"
+            ))),
+            Ph::HardDrives => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/hard-drives.svg"
+            ))),
+            Ph::PuzzlePiece => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/puzzle-piece.svg"
+            ))),
+            Ph::Stack => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/stack.svg"
+            ))),
+            Ph::Wrench => Some(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/ph/fill/wrench.svg"
+            ))),
             Ph::Cards => Some(include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/assets/icons/ph/fill/cards.svg"

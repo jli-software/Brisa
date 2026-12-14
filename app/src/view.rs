@@ -40,7 +40,7 @@ use crate::updates::{UpdateState, Updates};
 use crate::{
     AddCategory, AddSource, AskAi, ClearSelection, CopyText, ExportOpml, FocusSearch, ImportOpml,
     ManageSources, NextArticle, OpenInBrowser, OpenPalette, OpenSettings, PrevArticle, Quit,
-    Refresh, Rerate, ShowNew, ToggleLanguage, ToggleOriginal, ToggleRead, ToggleTheme,
+    Refresh, Rerate, ShowNew, ToggleLanguage, ToggleOriginal, ToggleRead, ToggleSaved, ToggleTheme,
 };
 
 /// Automatic refresh: this often Brisa looks which sources are due (each
@@ -981,6 +981,8 @@ impl Brisa {
         if !self.settings.github.show {
             self.leave_github();
         }
+        // Areas of „Stöbern“ shown or hidden.
+        self.github_reload();
         // A new key, another provider or other settings: try again from
         // the start.
         self.codex_refused = None;
@@ -1404,6 +1406,13 @@ impl Brisa {
 
     fn on_refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
         self.refresh(cx);
+    }
+
+    /// `b`: the bookmark of the GitHub project in the open card.
+    fn on_toggle_saved(&mut self, _: &ToggleSaved, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.github_toggle_card_saved(cx) {
+            cx.propagate();
+        }
     }
 
     fn on_show_new(&mut self, _: &ShowNew, _: &mut Window, cx: &mut Context<Self>) {
@@ -3864,6 +3873,7 @@ impl Render for Brisa {
             .text_sm()
             .on_action(cx.listener(Self::on_refresh))
             .on_action(cx.listener(Self::on_show_new))
+            .on_action(cx.listener(Self::on_toggle_saved))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_prev))
             .on_action(cx.listener(Self::on_toggle_read))

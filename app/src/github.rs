@@ -1,6 +1,9 @@
 //! The GitHub area (stage 24): „Entdecken“, a wall of popular projects
 //! with their pictures (today, this week, this month on github.com/
 //! trending), and „Folgen“, the important versions of followed projects.
+//! Stage 25: „Stöbern“, fresh popular projects in areas (AI agents,
+//! skills and MCP, frameworks, tools, self-hosted, apps) from GitHub's
+//! search, and „Gemerkt“, the projects saved with the bookmark (`b`).
 //!
 //! Nothing of it loads before the area is opened (Start must not get
 //! slower): its state is made then, the lists are read then. Followed
@@ -11,6 +14,7 @@
 //! github.com, a project's website only as http/https.
 
 use brisa_core::db::Db;
+use brisa_core::github::browse::{self, Area};
 use brisa_core::github::release::{self, Kind as ReleaseKind};
 use brisa_core::github::store::{Follow, ReleaseRow, Repo};
 use brisa_core::github::{self, Fit, Level, Period, PictureKind, Platform, work};
@@ -27,8 +31,6 @@ use crate::spaces::Chip;
 use crate::start::{GAP, PAD};
 use crate::view::Brisa;
 
-/// Steps of one round of work (lists, details, pictures).
-const STEPS: usize = 40;
 /// The card's big picture.
 const CARD_PICTURE: f32 = 300.;
 /// Characters of release notes per version in the card.
@@ -36,11 +38,18 @@ const NOTES_CHARS: usize = 3_000;
 /// At most this many lines of release notes per version in the card.
 const NOTES_LINES: usize = 12;
 
-/// The two halves of the area.
+/// Rounds of work at most (a round: a search, details or pictures).
+const ROUNDS: usize = 400;
+
+/// The parts of the area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
     Discover,
+    /// „Stöbern“ (stage 25).
+    Browse,
+    /// „Gemerkt“ (stage 25).
+    Saved,
     Follow,
 }
 
@@ -68,6 +77,23 @@ pub struct GithubState {
     pub follows: Vec<Follow>,
     /// Their projects (picture, name) by name.
     pub followed: Vec<Repo>,
+    /// „Stöbern“: what the searches found in the shown areas, mixed.
+    pub browse: Vec<Repo>,
+    /// The chosen area; `None`: „Alles“.
+    pub browse_area: Option<Area>,
+    /// The mix of „Stöbern“ („Neu mischen“ takes a new one).
+    pub seed: u64,
+    /// „Stöbern“ was opened: its searches run with the area's work.
+    pub browsing: bool,
+    /// The search waits after GitHub said „too many“.
+    pub search_paused_until: Option<i64>,
+    /// „Gemerkt“: the saved projects (and the ones just unsaved there).
+    pub saved: Vec<Repo>,
+    /// The chosen area of „Gemerkt“; `None`: all.
+    pub saved_area: Option<Area>,
+    /// Unsaved in „Gemerkt“: they stay until the tab is left (like read
+    /// tiles), the bookmark empty.
+    pub held: Vec<String>,
     pub card: Option<CardOf>,
     pub working: bool,
     pub paused_until: Option<i64>,
@@ -114,6 +140,14 @@ impl Brisa {
                 series: Vec::new(),
                 follows: Vec::new(),
                 followed: Vec::new(),
+                browse: Vec::new(),
+                browse_area: None,
+                seed: (brisa_core::now() / 86_400) as u64,
+                browsing: false,
+                search_paused_until: None,
+                saved: Vec::new(),
+                saved_area: None,
+                held: Vec::new(),
                 card: None,
                 working: false,
                 paused_until: None,
@@ -139,6 +173,7 @@ impl Brisa {
         self.github_open = false;
         if let Some(g) = &mut self.github {
             g.card = None;
+            g.held.clear();
         }
     }
 
@@ -154,6 +189,7 @@ impl Brisa {
         let period = self.settings.github.period();
         let only_software = self.settings.github.only_software;
         let platforms = self.settings.github.platforms();
+        let areas = self.settings.github.areas();
         match load(db, period) {
             Ok(loaded) => {
                 g.listed = loaded.repos.len();
@@ -167,6 +203,21 @@ impl Brisa {
                 g.releases = loaded.releases;
                 g.follows = loaded.follows;
                 g.followed = loaded.followed;
+                g.browse = browse::mix(
+                    loaded
+                        .browse
+                        .into_iter()
+                        .filter(|r| r.area.is_none_or(|a| areas.contains(&a)))
+                        .collect(),
+                    |r| r.name.as_str(),
+                    |r| browse::weight(r.stars),
+                    g.seed,
+                );
+                g.saved = keep_held(&g.saved, loaded.saved, &g.held);
+                g.search_paused_until = loaded.search_paused.filter(|p| *p > brisa_core::now());
+                if g.browse_area.is_some_and(|a| !areas.contains(&a)) {
+                    g.browse_area = None;
+                }
                 g.paused_until = loaded.paused.filter(|p| *p > brisa_core::now());
                 g.error = None;
             }
@@ -190,12 +241,110 @@ impl Brisa {
     }
 
     pub(crate) fn github_set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let mut start = false;
         if let Some(g) = &mut self.github {
+            if g.tab == Tab::Saved && tab != Tab::Saved {
+                g.held.clear();
+            }
             g.tab = tab;
+            g.card = None;
+            g.scroll.set_offset(point(px(0.), px(0.)));
+            if tab == Tab::Browse && !g.browsing {
+                g.browsing = true;
+                start = true;
+            }
+        }
+        self.github_reload();
+        // „Stöbern“ searches only once it was opened.
+        if start {
+            self.github_work(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// An area pill of „Stöbern“ or „Gemerkt“.
+    pub(crate) fn github_set_area(&mut self, area: Option<Area>, cx: &mut Context<Self>) {
+        if let Some(g) = &mut self.github {
+            match g.tab {
+                Tab::Saved => g.saved_area = area,
+                _ => g.browse_area = area,
+            }
             g.card = None;
             g.scroll.set_offset(point(px(0.), px(0.)));
         }
         cx.notify();
+    }
+
+    /// „Neu mischen“.
+    pub(crate) fn github_shuffle(&mut self, cx: &mut Context<Self>) {
+        if let Some(g) = &mut self.github {
+            g.seed = g
+                .seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(brisa_core::now() as u64 | 1);
+            g.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.github_reload();
+        cx.notify();
+    }
+
+    // ---- Saving -----------------------------------------------------------------
+
+    /// The bookmark: saves `name`, or no longer. In „Gemerkt“ an unsaved
+    /// project stays until the tab is left.
+    pub(crate) fn github_toggle_saved(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(db) = &mut self.db else {
+            return;
+        };
+        let saved = db
+            .gh_saved_names()
+            .unwrap_or_default()
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name));
+        let result = if saved {
+            db.gh_unsave(name)
+        } else {
+            db.gh_save(name, brisa_core::now())
+        };
+        if let Err(e) = result {
+            self.status = fail(e).into();
+            cx.notify();
+            return;
+        }
+        let mut fetch_details = false;
+        if let Some(g) = &mut self.github {
+            if saved && g.tab == Tab::Saved {
+                g.held.push(name.to_string());
+            } else {
+                g.held.retain(|h| !h.eq_ignore_ascii_case(name));
+            }
+            fetch_details = !saved;
+        }
+        self.github_reload();
+        self.sync_local_change(crate::sync::Doc::Sources, cx);
+        // A project saved from an address or another device gets its page.
+        if fetch_details {
+            self.github_work(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// `b`: the bookmark of the project in the open card.
+    pub(crate) fn github_toggle_card_saved(&mut self, cx: &mut Context<Self>) -> bool {
+        let name = match self.github.as_ref().and_then(|g| g.card.as_ref()) {
+            Some(CardOf::Repo(name)) if self.github_open() => name.clone(),
+            _ => return false,
+        };
+        self.github_toggle_saved(&name, cx);
+        true
+    }
+
+    /// The saved projects' names (settings page), without opening the area.
+    pub(crate) fn github_saved_names(&self) -> Vec<String> {
+        self.db
+            .as_ref()
+            .and_then(|db| db.gh_saved_names().ok())
+            .unwrap_or_default()
     }
 
     /// Saves the GitHub settings (period, filter) like a click elsewhere.
@@ -321,6 +470,8 @@ impl Brisa {
         let fetch = self.fetch.clone();
         let cache = self.images.clone();
         let period = self.settings.github.period();
+        // Tests do not wait between two searches.
+        let gap = if cfg!(test) { 0 } else { browse::SEARCH_GAP };
         let task = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let run = |job: Job| {
@@ -338,27 +489,77 @@ impl Brisa {
                 .await
             };
             let mut new_names = matches!(&last, Ok(r) if r.changed);
-            for _ in 0..STEPS {
+            // When the next search of „Stöbern“ may go (`None`: none due).
+            let mut search_at: Option<i64> = Some(0);
+            for _ in 0..ROUNDS {
                 let stop = !matches!(&last, Ok(r) if r.paused_until.is_none() && !r.offline);
-                if this
-                    .update(cx, |this, cx| {
-                        this.github_reload();
-                        cx.notify();
-                    })
-                    .is_err()
-                    || stop
-                {
+                // Reload, and what the user looks at now.
+                let Ok((browsing, prefer)) = this.update(cx, |this, cx| {
+                    this.github_reload();
+                    cx.notify();
+                    this.github
+                        .as_ref()
+                        .map(|g| {
+                            let prefer = match g.tab {
+                                Tab::Browse => g.browse_area,
+                                _ => None,
+                            };
+                            (g.browsing, prefer)
+                        })
+                        .unwrap_or((false, None))
+                }) else {
                     break;
+                };
+                if stop {
+                    break;
+                }
+                let now = brisa_core::now();
+                if browsing && search_at.is_some_and(|at| at <= now) {
+                    let fetch = fetch.clone();
+                    let found = run(Box::new(move |db| {
+                        work::browse_step(db, &*fetch, now, prefer, gap)
+                    }))
+                    .await;
+                    search_at = match &found {
+                        Ok(r) if r.more => r.wait_until.or(Some(now + gap)),
+                        _ => None,
+                    };
+                    if let Ok(r) = &found {
+                        new_names |= r.changed;
+                        if r.offline {
+                            last = found.clone();
+                            continue;
+                        }
+                        let paused = r.search_paused_until;
+                        let _ = this.update(cx, |this, _| {
+                            if let Some(g) = &mut this.github {
+                                g.search_paused_until = paused;
+                            }
+                        });
+                    }
                 }
                 let (fetch, cache) = (fetch.clone(), cache.clone());
                 last = run(Box::new(move |db| {
-                    work::step(db, &*fetch, &cache, brisa_core::now())
+                    work::step_for(db, &*fetch, &cache, brisa_core::now(), prefer)
                 }))
                 .await;
-                if !matches!(&last, Ok(r) if r.more) {
-                    break;
+                let more = matches!(&last, Ok(r) if r.more);
+                new_names |= more;
+                if more {
+                    continue;
                 }
-                new_names = true;
+                // Nothing but the next search: wait for it.
+                match search_at.filter(|_| browsing) {
+                    Some(at) => {
+                        let wait = (at - brisa_core::now()).clamp(0, browse::SEARCH_GAP);
+                        if wait > 0 {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(wait as u64))
+                                .await;
+                        }
+                    }
+                    None => break,
+                }
             }
             if matches!(&last, Ok(r) if r.paused_until.is_none() && !r.offline) {
                 let fetch = fetch.clone();
@@ -516,6 +717,30 @@ impl Brisa {
             ),
             self.space_chip(
                 Chip {
+                    id: "github-browse".into(),
+                    icon: Ph::Binoculars,
+                    icon_color: None,
+                    label: t!("github.browse").into(),
+                    count: None,
+                    active: g.tab == Tab::Browse,
+                },
+                |this, cx| this.github_set_tab(Tab::Browse, cx),
+                cx,
+            ),
+            self.space_chip(
+                Chip {
+                    id: "github-saved".into(),
+                    icon: Ph::BookmarkSimple,
+                    icon_color: None,
+                    label: t!("github.saved").into(),
+                    count: None,
+                    active: g.tab == Tab::Saved,
+                },
+                |this, cx| this.github_set_tab(Tab::Saved, cx),
+                cx,
+            ),
+            self.space_chip(
+                Chip {
                     id: "github-follow".into(),
                     icon: Ph::Bell,
                     icon_color: None,
@@ -595,6 +820,8 @@ impl Brisa {
                         .into_any_element(),
                 );
             }
+            // Their pills are in the bar below.
+            Tab::Browse | Tab::Saved => {}
             Tab::Follow => {
                 row.push(
                     div()
@@ -681,6 +908,14 @@ impl Brisa {
         if g.tab == Tab::Discover && g.fallback {
             return t!("github.fallback").into();
         }
+        if g.tab == Tab::Browse
+            && let Some(until) = g.search_paused_until
+        {
+            return t!(
+                "github.search_paused",
+                time = brisa_core::time::clock(until)
+            );
+        }
         if g.tab == Tab::Follow && !g.follows.is_empty() {
             return tn!("github.following", g.follows.len());
         }
@@ -694,7 +929,13 @@ impl Brisa {
         };
         let body = match g.tab {
             Tab::Discover => self.discover_wall(g, cx),
+            Tab::Browse => self.browse_wall(g, cx),
+            Tab::Saved => self.saved_wall(g, cx),
             Tab::Follow => self.follow_wall(g, cx),
+        };
+        let pills = match g.tab {
+            Tab::Browse | Tab::Saved => Some(self.area_pills(g, cx)),
+            _ => None,
         };
         let card = self.github_card(g, cx);
         div()
@@ -703,16 +944,176 @@ impl Brisa {
             .flex_1()
             .min_w_0()
             .h_full()
+            .flex()
+            .flex_col()
+            .children(pills)
             .child(
                 div()
-                    .image_cache(self.tiles.clone())
-                    .id("github-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&g.scroll)
-                    .child(body),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .image_cache(self.tiles.clone())
+                            .id("github-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&g.scroll)
+                            .child(body),
+                    )
+                    .children(card),
             )
-            .children(card)
+            .into_any_element()
+    }
+
+    /// The area pills of „Stöbern“ (with „Neu mischen“) or „Gemerkt“
+    /// (with how many, only areas that have some).
+    fn area_pills(&self, g: &GithubState, cx: &mut Context<Self>) -> AnyElement {
+        let saved = g.tab == Tab::Saved;
+        let chosen = if saved { g.saved_area } else { g.browse_area };
+        let areas: Vec<Area> = if saved {
+            Area::ALL
+                .into_iter()
+                .filter(|a| g.saved.iter().any(|r| r.area == Some(*a)))
+                .collect()
+        } else {
+            self.settings.github.areas()
+        };
+        let label = |text: &str, n: usize| {
+            if saved {
+                format!("{text}  {n}")
+            } else {
+                text.to_string()
+            }
+        };
+        let mut pills: Vec<AnyElement> = vec![self.space_chip(
+            Chip {
+                id: "github-area-all".into(),
+                icon: Ph::Sparkle,
+                icon_color: None,
+                label: label(
+                    if saved {
+                        t!("github.area_all_saved")
+                    } else {
+                        t!("github.area_all")
+                    },
+                    g.saved.len(),
+                ),
+                count: None,
+                active: chosen.is_none(),
+            },
+            |this, cx| this.github_set_area(None, cx),
+            cx,
+        )];
+        for area in areas {
+            let n = g.saved.iter().filter(|r| r.area == Some(area)).count();
+            pills.push(self.space_chip(
+                Chip {
+                    id: format!("github-area-{}", area.key()),
+                    icon: area_icon(area),
+                    icon_color: None,
+                    label: label(area.label(), n),
+                    count: None,
+                    active: chosen == Some(area),
+                },
+                move |this, cx| this.github_set_area(Some(area), cx),
+                cx,
+            ));
+        }
+        let shuffle = (!saved).then(|| {
+            div()
+                .debug_selector(|| "github-shuffle".into())
+                .flex_none()
+                .child(
+                    Button::new("github-shuffle")
+                        .small()
+                        .outline()
+                        .icon(Icon::new(Ph::Shuffle))
+                        .label(t!("github.shuffle"))
+                        .tooltip(t!("github.shuffle_hint"))
+                        .on_click(cx.listener(|this, _, _, cx| this.github_shuffle(cx))),
+                )
+        });
+        div()
+            .debug_selector(|| "github-pills".into())
+            .flex_none()
+            .h(px(56.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(PAD))
+            .child(
+                div()
+                    .id("github-pills-row")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .overflow_x_scroll()
+                    .children(pills),
+            )
+            .children(shuffle)
+            .into_any_element()
+    }
+
+    /// „Stöbern“: the chosen area (or all), mixed.
+    fn browse_wall(&self, g: &GithubState, cx: &mut Context<Self>) -> AnyElement {
+        let shown: Vec<&Repo> = g
+            .browse
+            .iter()
+            .filter(|r| g.browse_area.is_none() || r.area == g.browse_area)
+            .collect();
+        if shown.is_empty() {
+            let (title, hint) = if g.working {
+                (
+                    t!("github.browse_loading"),
+                    t!("github.browse_loading_hint"),
+                )
+            } else if g.browse.is_empty() {
+                (t!("github.browse_empty"), t!("github.browse_empty_hint"))
+            } else {
+                (
+                    t!("github.browse_area_empty"),
+                    t!("github.browse_loading_hint"),
+                )
+            };
+            return empty(Ph::Binoculars, title, hint, cx);
+        }
+        let tiles: Vec<AnyElement> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(ix, repo)| self.repo_tile(ix, repo, TileFoot::Area, cx))
+            .collect();
+        div()
+            .debug_selector(|| "github-browse-wall".into())
+            .child(self.lines_of(tiles))
+            .into_any_element()
+    }
+
+    /// „Gemerkt“: the saved projects, the newest first.
+    fn saved_wall(&self, g: &GithubState, cx: &mut Context<Self>) -> AnyElement {
+        let shown: Vec<&Repo> = g
+            .saved
+            .iter()
+            .filter(|r| g.saved_area.is_none() || r.area == g.saved_area)
+            .collect();
+        if shown.is_empty() {
+            return empty(
+                Ph::BookmarkSimple,
+                t!("github.saved_empty"),
+                t!("github.saved_empty_hint"),
+                cx,
+            );
+        }
+        let tiles: Vec<AnyElement> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(ix, repo)| self.repo_tile(ix, repo, TileFoot::Follow, cx))
+            .collect();
+        div()
+            .debug_selector(|| "github-saved-wall".into())
+            .child(self.lines_of(tiles))
             .into_any_element()
     }
 
@@ -759,7 +1160,7 @@ impl Brisa {
             .repos
             .iter()
             .enumerate()
-            .map(|(ix, repo)| self.repo_tile(ix, repo, cx))
+            .map(|(ix, repo)| self.repo_tile(ix, repo, TileFoot::Meta, cx))
             .collect();
         let rest = g.listed.saturating_sub(g.repos.len());
         div()
@@ -948,19 +1349,31 @@ impl Brisa {
         }
     }
 
-    fn repo_tile(&self, ix: usize, repo: &Repo, cx: &mut Context<Self>) -> AnyElement {
+    fn repo_tile(
+        &self,
+        ix: usize,
+        repo: &Repo,
+        foot: TileFoot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let width = self.tile_width;
         let height = (width - 4.) * 9. / 16.;
         let picture = self.repo_picture(repo, height, false, cx);
+        let bookmark = self.bookmark(ix, repo, cx);
+        let period = self.settings.github.period();
+        let footer = match foot {
+            TileFoot::Meta => repo_meta(repo, Some(period), cx).into_any_element(),
+            TileFoot::Area => area_meta(repo, cx).into_any_element(),
+            TileFoot::Follow => self.follow_meta(ix, repo, cx),
+        };
         let theme = cx.theme();
         let name = repo.name.clone();
         let sentence = repo
             .short
             .clone()
             .unwrap_or_else(|| repo.description.clone());
-        let period = self.settings.github.period();
         let version = repo.release_tag.clone().map(|tag| corner_pill(tag, cx));
-        let followed = repo.followed.map(|_| {
+        let followed = repo.followed.filter(|_| foot != TileFoot::Follow).map(|_| {
             div().absolute().top(px(8.)).left(px(8.)).child(pill(
                 Ph::Bell,
                 t!("github.followed").into(),
@@ -993,7 +1406,8 @@ impl Brisa {
                     .overflow_hidden()
                     .child(picture)
                     .children(version)
-                    .children(followed),
+                    .children(followed)
+                    .child(bookmark),
             )
             .child(
                 div()
@@ -1013,8 +1427,94 @@ impl Brisa {
                             .text_color(theme.foreground.opacity(0.78))
                             .child(sentence),
                     )
-                    .child(repo_meta(repo, Some(period), cx)),
+                    .child(footer),
             )
+            .into_any_element()
+    }
+
+    /// The bookmark on a tile's picture: filled when saved.
+    fn bookmark(&self, ix: usize, repo: &Repo, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let name = repo.name.clone();
+        let saved = repo.saved;
+        div()
+            .id(("github-bookmark", ix as u64))
+            .debug_selector(move || format!("github-bookmark-{ix}"))
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(gpui_kit::black().opacity(0.62))
+            .hover(|s| s.bg(gpui_kit::black().opacity(0.8)))
+            .cursor_pointer()
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(if saved {
+                    t!("github.unsave")
+                } else {
+                    t!("github.save_hint")
+                })
+                .build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.github_toggle_saved(&name, cx);
+            }))
+            .child(
+                Icon::new(Ph::BookmarkSimple.when_on(saved))
+                    .size(px(17.))
+                    .text_color(if saved {
+                        theme.warning
+                    } else {
+                        gpui_kit::white().opacity(0.92)
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Stars on the left, „Folgen“ or „Folge ich“ on the right (Gemerkt).
+    fn follow_meta(&self, ix: usize, repo: &Repo, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let name = repo.name.clone();
+        let right: AnyElement = match repo.followed {
+            Some(_) => div()
+                .debug_selector(move || format!("github-following-{ix}"))
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_sm()
+                .text_color(theme.primary)
+                .child(Icon::new(Ph::Bell.fill()).size(px(14.)))
+                .child(t!("github.following_it"))
+                .into_any_element(),
+            None => div()
+                .debug_selector(move || format!("github-tile-follow-{ix}"))
+                .child(
+                    Button::new(("github-tile-follow", ix as u64))
+                        .xsmall()
+                        .outline()
+                        .icon(Icon::new(Ph::Bell))
+                        .label(t!("github.follow"))
+                        .tooltip(t!("github.follow_important"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.github_follow(&name, Level::Important, cx);
+                        })),
+                )
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(stars(repo))
+            .child(div().flex_1())
+            .child(right)
             .into_any_element()
     }
 
@@ -1175,13 +1675,20 @@ impl Brisa {
     fn github_card(&self, g: &GithubState, cx: &mut Context<Self>) -> Option<AnyElement> {
         let body = match g.card.as_ref()? {
             CardOf::Repo(name) => {
-                let repo = g
-                    .repos
-                    .iter()
-                    .chain(&g.followed)
-                    .find(|r| &r.name == name)
-                    .cloned()
-                    .or_else(|| self.db.as_ref()?.gh_repo(name).ok().flatten())?;
+                // The database first: the bookmark changes it.
+                let repo = self
+                    .db
+                    .as_ref()
+                    .and_then(|db| db.gh_repo(name).ok().flatten())
+                    .or_else(|| {
+                        g.repos
+                            .iter()
+                            .chain(&g.browse)
+                            .chain(&g.saved)
+                            .chain(&g.followed)
+                            .find(|r| &r.name == name)
+                            .cloned()
+                    })?;
                 self.repo_card(&repo, cx)
             }
             CardOf::Releases(ixs) => self.releases_card(g, ixs, cx),
@@ -1452,6 +1959,25 @@ impl Brisa {
                                     .label(t!("github.website"))
                                     .on_click(move |_, _, cx| cx.open_url(&w))
                             }))
+                            .child(
+                                div().debug_selector(|| "github-card-save".into()).child(
+                                    Button::new("github-card-save")
+                                        .ghost()
+                                        .icon(Icon::new(Ph::BookmarkSimple.when_on(repo.saved)))
+                                        .label(if repo.saved {
+                                            t!("github.saved_one")
+                                        } else {
+                                            t!("github.save")
+                                        })
+                                        .tooltip(t!("github.save_key"))
+                                        .on_click(cx.listener({
+                                            let name = repo.name.clone();
+                                            move |this, _, _, cx| {
+                                                this.github_toggle_saved(&name, cx)
+                                            }
+                                        })),
+                                ),
+                            )
                             .child(div().flex_1())
                             .child(follow),
                     ),
@@ -1597,6 +2123,67 @@ impl Brisa {
     }
 }
 
+/// What a project tile shows under its sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TileFoot {
+    /// Stars, gained, language, platforms (Entdecken).
+    Meta,
+    /// Stars and the area (Stöbern).
+    Area,
+    /// Stars and „Folgen“ (Gemerkt).
+    Follow,
+}
+
+/// The symbol of an area.
+pub(crate) fn area_icon(area: Area) -> Ph {
+    match area {
+        Area::Agents => Ph::Robot,
+        Area::Skills => Ph::PuzzlePiece,
+        Area::Frameworks => Ph::Stack,
+        Area::Tools => Ph::Wrench,
+        Area::SelfHosted => Ph::HardDrives,
+        Area::Apps => Ph::AppWindow,
+    }
+}
+
+fn stars(repo: &Repo) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .child(Icon::new(Ph::Star).size(px(12.)))
+        .child(github::short_count(repo.stars))
+}
+
+/// Stars on the left, the area on the right (Stöbern).
+fn area_meta(repo: &Repo, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(stars(repo))
+        .child(div().flex_1())
+        .children(repo.area.map(|area| {
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(Icon::new(area_icon(area)).size(px(13.)))
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(area.label()),
+                )
+        }))
+}
+
 /// One piece of the area's work on its own connection.
 type Job = Box<dyn FnOnce(&mut Db) -> Result<work::Report, String> + Send>;
 
@@ -1608,6 +2195,9 @@ struct Loaded {
     follows: Vec<Follow>,
     followed: Vec<Repo>,
     paused: Option<i64>,
+    browse: Vec<Repo>,
+    saved: Vec<Repo>,
+    search_paused: Option<i64>,
 }
 
 fn load(db: &Db, period: Period) -> Result<Loaded, String> {
@@ -1625,6 +2215,9 @@ fn load(db: &Db, period: Period) -> Result<Loaded, String> {
         follows,
         followed,
         paused: db.gh_paused_until().map_err(fail)?,
+        browse: db.gh_browse_list().map_err(fail)?,
+        saved: db.gh_saved_list().map_err(fail)?,
+        search_paused: db.gh_browse_paused_until().map_err(fail)?,
     })
 }
 
@@ -1935,6 +2528,22 @@ fn empty(icon: Ph, title: &'static str, hint: &'static str, cx: &App) -> AnyElem
         )
         .child(div().text_xs().text_center().max_w(px(420.)).child(hint))
         .into_any_element()
+}
+
+/// The saved projects as loaded, with the ones just unsaved in „Gemerkt“
+/// (`held`) back in their place of `before`.
+pub(crate) fn keep_held(before: &[Repo], mut now: Vec<Repo>, held: &[String]) -> Vec<Repo> {
+    for (ix, old) in before.iter().enumerate() {
+        if !held.iter().any(|h| h.eq_ignore_ascii_case(&old.name))
+            || now.iter().any(|r| r.name.eq_ignore_ascii_case(&old.name))
+        {
+            continue;
+        }
+        let mut repo = old.clone();
+        repo.saved = false;
+        now.insert(ix.min(now.len()), repo);
+    }
+    now
 }
 
 #[cfg(test)]

@@ -158,6 +158,8 @@ pub struct SettingsView {
     page: Page,
     /// „GitHub-Bereich anzeigen“ (saved with the rest).
     github_show: bool,
+    /// The areas „Stöbern“ shows (stage 25).
+    github_areas: Vec<brisa_core::github::browse::Area>,
     /// „Projekt folgen“: an address of github.com.
     github_address: Entity<InputState>,
     github_error: Option<SharedString>,
@@ -418,6 +420,7 @@ impl SettingsView {
             brisa,
             page: Page::General,
             github_show: settings.github.show,
+            github_areas: settings.github.areas(),
             github_address,
             github_error: None,
             base: settings.clone(),
@@ -578,6 +581,11 @@ impl SettingsView {
         settings.ask = self.ask.read(cx).map_err(|e| (Page::Ask, e))?;
         settings.update = self.update.clone();
         settings.github.show = self.github_show;
+        for area in brisa_core::github::browse::Area::ALL {
+            settings
+                .github
+                .set_area_shown(area, self.github_areas.contains(&area));
+        }
         settings.view.set_appearance(self.appearance);
         settings.feeds = FeedSettings {
             interval_min: interval,
@@ -1449,6 +1457,79 @@ impl SettingsView {
                     .clone()
                     .map(|e| div().text_xs().text_color(theme.danger).child(e)),
             );
+        let areas: Vec<AnyElement> =
+            brisa_core::github::browse::Area::ALL
+                .into_iter()
+                .map(|area| {
+                    let key = area.key();
+                    line(area.label())
+                        .control(
+                            div()
+                                .debug_selector(move || format!("settings-github-area-{key}"))
+                                .child(
+                                    Switch::new(SharedString::from(format!(
+                                        "settings-github-area-{key}"
+                                    )))
+                                    .checked(self.github_areas.contains(&area))
+                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                        this.github_areas.retain(|a| *a != area);
+                                        if *on {
+                                            this.github_areas.push(area);
+                                        }
+                                        cx.notify();
+                                    })),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+        let areas_group = group(Ph::Binoculars, t!("github.areas"))
+            .tip("settings-github-areas", t!("github.areas_hint"))
+            .lines(areas);
+        let saved = self
+            .brisa
+            .upgrade()
+            .map(|b| b.read(cx).github_saved_names())
+            .unwrap_or_default();
+        let saved_rows: Vec<AnyElement> = if saved.is_empty() {
+            vec![
+                line(t!("github.saved_empty"))
+                    .sub(t!("github.saved_empty_hint"))
+                    .into_any_element(),
+            ]
+        } else {
+            saved
+                .into_iter()
+                .enumerate()
+                .map(|(ix, name)| {
+                    let remove = name.clone();
+                    line(name)
+                        .control(
+                            div()
+                                .debug_selector(move || format!("settings-saved-{ix}-remove"))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "settings-saved-{ix}-remove"
+                                    )))
+                                    .small()
+                                    .ghost()
+                                    .icon(Icon::new(Ph::Trash))
+                                    .tooltip(t!("github.unsave"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(brisa) = this.brisa.upgrade() {
+                                            brisa.update(cx, |b, cx| {
+                                                b.github_toggle_saved(&remove, cx)
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let saved_group = group(Ph::BookmarkSimple, t!("github.saved_projects")).lines(saved_rows);
         let follows_group = group(Ph::Bell, t!("github.followed_projects"))
             .tip("settings-github-levels", t!("github.levels_hint"))
             .lines(rows)
@@ -1466,7 +1547,9 @@ impl SettingsView {
                     ),
                 ),
             )
+            .child(areas_group)
             .child(follows_group)
+            .child(saved_group)
     }
 
     fn github_follow_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

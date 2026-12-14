@@ -37,7 +37,10 @@
 //! folgen|karte|version` opens the GitHub area (stage 24; `karte`: the
 //! card of the first project, `version`: of the first version) – without
 //! asking GitHub: fill a test database with `probe -- --github fill`
-//! first (`BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`). Before the picture Brisa waits for the AI (with
+//! first (`BRISA_SHOT_GITHUB_PERIOD=heute|woche|monat`). Stage 25:
+//! `stoebern|gemerkt|stoebern-karte` (`BRISA_SHOT_GITHUB_AREA=<area key>`
+//! chooses a pill; fill with `probe -- --github fill <db> --browse`).
+//! Before the picture Brisa waits for the AI (with
 //! `BRISA_FAKE_AI` the invented answers, see `main.rs`).
 
 use std::path::PathBuf;
@@ -171,10 +174,22 @@ pub fn after_open(
                         use crate::github::{CardOf, Tab};
                         match what.as_str() {
                             "folgen" | "version" => this.github_set_tab(Tab::Follow, cx),
+                            "stoebern" | "stoebern-karte" => this.github_set_tab(Tab::Browse, cx),
+                            "gemerkt" => this.github_set_tab(Tab::Saved, cx),
                             _ => {}
+                        }
+                        if let Some(area) = std::env::var("BRISA_SHOT_GITHUB_AREA")
+                            .ok()
+                            .as_deref()
+                            .and_then(brisa_core::github::browse::Area::from_key)
+                        {
+                            this.github_set_area(Some(area), cx);
                         }
                         let card = this.github.as_ref().and_then(|g| match what.as_str() {
                             "karte" => g.repos.first().map(|r| CardOf::Repo(r.name.clone())),
+                            "stoebern-karte" => {
+                                g.browse.first().map(|r| CardOf::Repo(r.name.clone()))
+                            }
                             "version" => g.series.first().map(|s| CardOf::Releases(s.clone())),
                             _ => None,
                         });

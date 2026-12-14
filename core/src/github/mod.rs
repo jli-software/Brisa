@@ -23,6 +23,7 @@
 //! untrusted: only ever text, never rendered; links only to github.com.
 
 pub mod ai;
+pub mod browse;
 pub mod page;
 pub mod rate;
 pub mod release;
@@ -31,6 +32,8 @@ pub mod store;
 pub mod trending;
 pub mod work;
 
+#[cfg(test)]
+mod browse_tests;
 #[cfg(test)]
 mod tests;
 

@@ -36,13 +36,19 @@ fn ok(body: Vec<u8>, content_type: &str) -> Result<Fetched, String> {
 
 /// GitHub from `testdaten/github/` (Zed in full, the rest only its list
 /// entry); every address asked is written down.
-fn github_fetch(asked: Arc<Mutex<Vec<String>>>) -> FetchFn {
+pub(super) fn github_fetch(asked: Arc<Mutex<Vec<String>>>) -> FetchFn {
     Arc::new(move |url: &str, kind: Kind| {
         asked.lock().unwrap().push(url.to_string());
         let zed = format!("https://github.com/{ZED}");
         match kind {
             Kind::Github if url == "https://github.com/trending?since=weekly" => {
                 ok(file("trending-weekly.html"), "text/html")
+            }
+            // „Stöbern“ (stage 25): every topic the same saved answer.
+            Kind::Github
+                if url.starts_with("https://api.github.com/search/repositories?q=topic:") =>
+            {
+                ok(file("suche-stoebern-mcp.json"), "application/json")
             }
             Kind::Github if url == zed => ok(file("seite-zed.html"), "text/html"),
             Kind::Github | Kind::Feed if url == format!("{zed}/releases.atom") => {
@@ -62,7 +68,7 @@ fn github_fetch(asked: Arc<Mutex<Vec<String>>>) -> FetchFn {
 }
 
 /// Until the area and the check of followed projects are done.
-fn wait_github(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) {
+pub(super) fn wait_github(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) {
     for _ in 0..600 {
         cx.run_until_parked();
         let busy = cx.update(|_, cx| {
@@ -77,7 +83,7 @@ fn wait_github(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) {
     panic!("GitHub wird nicht fertig");
 }
 
-fn follows(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) -> Vec<(String, Level)> {
+pub(super) fn follows(brisa: &Entity<Brisa>, cx: &mut VisualTestContext) -> Vec<(String, Level)> {
     cx.update(|_, cx| {
         brisa
             .read(cx)

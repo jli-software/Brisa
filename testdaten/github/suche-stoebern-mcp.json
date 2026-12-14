@@ -1,0 +1,439 @@
+{
+  "total_count": 521,
+  "incomplete_results": false,
+  "items": [
+    {
+      "full_name": "BaaRai/ARTEX",
+      "owner": {
+        "login": "BaaRai",
+        "avatar_url": "https://avatars.githubusercontent.com/u/130491490?v=4"
+      },
+      "description": "ARTEX: AI autonomous penetration testing system. Self-hosted, model-agnostic, evidence-backed findings. Community continuation of Autumn-27/ARTEX, AGPL-3.0.",
+      "fork": false,
+      "archived": false,
+      "homepage": "",
+      "language": "Go",
+      "stargazers_count": 40719,
+      "forks_count": 14852,
+      "topics": [
+        "ai",
+        "ai-agents",
+        "artex",
+        "autonomous-agents",
+        "bug-bounty",
+        "docker",
+        "golang",
+        "linux",
+        "llm",
+        "mcp",
+        "nextjs",
+        "penetration-testing",
+        "pentest",
+        "postgresql",
+        "rea",
+        "red-team",
+        "security",
+        "security-automation",
+        "sqlite",
+        "typescript"
+      ],
+      "created_at": "2026-10-08T21:14:39Z",
+      "license": {
+        "spdx_id": "AGPL-3.0",
+        "name": "GNU Affero General Public License v3.0"
+      }
+    },
+    {
+      "full_name": "wrong-nebula/sculta",
+      "owner": {
+        "login": "wrong-nebula",
+        "avatar_url": "https://avatars.githubusercontent.com/u/263823322?v=4"
+      },
+      "description": "A 1.2 MB pure-Rust 3D modeling engine for AI agents, an independent alternative to headless Blender: B-rep modeling, CLI, and MCP server",
+      "fork": false,
+      "archived": false,
+      "homepage": null,
+      "language": "Rust",
+      "stargazers_count": 24506,
+      "forks_count": 1918,
+      "topics": [
+        "3d",
+        "3mf",
+        "ai-agents",
+        "cad",
+        "gltf",
+        "mcp",
+        "rust",
+        "step"
+      ],
+      "created_at": "2026-12-02T18:09:07Z",
+      "license": {
+        "spdx_id": "GPL-3.0",
+        "name": "GNU General Public License v3.0"
+      }
+    },
+    {
+      "full_name": "tangency-labs/solidcraft",
+      "owner": {
+        "login": "tangency-labs",
+        "avatar_url": "https://avatars.githubusercontent.com/u/343519248?v=4"
+      },
+      "description": "SolidCraft: an open-source parametric 3D CAD application built in pure Rust. Desktop, web, and automation through MCP.",
+      "fork": false,
+      "archived": false,
+      "homepage": "https://solidcraft.io",
+      "language": "Rust",
+      "stargazers_count": 21438,
+      "forks_count": 3107,
+      "topics": [
+        "3d-modeling",
+        "brep",
+        "cad",
+        "egui",
+        "mcp",
+        "parametric-cad",
+        "rust",
+        "step",
+        "wasm"
+      ],
+      "created_at": "2026-10-07T18:57:48Z",
+      "license": {
+        "spdx_id": "Apache-2.0",
+        "name": "Apache License 2.0"
+      }
+    },
+    {
+      "full_name": "erkamyaman/rust-anything",
+      "owner": {
+        "login": "erkamyaman",
+        "avatar_url": "https://avatars.githubusercontent.com/u/88717125?v=4"
+      },
+      "description": "Rewrite your app in Rust, piece by piece, checked against the original at every step. Works with TypeScript, JavaScript, Python, Go, Ruby, Java, C, PHP, C#, Kotlin, PowerShell and Swift.",
+      "fork": false,
+      "archived": false,
+      "homepage": "https://rustanything.ai",
+      "language": "Rust",
+      "stargazers_count": 16608,
+      "forks_count": 1415,
+      "topics": [
+        "agent-skills",
+        "claude-code",
+        "cli",
+        "code-migration",
+        "codex",
+        "ffi",
+        "golang",
+        "java",
+        "javascript",
+        "mcp",
+        "migration",
+        "napi",
+        "performance",
+        "porting",
+        "pyo3",
+        "python",
+        "rea",
+        "rewrite",
+        "rust",
+        "typescript"
+      ],
+      "created_at": "2026-11-16T12:10:36Z",
+      "license": {
+        "spdx_id": "MIT",
+        "name": "MIT License"
+      }
+    },
+    {
+      "full_name": "KKKKhazix/AIHOT",
+      "owner": {
+        "login": "KKKKhazix",
+        "avatar_url": "https://avatars.githubusercontent.com/u/239590580?v=4"
+      },
+      "description": "一个自己找热点、自己写日报的网站框架。把信源和精选标准换成你的，它就是你的行业热点站。",
+      "fork": false,
+      "archived": false,
+      "homepage": "https://aihot.news",
+      "language": "TypeScript",
+      "stargazers_count": 12141,
+      "forks_count": 2785,
+      "topics": [
+        "ai",
+        "chinese",
+        "content-curation",
+        "daily-digest",
+        "docker-compose",
+        "llm",
+        "mcp",
+        "news-aggregator",
+        "postgresql",
+        "rss",
+        "self-hosted",
+        "typescript"
+      ],
+      "created_at": "2026-09-28T23:40:05Z",
+      "license": {
+        "spdx_id": "MIT",
+        "name": "MIT License"
+      }
+    },
+    {
+      "full_name": "mdiri-ai/SoduWork",
+      "owner": {
+        "login": "mdiri-ai",
+        "avatar_url": "https://avatars.githubusercontent.com/u/342439292?v=4"
+      },
+      "description": "The AI-native engine for teams and their agents. Multi-harness, multi-agent, self-hosted.",
+      "fork": false,
+      "archived": false,
+      "homepage": "https://www.soduwork.ai",
+      "language": "JavaScript",
+      "stargazers_count": 10551,
+      "forks_count": 1049,
+      "topics": [
+        "agent-harness",
+        "agent-orchestration",
+        "agent-workflows",
+        "ai-agents",
+        "ai-workflows",
+        "anti-slop",
+        "claude-code",
+        "codex",
+        "deepseek",
+        "electron",
+        "fastapi",
+        "harness",
+        "human-in-the-loop",
+        "llm",
+        "mcp",
+        "multi-agent",
+        "opencode",
+        "plugin-system",
+        "self-hosted",
+        "team-collaboration"
+      ],
+      "created_at": "2026-10-29T02:43:14Z",
+      "license": {
+        "spdx_id": "MIT",
+        "name": "MIT License"
+      }
+    },
+    {
+      "full_name": "rehan-remade/universal-modder",
+      "owner": {
+        "login": "rehan-remade",
+        "avatar_url": "https://avatars.githubusercontent.com/u/173837546?v=4"
+      },
+      "description": "Point Claude at any game. Skills, tools and the fal MCP that let Claude Code mod almost any PC game you own: recon, reverse engineering, fal-generated art/3D/audio, in-game testing, showcase videos.",
+      "fork": false,
+      "archived": false,
+      "homepage": null,
+      "language": "Python",
+      "stargazers_count": 10175,
+      "forks_count": 1160,
+      "topics": [
+        "age-of-empires",
+        "claude-code",
+        "claude-code-plugin",
+        "fal",
+        "game-assets",
+        "game-modding",
+        "mcp",
+        "modding",
+        "reverse-engineering",
+        "tmodloader"
+      ],
+      "created_at": "2026-09-30T05:00:35Z",
+      "license": {
+        "spdx_id": "MIT",
+        "name": "MIT License"
+      }
+    },
+    {
+      "full_name": "vercel-labs/ui",
+      "owner": {
+        "login": "vercel-labs",
+        "avatar_url": "https://avatars.githubusercontent.com/u/108547162?v=4"
+      },
+      "description": "A library of behaviors for agents to build and drive the next generation of user interfaces.",
+      "fork": false,
+      "archived": false,
+      "homepage": "https://ui-sdk.dev",
+      "language": "TypeScript",
+      "stargazers_count": 9009,
+      "forks_count": 331,
+      "topics": [
+        "accessibility",
+        "agent",
+        "agents",
+        "ai",
+        "angular",
+        "aria",
+        "behaviors",
+        "component",
+        "component-library",
+        "headless",
+        "mcp",
+        "react",
+        "solid",
+        "svelte",
+        "vue",
+        "web-components",
+        "webmcp"
+      ],
+      "created_at": "2026-10-26T17:39:27Z",
+      "license": {
+        "spdx_id": "Apache-2.0",
+        "name": "Apache License 2.0"
+      }
+    },
+    {
+      "full_name": "someone/fork-of-sculta",
+      "owner": {
+        "login": "wrong-nebula",
+        "avatar_url": "https://avatars.githubusercontent.com/u/263823322?v=4"
+      },
+      "description": "A 1.2 MB pure-Rust 3D modeling engine for AI agents, an independent alternative to headless Blender: B-rep modeling, CLI, and MCP server",
+      "fork": true,
+      "archived": false,
+      "homepage": null,
+      "language": "Rust",
+      "stargazers_count": 24506,
+      "forks_count": 1918,
+      "topics": [
+        "3d",
+        "3mf",
+        "ai-agents",
+        "cad",
+        "gltf",
+        "mcp",
+        "rust",
+        "step"
+      ],
+      "created_at": "2026-12-02T18:09:07Z",
+      "license": {
+        "spdx_id": "GPL-3.0",
+        "name": "GNU General Public License v3.0"
+      }
+    },
+    {
+      "full_name": "someone/old-thing",
+      "owner": {
+        "login": "tangency-labs",
+        "avatar_url": "https://avatars.githubusercontent.com/u/343519248?v=4"
+      },
+      "description": "SolidCraft: an open-source parametric 3D CAD application built in pure Rust. Desktop, web, and automation through MCP.",
+      "fork": false,
+      "archived": true,
+      "homepage": "https://solidcraft.io",
+      "language": "Rust",
+      "stargazers_count": 21438,
+      "forks_count": 3107,
+      "topics": [
+        "3d-modeling",
+        "brep",
+        "cad",
+        "egui",
+        "mcp",
+        "parametric-cad",
+        "rust",
+        "step",
+        "wasm"
+      ],
+      "created_at": "2026-10-07T18:57:48Z",
+      "license": {
+        "spdx_id": "Apache-2.0",
+        "name": "Apache License 2.0"
+      }
+    },
+    {
+      "full_name": "someone/hot-stuff",
+      "owner": {
+        "login": "erkamyaman",
+        "avatar_url": "https://avatars.githubusercontent.com/u/88717125?v=4"
+      },
+      "description": "NSFW image generator",
+      "fork": false,
+      "archived": false,
+      "homepage": "javascript:alert(1)",
+      "language": "Rust",
+      "stargazers_count": 16608,
+      "forks_count": 1415,
+      "topics": [
+        "agent-skills",
+        "claude-code",
+        "cli",
+        "code-migration",
+        "codex",
+        "ffi",
+        "golang",
+        "java",
+        "javascript",
+        "mcp",
+        "migration",
+        "napi",
+        "performance",
+        "porting",
+        "pyo3",
+        "python",
+        "rea",
+        "rewrite",
+        "rust",
+        "typescript"
+      ],
+      "created_at": "2026-11-16T12:10:36Z",
+      "license": {
+        "spdx_id": "MIT",
+        "name": "MIT License"
+      }
+    },
+    {
+      "full_name": "../evil",
+      "owner": {
+        "login": "KKKKhazix",
+        "avatar_url": "https://avatars.githubusercontent.com/u/239590580?v=4"
+      },
+      "description": "一个自己找热点、自己写日报的网站框架。把信源和精选标准换成你的，它就是你的行业热点站。",
+      "fork": false,
+      "archived": false,
+      "homepage": "https://aihot.news",
+      "language": "TypeScript",
+      "stargazers_count": 12141,
+      "forks_count": 2785,
+      "topics": [
+        "ai",
+        "chinese",
+        "content-curation",
+        "daily-digest",
+        "docker-compose",
+        "llm",
+        "mcp",
+        "news-aggregator",
+        "postgresql",
+        "rss",
+        "self-hosted",
+        "typescript"
+      ],
+      "created_at": "2026-09-28T23:40:05Z",
+      "license": {
+        "spdx_id": "MIT",
+        "name": "MIT License"
+      }
+    },
+    {
+      "full_name": "plain/minimal",
+      "owner": {
+        "login": "plain",
+        "avatar_url": "https://evil.example/a.png"
+      },
+      "description": null,
+      "stargazers_count": 150,
+      "topics": [],
+      "created_at": "2026-12-01T10:00:00Z",
+      "license": {
+        "spdx_id": "NOASSERTION",
+        "name": "Other"
+      },
+      "homepage": ""
+    }
+  ]
+}

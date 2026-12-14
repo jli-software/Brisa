@@ -24,6 +24,17 @@
 //! level = "major"
 //! ```
 //!
+//! Saved GitHub projects (stage 25, „Gemerkt“):
+//!
+//! ```toml
+//! [[github_saved]]
+//! repo = "obra/superpowers"
+//! ```
+//!
+//! Lists of later versions at the top (`extra`) stay as they are, so a
+//! new kind of list survives an older device (since stage 25; 0.18 and
+//! older drop them).
+//!
 //! Style, „Worauf achten“ and „Nur Betroffenes zeigen“ of a category live
 //! in `einstellungen.toml` (as in `settings.toml`). Fields this version does
 //! not know stay as they are (`extra`). What comes from the folder is
@@ -44,6 +55,8 @@ pub const MAX_CATEGORIES: usize = 200;
 pub const MAX_SOURCES: usize = 2_000;
 /// Most followed GitHub projects.
 pub const MAX_GITHUB: usize = 500;
+/// Most saved GitHub projects.
+pub const MAX_SAVED: usize = 2_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SourceList {
@@ -52,6 +65,25 @@ pub struct SourceList {
     /// Followed GitHub projects (stage 24).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub github: Vec<GithubEntry>,
+    /// Saved GitHub projects (stage 25).
+    #[serde(
+        default,
+        rename = "github_saved",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub saved: Vec<SavedEntry>,
+    /// Lists of later versions.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+/// A saved GitHub project.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedEntry {
+    /// `owner/name`.
+    pub repo: String,
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 /// A followed GitHub project.
@@ -123,9 +155,13 @@ pub fn priority_entry(priority: Priority) -> Option<String> {
 /// interval, priority) of each source.
 pub type PlainCategory = (String, Vec<(String, String, Option<i64>, Priority)>);
 
-/// What this version compares: the categories, and the followed projects
-/// with their level.
-pub type Plain = (Vec<PlainCategory>, Vec<(String, crate::github::Level)>);
+/// What this version compares: the categories, the followed projects
+/// with their level, and the saved projects.
+pub type Plain = (
+    Vec<PlainCategory>,
+    Vec<(String, crate::github::Level)>,
+    Vec<String>,
+);
 
 impl SourceList {
     /// From the file's table (without `format`); unusable entries become
@@ -221,9 +257,35 @@ impl SourceList {
                 extra: entry.extra,
             });
         }
+        let mut saved: Vec<SavedEntry> = Vec::new();
+        let mut names: HashSet<String> = HashSet::new();
+        for entry in self.saved {
+            let Some(repo) = crate::github::valid_name(entry.repo.trim()) else {
+                problems.push(crate::t!("sync.github_not_repo", repo = entry.repo.trim()));
+                continue;
+            };
+            if !names.insert(repo.to_lowercase()) {
+                continue;
+            }
+            if saved.len() >= MAX_SAVED {
+                problems.push(crate::t!("sync.too_many_saved", max = MAX_SAVED));
+                break;
+            }
+            saved.push(SavedEntry {
+                repo,
+                extra: entry.extra,
+            });
+        }
         SourceList {
             categories: out,
             github,
+            saved,
+            // `format` is the file's own line.
+            extra: self
+                .extra
+                .into_iter()
+                .filter(|(k, _)| k != "format")
+                .collect(),
         }
     }
 
@@ -259,7 +321,8 @@ impl SourceList {
                 )
             })
             .collect();
-        (categories, github)
+        let saved = self.saved.iter().map(|s| s.repo.to_lowercase()).collect();
+        (categories, github, saved)
     }
 
     /// The categories and sources in the database, in their order. Fields
@@ -318,7 +381,28 @@ impl SourceList {
                 repo: f.name,
             })
             .collect();
-        Ok(SourceList { categories, github })
+        let saved_extra: HashMap<String, &toml::Table> = keep
+            .saved
+            .iter()
+            .map(|s| (s.repo.to_lowercase(), &s.extra))
+            .collect();
+        let saved = db
+            .gh_saved_names()?
+            .into_iter()
+            .map(|name| SavedEntry {
+                extra: saved_extra
+                    .get(&name.to_lowercase())
+                    .map(|t| (*t).clone())
+                    .unwrap_or_default(),
+                repo: name,
+            })
+            .collect();
+        Ok(SourceList {
+            categories,
+            github,
+            saved,
+            extra: keep.extra.clone(),
+        })
     }
 }
 
@@ -465,6 +549,18 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
             db.gh_unfollow(&f.name).map_err(fail)?;
         }
     }
+    // Saved projects: new ones come, gone ones go (the project stays).
+    let saved = db.gh_saved_names().map_err(fail)?;
+    for entry in &want.saved {
+        if !saved.iter().any(|s| s.eq_ignore_ascii_case(&entry.repo)) {
+            db.gh_save(&entry.repo, now).map_err(fail)?;
+        }
+    }
+    for name in &saved {
+        if !want.saved.iter().any(|s| s.repo.eq_ignore_ascii_case(name)) {
+            db.gh_unsave(name).map_err(fail)?;
+        }
+    }
     let after = SourceList::from_db(db, &SourceList::default()).map_err(fail)?;
     applied.changed = before.plain() != after.plain();
     Ok(applied)
@@ -547,6 +643,51 @@ mod tests {
         );
         assert!(!apply(&mut db, &l).unwrap().changed);
         assert_eq!(SourceList::from_db(&db, &l).unwrap().plain(), l.plain());
+    }
+
+    #[test]
+    fn gemerkte_und_kuenftige_listen() {
+        let text = "[[github_saved]]\nrepo = \"obra/superpowers\"\nnotiz = \"später\"\n\n\
+                    [[github_saved]]\nrepo = \"Obra/Superpowers\"\n\n\
+                    [[github_saved]]\nrepo = \"kein projekt\"\n\n\
+                    [[github_saved]]\nrepo = \"localsend/localsend\"\n\n\
+                    [[kuenftig]]\nwas = \"eine Liste von morgen\"\n";
+        let mut problems = Vec::new();
+        let l = SourceList::from_table(toml::from_str(text).unwrap(), &mut problems).unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let names: Vec<&str> = l.saved.iter().map(|s| s.repo.as_str()).collect();
+        assert_eq!(names, ["obra/superpowers", "localsend/localsend"]);
+        assert_eq!(l.saved[0].extra["notiz"].as_str(), Some("später"));
+        assert!(l.extra.contains_key("kuenftig"), "unbekannte Liste bleibt");
+        // Hin und zurück: alles bleibt, auch die künftige Liste.
+        let out = l.to_text();
+        assert!(
+            out.contains("[[github_saved]]") && out.contains("[[kuenftig]]"),
+            "{out}"
+        );
+        let mut t: toml::Table = toml::from_str(&out).unwrap();
+        t.remove("format");
+        assert_eq!(list(&toml::to_string(&t).unwrap()), l);
+        // Auf die Datenbank: merken und vergessen; die künftige Liste
+        // kommt beim Schreiben aus der letzten Liste mit.
+        let mut db = Db::open_in_memory().unwrap();
+        db.gh_save("weg/projekt", 1).unwrap();
+        assert!(apply(&mut db, &l).unwrap().changed);
+        assert_eq!(
+            db.gh_saved_names().unwrap(),
+            [
+                "obra/superpowers".to_string(),
+                "localsend/localsend".to_string()
+            ]
+        );
+        assert!(!apply(&mut db, &l).unwrap().changed);
+        let back = SourceList::from_db(&db, &l).unwrap();
+        assert_eq!(back.plain(), l.plain());
+        assert_eq!(back, l, "Felder und Listen späterer Versionen bleiben");
+        // Eine alte Datei ohne Merkliste ist eine leere Merkliste.
+        let old = list("[[category]]\nname = \"KI\"\n");
+        assert!(old.saved.is_empty() && old.extra.is_empty());
+        assert!(!old.to_text().contains("github_saved"));
     }
 
     #[test]

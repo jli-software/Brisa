@@ -1,9 +1,12 @@
 //! GitHub in the database (schema 12): projects (`gh_repos`), the
 //! trending lists (`gh_lists`), followed projects (`gh_follows`) and
-//! their versions (`gh_releases`).
+//! their versions (`gh_releases`). Schema 13 (stage 25): what the
+//! searches of „Stöbern“ found (`gh_browse`, `gh_browse_state`) and the
+//! saved projects (`gh_saved`).
 
 use rusqlite::{OptionalExtension as _, params};
 
+use super::browse::{self, Area, Found};
 use super::page::About;
 use super::release::{self, Kind, Release};
 use super::{Fit, Level, Listed, Period, PictureKind, Platform};
@@ -39,6 +42,10 @@ pub struct Repo {
     pub gained: u64,
     /// Followed, at this level.
     pub followed: Option<Level>,
+    /// The area of „Stöbern“: by code, else the AI's; `None`: not known.
+    pub area: Option<Area>,
+    /// Saved („Gemerkt“).
+    pub saved: bool,
 }
 
 impl Repo {
@@ -67,7 +74,12 @@ impl Repo {
 
 const REPO_COLUMNS: &str = "r.name, r.description, r.language, r.stars, r.forks, r.license,
     r.topics, r.website, r.created, r.pictures, r.image_state, r.fit, r.release_tag,
-    r.release_at, r.platforms, r.assets, r.short_de, r.about_de, f.level";
+    r.release_at, r.platforms, r.assets, r.short_de, r.about_de, f.level,
+    COALESCE(r.area, r.ai_area), s.name IS NOT NULL";
+
+/// The joins [`REPO_COLUMNS`] needs (after `gh_repos r`).
+const REPO_JOINS: &str = "LEFT JOIN gh_follows f ON f.name = r.name
+    LEFT JOIN gh_saved s ON s.name = r.name";
 
 fn repo_row(row: &rusqlite::Row, gained: u64) -> rusqlite::Result<Repo> {
     let pictures: String = row.get(9)?;
@@ -106,6 +118,11 @@ fn repo_row(row: &rusqlite::Row, gained: u64) -> rusqlite::Result<Repo> {
             .get::<_, Option<String>>(18)?
             .as_deref()
             .and_then(Level::from_key),
+        area: row
+            .get::<_, Option<String>>(19)?
+            .as_deref()
+            .and_then(Area::from_key),
+        saved: row.get(20)?,
     })
 }
 
@@ -247,11 +264,11 @@ impl Db {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {REPO_COLUMNS}, l.gained FROM gh_lists l
              JOIN gh_repos r ON r.name = l.name
-             LEFT JOIN gh_follows f ON f.name = r.name
+             {REPO_JOINS}
              WHERE l.period = ?1 ORDER BY l.position"
         ))?;
         stmt.query_map([period.key()], |row| {
-            let gained: i64 = row.get(19)?;
+            let gained: i64 = row.get(21)?;
             repo_row(row, gained.max(0) as u64)
         })?
         .collect()
@@ -268,10 +285,7 @@ impl Db {
     pub fn gh_repo(&self, name: &str) -> Result<Option<Repo>> {
         self.conn()
             .query_row(
-                &format!(
-                    "SELECT {REPO_COLUMNS} FROM gh_repos r
-                     LEFT JOIN gh_follows f ON f.name = r.name WHERE r.name = ?1"
-                ),
+                &format!("SELECT {REPO_COLUMNS} FROM gh_repos r {REPO_JOINS} WHERE r.name = ?1"),
                 [name],
                 |row| repo_row(row, 0),
             )
@@ -287,35 +301,53 @@ impl Db {
 
     // ---- Pages, pictures, downloads -------------------------------------------------
 
-    /// Projects in a list or followed whose page or downloads are due:
-    /// followed first, never read before them, then in list order.
+    /// Projects in a list, followed, saved or found by „Stöbern“ whose
+    /// page or downloads are due: followed and saved first, never read
+    /// before them, then in list order, then what „Stöbern“ found (the
+    /// area `prefer` first, the most stars first). Projects only in
+    /// „Stöbern“ need no downloads (no „Nur Software“ there).
     pub fn gh_detail_jobs(
         &self,
         now: i64,
         page_every: i64,
         assets_every: i64,
         limit: usize,
+        prefer: Option<Area>,
     ) -> Result<Vec<DetailJob>> {
         let due = |column: &str, every: &str| {
             format!("(r.{column} IS NULL OR r.{column} <= ?1 - {every} OR r.{column} > ?1)")
         };
-        let (page, assets) = (due("page_at", "?2"), due("assets_at", "?3"));
+        let page = due("page_at", "?2");
+        let assets = format!(
+            "({} AND (f.name IS NOT NULL OR s.name IS NOT NULL OR l.name IS NOT NULL))",
+            due("assets_at", "?3")
+        );
         let mut stmt = self.conn().prepare(&format!(
             "SELECT r.name, {page}, {assets} FROM gh_repos r
              LEFT JOIN gh_follows f ON f.name = r.name
+             LEFT JOIN gh_saved s ON s.name = r.name
+             LEFT JOIN gh_browse b ON b.name = r.name
              LEFT JOIN (SELECT name, MIN(position) AS pos FROM gh_lists GROUP BY name) l
                     ON l.name = r.name
-             WHERE (f.name IS NOT NULL OR l.name IS NOT NULL) AND ({page} OR {assets})
-             ORDER BY f.name IS NULL, (r.page_at IS NOT NULL AND r.assets_at IS NOT NULL), l.pos
+             WHERE (f.name IS NOT NULL OR s.name IS NOT NULL OR l.name IS NOT NULL
+                    OR b.name IS NOT NULL) AND ({page} OR {assets})
+             ORDER BY f.name IS NULL AND s.name IS NULL, r.page_at IS NOT NULL,
+                      l.pos IS NULL, l.pos,
+                      CASE WHEN ?5 IS NULL THEN 0 ELSE COALESCE(r.area, r.ai_area) IS NOT ?5 END,
+                      r.stars DESC
              LIMIT ?4"
         ))?;
-        stmt.query_map(params![now, page_every, assets_every, limit as i64], |r| {
-            Ok(DetailJob {
-                name: r.get(0)?,
-                page: r.get(1)?,
-                assets: r.get(2)?,
-            })
-        })?
+        let prefer = prefer.map(Area::key);
+        stmt.query_map(
+            params![now, page_every, assets_every, limit as i64, prefer],
+            |r| {
+                Ok(DetailJob {
+                    name: r.get(0)?,
+                    page: r.get(1)?,
+                    assets: r.get(2)?,
+                })
+            },
+        )?
         .collect()
     }
 
@@ -349,7 +381,8 @@ impl Db {
                 license = ?7, created = ?8, page_at = ?9,
                 pictures = CASE WHEN ?10 THEN pictures ELSE ?11 END,
                 image_state = CASE WHEN ?10 THEN image_state ELSE 'pending' END,
-                fit = CASE WHEN ?10 THEN fit ELSE NULL END
+                fit = CASE WHEN ?10 THEN fit ELSE NULL END,
+                area = COALESCE(?12, area)
              WHERE name = ?1",
             params![
                 name,
@@ -363,6 +396,7 @@ impl Db {
                 now,
                 same,
                 pictures,
+                browse::area_of(&about.topics, &about.description, name).map(Area::key),
             ],
         )?;
         Ok(())
@@ -379,16 +413,21 @@ impl Db {
         Ok(())
     }
 
-    /// Pictures to load: (project, URL), projects in lists and followed.
+    /// Pictures to load: (project, URL), projects in lists, followed,
+    /// saved and found by „Stöbern“.
     pub fn gh_picture_jobs(&self, limit: usize) -> Result<Vec<(String, String)>> {
         let mut stmt = self.conn().prepare(
             "SELECT r.name, r.pictures FROM gh_repos r
              LEFT JOIN gh_follows f ON f.name = r.name
+             LEFT JOIN gh_saved s ON s.name = r.name
+             LEFT JOIN gh_browse b ON b.name = r.name
              LEFT JOIN (SELECT name, MIN(position) AS pos FROM gh_lists GROUP BY name) l
                     ON l.name = r.name
              WHERE r.image_state = 'pending' AND r.pictures != ''
-               AND (f.name IS NOT NULL OR l.name IS NOT NULL)
-             ORDER BY f.name IS NULL, l.pos LIMIT ?1",
+               AND (f.name IS NOT NULL OR s.name IS NOT NULL OR l.name IS NOT NULL
+                    OR b.name IS NOT NULL)
+             ORDER BY f.name IS NULL AND s.name IS NULL, l.pos IS NULL, l.pos, r.stars DESC
+             LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -476,15 +515,20 @@ impl Db {
 
     // ---- AI ----------------------------------------------------------------------
 
-    /// Projects without short title yet (lists first, in their order).
+    /// Projects without short title yet: lists first, in their order,
+    /// then saved ones, then what „Stöbern“ found (most stars first).
     pub fn gh_repo_ai_jobs(&self, limit: usize) -> Result<Vec<RepoJob>> {
         let mut stmt = self.conn().prepare(
             "SELECT r.name, r.description, r.topics, r.language FROM gh_repos r
              LEFT JOIN gh_follows f ON f.name = r.name
+             LEFT JOIN gh_saved s ON s.name = r.name
+             LEFT JOIN gh_browse b ON b.name = r.name
              LEFT JOIN (SELECT name, MIN(position) AS pos FROM gh_lists GROUP BY name) l
                     ON l.name = r.name
-             WHERE r.ai_state = 'pending' AND (f.name IS NOT NULL OR l.name IS NOT NULL)
-             ORDER BY l.pos IS NULL, l.pos LIMIT ?1",
+             WHERE r.ai_state = 'pending'
+               AND (f.name IS NOT NULL OR s.name IS NOT NULL OR l.name IS NOT NULL
+                    OR b.name IS NOT NULL)
+             ORDER BY l.pos IS NULL, l.pos, s.name IS NULL, r.stars DESC LIMIT ?1",
         )?;
         stmt.query_map([limit as i64], |r| {
             let topics: String = r.get(2)?;
@@ -502,10 +546,19 @@ impl Db {
         .collect()
     }
 
-    pub fn gh_store_repo_ai(&mut self, name: &str, short: &str, about: &str) -> Result<()> {
+    /// The AI's short title, two sentences and area (used only where the
+    /// code found none).
+    pub fn gh_store_repo_ai(
+        &mut self,
+        name: &str,
+        short: &str,
+        about: &str,
+        area: Option<Area>,
+    ) -> Result<()> {
         self.conn().execute(
-            "UPDATE gh_repos SET short_de = ?2, about_de = ?3, ai_state = 'done' WHERE name = ?1",
-            params![name, short, about],
+            "UPDATE gh_repos SET short_de = ?2, about_de = ?3, ai_area = ?4, ai_state = 'done'
+             WHERE name = ?1",
+            params![name, short, about, area.map(Area::key)],
         )?;
         Ok(())
     }
@@ -770,6 +823,194 @@ impl Db {
             }
         }
         tx.commit()
+    }
+
+    // ---- Stöbern ----------------------------------------------------------------------
+
+    /// Stores what the search for `topic` found at `now`: new projects
+    /// (with the owner's avatar as picture until the page is read), stars
+    /// and what the search says of known ones; the area by code, else
+    /// `hint` (the area of the topic). Then forgets what no search found
+    /// for [`browse::FORGET_AFTER`] and keeps [`browse::PER_AREA`] per area.
+    pub fn gh_store_found(
+        &mut self,
+        topic: &str,
+        hint: Area,
+        found: &[Found],
+        now: i64,
+    ) -> Result<()> {
+        let tx = self.conn_mut().transaction()?;
+        {
+            let mut upsert = tx.prepare(
+                "INSERT INTO gh_repos (name, description, language, stars, forks, topics, created,
+                                       website, license, pictures, area)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, COALESCE(?11, ?12))
+                 ON CONFLICT(name) DO UPDATE SET
+                    description = CASE WHEN description = '' THEN excluded.description
+                                       ELSE description END,
+                    language = COALESCE(language, excluded.language),
+                    stars = MAX(stars, excluded.stars),
+                    forks = MAX(forks, excluded.forks),
+                    topics = CASE WHEN topics = '' THEN excluded.topics ELSE topics END,
+                    created = COALESCE(created, excluded.created),
+                    website = COALESCE(website, excluded.website),
+                    license = COALESCE(license, excluded.license),
+                    pictures = CASE WHEN pictures = '' THEN excluded.pictures ELSE pictures END,
+                    area = COALESCE(?11, area, ?12)",
+            )?;
+            let mut seen = tx.prepare(
+                "INSERT INTO gh_browse (name, found) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET found = ?2",
+            )?;
+            for f in found {
+                let l = &f.listed;
+                let pictures = f
+                    .avatar
+                    .as_ref()
+                    .map(|a| format!("{} {a}", super::PictureKind::Avatar.key()))
+                    .unwrap_or_default();
+                upsert.execute(params![
+                    l.name,
+                    l.description,
+                    l.language,
+                    l.stars as i64,
+                    l.forks as i64,
+                    f.topics.join(","),
+                    f.created,
+                    f.website,
+                    f.license,
+                    pictures,
+                    browse::area_of(&f.topics, &l.description, &l.name).map(Area::key),
+                    hint.key(),
+                ])?;
+                seen.execute(params![l.name, now])?;
+            }
+            tx.execute(
+                "INSERT INTO gh_browse_state (topic, fetched, asked) VALUES (?1, ?2, ?2)
+                 ON CONFLICT(topic) DO UPDATE SET fetched = ?2, asked = ?2",
+                params![topic, now],
+            )?;
+            tx.execute(
+                "DELETE FROM gh_browse WHERE found < ?1 OR found > ?2",
+                params![now - browse::FORGET_AFTER, now + 86_400],
+            )?;
+            tx.execute(
+                "DELETE FROM gh_browse WHERE name IN (
+                   SELECT name FROM (
+                     SELECT b.name, ROW_NUMBER() OVER (
+                       PARTITION BY COALESCE(r.area, r.ai_area, '')
+                       ORDER BY r.stars DESC, b.name) AS n
+                     FROM gh_browse b JOIN gh_repos r ON r.name = b.name)
+                   WHERE n > ?1)",
+                [browse::PER_AREA as i64],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// The search for `topic` failed at `now`: due again in an hour.
+    pub fn gh_browse_failed(&mut self, topic: &str, now: i64) -> Result<()> {
+        let fetched = now - browse::BROWSE_EVERY + 3_600;
+        self.conn().execute(
+            "INSERT INTO gh_browse_state (topic, fetched, asked) VALUES (?1, ?2, ?3)
+             ON CONFLICT(topic) DO UPDATE SET fetched = ?2, asked = ?3",
+            params![topic, fetched, now],
+        )?;
+        Ok(())
+    }
+
+    /// The next search due: the topics of `prefer` first, then in the
+    /// order of [`browse::QUERIES`]. `None`: every topic is fresh.
+    pub fn gh_browse_next(
+        &self,
+        now: i64,
+        prefer: Option<Area>,
+    ) -> Result<Option<(Area, &'static str)>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT fetched FROM gh_browse_state WHERE topic = ?1")?;
+        let mut due = Vec::new();
+        for (area, topic) in browse::QUERIES {
+            let fetched: Option<i64> = stmt.query_row([topic], |r| r.get(0)).optional()?;
+            if super::rate::due(fetched, browse::BROWSE_EVERY, now) {
+                due.push((*area, *topic));
+            }
+        }
+        Ok(due
+            .iter()
+            .find(|(a, _)| Some(*a) == prefer)
+            .or(due.first())
+            .copied())
+    }
+
+    /// When the last search was asked (the gap to the next one).
+    pub fn gh_browse_last_asked(&self) -> Result<Option<i64>> {
+        self.conn()
+            .query_row("SELECT MAX(asked) FROM gh_browse_state", [], |r| r.get(0))
+    }
+
+    /// Until when the search waits after GitHub said „too many“ (only the
+    /// search: pages and pictures go on).
+    pub fn gh_browse_paused_until(&self) -> Result<Option<i64>> {
+        self.conn()
+            .query_row("SELECT until FROM gh_browse_pause WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+    }
+
+    pub fn gh_browse_pause(&mut self, until: i64) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO gh_browse_pause (id, until) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET until = ?1",
+            [until],
+        )?;
+        Ok(())
+    }
+
+    /// Everything „Stöbern“ found, the most stars first (the wall mixes).
+    pub fn gh_browse_list(&self) -> Result<Vec<Repo>> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {REPO_COLUMNS} FROM gh_browse b JOIN gh_repos r ON r.name = b.name
+             {REPO_JOINS} ORDER BY r.stars DESC, r.name"
+        ))?;
+        stmt.query_map([], |row| repo_row(row, 0))?.collect()
+    }
+
+    // ---- Gemerkt ------------------------------------------------------------------------
+
+    /// Saves `name` (known or not: its page comes with the next round).
+    pub fn gh_save(&mut self, name: &str, now: i64) -> Result<()> {
+        self.gh_ensure_repo(name)?;
+        self.conn().execute(
+            "INSERT OR IGNORE INTO gh_saved (name, added) VALUES (?1, ?2)",
+            params![name, now],
+        )?;
+        Ok(())
+    }
+
+    /// No longer saved; the project itself stays (it may be in a list).
+    pub fn gh_unsave(&mut self, name: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM gh_saved WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
+    /// The saved projects' names, in the order they were saved.
+    pub fn gh_saved_names(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT name FROM gh_saved ORDER BY added, rowid")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
+    /// The saved projects, the newest first.
+    pub fn gh_saved_list(&self) -> Result<Vec<Repo>> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {REPO_COLUMNS} FROM gh_saved s2 JOIN gh_repos r ON r.name = s2.name
+             {REPO_JOINS} ORDER BY s2.added DESC, s2.rowid DESC"
+        ))?;
+        stmt.query_map([], |row| repo_row(row, 0))?.collect()
     }
 
     // ---- Pause ---------------------------------------------------------------------

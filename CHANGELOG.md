@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.19.0 – 2026-12-14
+
+GitHub: browse many fresh projects by area and save what interests you.
+
+- **Stöbern** (new tab in the GitHub area): fresh, popular projects of
+  every kind – AI agents, skills and MCP servers, frameworks and models,
+  tools, self-hosted services, apps – not only programs to install.
+  Pills on top choose the area („Alles“ shows all), „Neu mischen“ mixes
+  the wall anew. Brisa asks GitHub's search for projects created in the
+  last 90 days with 100 stars or more, topic by topic, and keeps the 60
+  with the most stars per area (about 360 in all; measured 14.12.2026:
+  17 searches in under two minutes). Without a key GitHub allows 10
+  searches a minute: Brisa asks one every 7 seconds, each topic at most
+  every 12 hours, and only after you opened „Stöbern“. Until a project's
+  page is read its tile shows the owner's avatar.
+- **Areas by code first:** a project's topics (`mcp`, `ai-agents`,
+  `self-hosted`, `tauri` …) decide its area, else words of its
+  description; the AI decides only the unclear ones, in the same request
+  as the short title (no extra request).
+- **Merken:** a bookmark on every tile of „Entdecken“ and „Stöbern“ and in
+  the card, or `b` with the card open. **Gemerkt** (new tab) shows the
+  saved projects as a wall, newest first, with a pill per area and its
+  count, and „Folgen“ / „Folge ich“ on each tile. Unsaving there leaves
+  the tile in place (bookmark empty) until you leave the tab. Saved
+  projects stay even when they fall out of every list, and get their
+  page, picture and downloads like followed ones.
+- **Sync:** saved projects travel in `quellen.toml` as `[[github_saved]]`
+  and are merged three ways like the rest. Lists a later Brisa adds to
+  `quellen.toml` now survive this version. Update Brisa on every device
+  before saving: 0.18 and older drop the saved list when they write.
+- **Settings → GitHub:** areas of „Stöbern“ on or off; the saved projects
+  as a list with a button to remove each.
+- A „too many“ from the search pauses only the search; pages, pictures
+  and followed projects go on.
+- Database schema 13 (`gh_browse`, `gh_saved`, areas of projects).
+
 ## 0.18.0 – 2026-12-13
 
 GitHub in Brisa: discover new software as a wall of pictures, follow the

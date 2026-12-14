@@ -13,8 +13,11 @@
 //! (today, week, month); `--github repo <owner/name> …` a project's page,
 //! newest version and downloads; `--github follow <owner/name> …` its
 //! versions and which a follower sees; `--github fill <brisa.db>
-//! [owner/name …]` fills a (test) database like the area does – lists,
-//! details, pictures, and follows the projects named (no AI).
+//! [--browse] [--save <owner/name>] [owner/name …]` fills a (test)
+//! database like the area does – lists, details, pictures, follows the
+//! projects named, with `--browse` the searches of „Stöbern“ (stage 25),
+//! `--save` saves one (no AI). `--github browse [topic …]` measures the
+//! searches of „Stöbern“: projects per area, examples, time.
 
 fn main() {
     let fetcher = brisa_core::fetch::Fetcher::new().expect("HTTP-Client");
@@ -263,8 +266,47 @@ fn github(fetcher: &brisa_core::fetch::Fetcher, args: &[String]) {
         Some("fill") => {
             let path = std::path::PathBuf::from(args.get(1).expect("fill <brisa.db>"));
             let mut db = brisa_core::db::Db::open(&path).expect("Datenbank");
+            // `--browse`: also the searches of „Stöbern“ (paced, ~2 min),
+            // `--save <owner/name>`: also saved.
+            let mut browse = false;
+            let mut save = false;
             for name in &args[2..] {
-                db.gh_follow(name, Level::Important, now).expect("folgen");
+                match name.as_str() {
+                    "--browse" => browse = true,
+                    "--save" => save = true,
+                    _ if save => {
+                        db.gh_save(name, now).expect("merken");
+                        save = false;
+                    }
+                    _ => db.gh_follow(name, Level::Important, now).expect("folgen"),
+                }
+            }
+            if browse {
+                let start = std::time::Instant::now();
+                loop {
+                    let r = github::work::browse_step(
+                        &mut db,
+                        &fetch,
+                        brisa_core::now(),
+                        None,
+                        github::browse::SEARCH_GAP,
+                    )
+                    .expect("Stöbern");
+                    if r.changed {
+                        println!(
+                            "Stöbern: {} Projekte",
+                            db.gh_browse_list().expect("Liste").len()
+                        );
+                    }
+                    if !r.more || r.search_paused_until.is_some() || r.offline {
+                        println!("Stöbern fertig in {} s: {r:?}", start.elapsed().as_secs());
+                        break;
+                    }
+                    if let Some(at) = r.wait_until {
+                        let wait = (at - brisa_core::now()).max(0) as u64;
+                        std::thread::sleep(std::time::Duration::from_secs(wait));
+                    }
+                }
             }
             for period in Period::ALL {
                 let report =
@@ -273,7 +315,7 @@ fn github(fetcher: &brisa_core::fetch::Fetcher, args: &[String]) {
             }
             let dir = path.parent().unwrap_or(std::path::Path::new("."));
             let cache = brisa_core::images::Cache::in_data_dir(dir);
-            for round in 0..60 {
+            for round in 0..400 {
                 let report = github::work::step(&mut db, &fetch, &cache, brisa_core::now())
                     .expect("Details");
                 println!("Runde {round}: {report:?}");
@@ -284,8 +326,98 @@ fn github(fetcher: &brisa_core::fetch::Fetcher, args: &[String]) {
             let report = github::work::follow_step(&mut db, &fetch, now).expect("Folgen");
             println!("Folgen: {report:?}");
         }
+        Some("browse") => browse(&fetch, now, &args[1..]),
         _ => eprintln!(
-            "--github trending | repo <owner/name>… | follow <owner/name>… | fill <brisa.db> [owner/name…]"
+            "--github trending | browse [thema…] | repo <owner/name>… | follow <owner/name>… | fill <brisa.db> [--browse] [--save <owner/name>] [owner/name…]"
         ),
+    }
+}
+
+/// `--github browse [topic…]`: the searches of „Stöbern“ (all of
+/// [`brisa_core::github::browse::QUERIES`], or the topics named), paced
+/// like the app (one every `SEARCH_GAP` seconds); then per area how many
+/// different projects, examples, and how long it took.
+fn browse(
+    fetch: &dyn Fn(&str, brisa_core::fetch::Kind) -> Result<brisa_core::fetch::Fetched, String>,
+    now: i64,
+    topics: &[String],
+) {
+    use brisa_core::fetch::Kind;
+    use brisa_core::github::browse::{self, Area};
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    let queries: Vec<(Option<Area>, String)> = if topics.is_empty() {
+        browse::QUERIES
+            .iter()
+            .map(|(a, t)| (Some(*a), t.to_string()))
+            .collect()
+    } else {
+        topics.iter().map(|t| (None, t.clone())).collect()
+    };
+    let start = std::time::Instant::now();
+    type Entry = (Area, u64, String, String);
+    let mut seen: HashMap<String, Entry> = HashMap::new();
+    let mut unclear: HashSet<String> = HashSet::new();
+    for (i, (area, topic)) in queries.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(browse::SEARCH_GAP as u64));
+        }
+        let asked = std::time::Instant::now();
+        match fetch(&browse::url(topic, now), Kind::Github).and_then(|f| browse::parse(&f.body)) {
+            Ok(found) => {
+                let mut new = 0;
+                for f in &found {
+                    let code = browse::area_of(&f.topics, &f.listed.description, &f.listed.name);
+                    if code.is_none() {
+                        unclear.insert(f.listed.name.clone());
+                    }
+                    let Some(a) = code.or(*area) else { continue };
+                    if seen
+                        .insert(
+                            f.listed.name.clone(),
+                            (
+                                a,
+                                f.listed.stars,
+                                f.listed.description.chars().take(70).collect(),
+                                f.topics.join(","),
+                            ),
+                        )
+                        .is_none()
+                    {
+                        new += 1;
+                    }
+                }
+                println!(
+                    "{:<20} {:>3} Treffer, {:>3} neu, {} ms",
+                    topic,
+                    found.len(),
+                    new,
+                    asked.elapsed().as_millis()
+                );
+            }
+            Err(e) => println!("{topic:<20} FEHLER {e}"),
+        }
+    }
+    let mut by_area: BTreeMap<Area, Vec<(&String, &Entry)>> = BTreeMap::new();
+    for (name, entry) in &seen {
+        by_area.entry(entry.0).or_default().push((name, entry));
+    }
+    println!(
+        "\n{} verschiedene Projekte in {} s, {} ohne Bereich aus dem Code (Hinweis der Suche genommen)",
+        seen.len(),
+        start.elapsed().as_secs(),
+        unclear.len()
+    );
+    for (area, mut list) in by_area {
+        list.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        println!("\n{} – {} Projekte", area.label(), list.len());
+        for (name, (_, stars, description, topics)) in list.iter().take(6) {
+            println!(
+                "  {:<40} ★{:>6}  {}  [{}]",
+                name,
+                brisa_core::github::short_count(*stars),
+                description,
+                topics.chars().take(60).collect::<String>()
+            );
+        }
     }
 }

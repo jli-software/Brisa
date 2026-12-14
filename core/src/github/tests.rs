@@ -514,7 +514,7 @@ fn liste_speichern_und_lesen() {
     );
     // Seiten fällig: nur wer in einer Liste ist oder gefolgt wird.
     let jobs = db
-        .gh_detail_jobs(NOW, rate::PAGE_EVERY, rate::ASSETS_EVERY, 10)
+        .gh_detail_jobs(NOW, rate::PAGE_EVERY, rate::ASSETS_EVERY, 10, None)
         .unwrap();
     assert_eq!(jobs.len(), 1);
     assert!(jobs[0].name == "b/two" && jobs[0].page && jobs[0].assets);
@@ -687,18 +687,22 @@ fn ki_schreibt_titel_und_ordnet_versionen_ein() {
 
 #[test]
 fn ki_antwort_wird_geprueft() {
-    let ok = r#"{"repos":[{"id":0,"short_de":"  „Dateien teilen“ ","about_de":"Teilt Dateien."},
-                         {"id":7,"short_de":"zu weit","about_de":""},
-                         {"id":1,"short_de":"","about_de":"leer"}]}"#;
+    let ok = r#"{"repos":[{"id":0,"short_de":"  „Dateien teilen“ ","about_de":"Teilt Dateien.","area":"apps"},
+                         {"id":7,"short_de":"zu weit","about_de":"","area":"tools"},
+                         {"id":1,"short_de":"","about_de":"leer","area":"tools"}]}"#;
     let checked = ai::check_repos(ok, 2).unwrap();
     assert_eq!(
         checked,
-        vec![(
-            0,
-            "Dateien teilen".to_string(),
-            "Teilt Dateien.".to_string()
-        )]
+        vec![ai::RepoAi {
+            pos: 0,
+            short: "Dateien teilen".to_string(),
+            about: "Teilt Dateien.".to_string(),
+            area: Some(super::browse::Area::Apps),
+        }]
     );
+    // Ein unbekannter Bereich zählt nicht (der Code entscheidet weiter).
+    let odd = r#"{"repos":[{"id":0,"short_de":"x","about_de":"y","area":"spiele"}]}"#;
+    assert_eq!(ai::check_repos(odd, 1).unwrap()[0].area, None);
     assert!(ai::check_repos("kein json", 2).is_err());
     let releases = r#"{"releases":[{"id":0,"significance":4,"title_de":"x","whats_new_de":"y"},
                                    {"id":1,"significance":2,"title_de":"Z 1.2","whats_new_de":"Neu"}]}"#;
