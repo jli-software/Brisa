@@ -275,6 +275,7 @@ mod tests {
 
     fn row(id: i64, source: i64, age: i64) -> ArticleRow {
         ArticleRow {
+            colors: Default::default(),
             id,
             source_id: source,
             category_id: 1,

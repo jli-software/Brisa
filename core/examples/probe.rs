@@ -16,7 +16,7 @@
 //! [--browse] [--save <owner/name>] [owner/name …]` fills a (test)
 //! database like the area does – lists, details, pictures, follows the
 //! projects named, with `--browse` the searches of „Stöbern“ (stage 25),
-//! `--save` saves one (no AI). `--github browse [topic …]` measures the
+//! `--save` colors one red (no AI). `--github browse [topic …]` measures the
 //! searches of „Stöbern“: projects per area, examples, time.
 
 fn main() {
@@ -267,7 +267,7 @@ fn github(fetcher: &brisa_core::fetch::Fetcher, args: &[String]) {
             let path = std::path::PathBuf::from(args.get(1).expect("fill <brisa.db>"));
             let mut db = brisa_core::db::Db::open(&path).expect("Datenbank");
             // `--browse`: also the searches of „Stöbern“ (paced, ~2 min),
-            // `--save <owner/name>`: also saved.
+            // `--save <owner/name>`: also colored red.
             let mut browse = false;
             let mut save = false;
             for name in &args[2..] {
@@ -275,7 +275,13 @@ fn github(fetcher: &brisa_core::fetch::Fetcher, args: &[String]) {
                     "--browse" => browse = true,
                     "--save" => save = true,
                     _ if save => {
-                        db.gh_save(name, now).expect("merken");
+                        db.set_color(
+                            &brisa_core::marks::Item::Repo(name.into()),
+                            brisa_core::marks::Color::Red,
+                            true,
+                            now,
+                        )
+                        .expect("markieren");
                         save = false;
                     }
                     _ => db.gh_follow(name, Level::Important, now).expect("folgen"),

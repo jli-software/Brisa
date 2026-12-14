@@ -728,6 +728,7 @@ mod tests {
         use crate::db::{ArticleRow, ImageState, UnreadMark};
         let now = 1_800_000_000;
         let row = |id: i64, title: &str, age: i64, rating: Option<Rating>| ArticleRow {
+            colors: Default::default(),
             id,
             source_id: 1,
             category_id: 1,
@@ -756,6 +757,7 @@ mod tests {
             significance: None,
         };
         let news = |id: i64, title: &str, age: i64, important: bool, marks: Vec<Mark>| ArticleRow {
+            colors: Default::default(),
             category: "KI".into(),
             important,
             marks,

@@ -2,7 +2,7 @@
 //! trending lists (`gh_lists`), followed projects (`gh_follows`) and
 //! their versions (`gh_releases`). Schema 13 (stage 25): what the
 //! searches of „Stöbern“ found (`gh_browse`, `gh_browse_state`) and the
-//! saved projects (`gh_saved`).
+//! saved projects (`gh_saved`; since stage 28 the colors, `crate::marks`).
 
 use rusqlite::{OptionalExtension as _, params};
 
@@ -44,8 +44,8 @@ pub struct Repo {
     pub followed: Option<Level>,
     /// The area of „Stöbern“: by code, else the AI's; `None`: not known.
     pub area: Option<Area>,
-    /// Saved („Gemerkt“).
-    pub saved: bool,
+    /// The user's colors (stage 28; „Gemerkt“ of stage 25 became red).
+    pub colors: crate::marks::Colors,
 }
 
 impl Repo {
@@ -75,11 +75,11 @@ impl Repo {
 const REPO_COLUMNS: &str = "r.name, r.description, r.language, r.stars, r.forks, r.license,
     r.topics, r.website, r.created, r.pictures, r.image_state, r.fit, r.release_tag,
     r.release_at, r.platforms, r.assets, r.short_de, r.about_de, f.level,
-    COALESCE(r.area, r.ai_area), s.name IS NOT NULL";
+    COALESCE(r.area, r.ai_area), (SELECT COALESCE(SUM(1 << (m.color - 1)), 0) FROM marks m
+     WHERE m.kind = 'repo' AND m.key = r.name AND m.state = 1)";
 
 /// The joins [`REPO_COLUMNS`] needs (after `gh_repos r`).
-const REPO_JOINS: &str = "LEFT JOIN gh_follows f ON f.name = r.name
-    LEFT JOIN gh_saved s ON s.name = r.name";
+const REPO_JOINS: &str = "LEFT JOIN gh_follows f ON f.name = r.name";
 
 fn repo_row(row: &rusqlite::Row, gained: u64) -> rusqlite::Result<Repo> {
     let pictures: String = row.get(9)?;
@@ -122,7 +122,7 @@ fn repo_row(row: &rusqlite::Row, gained: u64) -> rusqlite::Result<Repo> {
             .get::<_, Option<String>>(19)?
             .as_deref()
             .and_then(Area::from_key),
-        saved: row.get(20)?,
+        colors: crate::marks::Colors::from_bits(row.get(20)?),
     })
 }
 
@@ -325,7 +325,8 @@ impl Db {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT r.name, {page}, {assets} FROM gh_repos r
              LEFT JOIN gh_follows f ON f.name = r.name
-             LEFT JOIN gh_saved s ON s.name = r.name
+             LEFT JOIN (SELECT DISTINCT key AS name FROM marks WHERE kind = 'repo' AND state = 1) s
+                    ON s.name = r.name
              LEFT JOIN gh_browse b ON b.name = r.name
              LEFT JOIN (SELECT name, MIN(position) AS pos FROM gh_lists GROUP BY name) l
                     ON l.name = r.name
@@ -419,7 +420,8 @@ impl Db {
         let mut stmt = self.conn().prepare(
             "SELECT r.name, r.pictures FROM gh_repos r
              LEFT JOIN gh_follows f ON f.name = r.name
-             LEFT JOIN gh_saved s ON s.name = r.name
+             LEFT JOIN (SELECT DISTINCT key AS name FROM marks WHERE kind = 'repo' AND state = 1) s
+                    ON s.name = r.name
              LEFT JOIN gh_browse b ON b.name = r.name
              LEFT JOIN (SELECT name, MIN(position) AS pos FROM gh_lists GROUP BY name) l
                     ON l.name = r.name
@@ -521,7 +523,8 @@ impl Db {
         let mut stmt = self.conn().prepare(
             "SELECT r.name, r.description, r.topics, r.language FROM gh_repos r
              LEFT JOIN gh_follows f ON f.name = r.name
-             LEFT JOIN gh_saved s ON s.name = r.name
+             LEFT JOIN (SELECT DISTINCT key AS name FROM marks WHERE kind = 'repo' AND state = 1) s
+                    ON s.name = r.name
              LEFT JOIN gh_browse b ON b.name = r.name
              LEFT JOIN (SELECT name, MIN(position) AS pos FROM gh_lists GROUP BY name) l
                     ON l.name = r.name
@@ -977,40 +980,19 @@ impl Db {
         stmt.query_map([], |row| repo_row(row, 0))?.collect()
     }
 
-    // ---- Gemerkt ------------------------------------------------------------------------
+    // ---- Colors ------------------------------------------------------------------
 
-    /// Saves `name` (known or not: its page comes with the next round).
-    pub fn gh_save(&mut self, name: &str, now: i64) -> Result<()> {
-        self.gh_ensure_repo(name)?;
-        self.conn().execute(
-            "INSERT OR IGNORE INTO gh_saved (name, added) VALUES (?1, ?2)",
-            params![name, now],
-        )?;
-        Ok(())
-    }
-
-    /// No longer saved; the project itself stays (it may be in a list).
-    pub fn gh_unsave(&mut self, name: &str) -> Result<()> {
-        self.conn()
-            .execute("DELETE FROM gh_saved WHERE name = ?1", [name])?;
-        Ok(())
-    }
-
-    /// The saved projects' names, in the order they were saved.
-    pub fn gh_saved_names(&self) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn()
-            .prepare("SELECT name FROM gh_saved ORDER BY added, rowid")?;
-        stmt.query_map([], |r| r.get(0))?.collect()
-    }
-
-    /// The saved projects, the newest first.
-    pub fn gh_saved_list(&self) -> Result<Vec<Repo>> {
+    /// The projects with `color` and when they got it.
+    pub fn gh_colored(&self, color: crate::marks::Color) -> Result<Vec<(Repo, i64)>> {
         let mut stmt = self.conn().prepare(&format!(
-            "SELECT {REPO_COLUMNS} FROM gh_saved s2 JOIN gh_repos r ON r.name = s2.name
-             {REPO_JOINS} ORDER BY s2.added DESC, s2.rowid DESC"
+            "SELECT {REPO_COLUMNS}, m2.at FROM marks m2 JOIN gh_repos r ON r.name = m2.key
+             {REPO_JOINS}
+             WHERE m2.kind = 'repo' AND m2.color = ?1 AND m2.state = 1"
         ))?;
-        stmt.query_map([], |row| repo_row(row, 0))?.collect()
+        stmt.query_map([color.number()], |row| {
+            Ok((repo_row(row, 0)?, row.get(21)?))
+        })?
+        .collect()
     }
 
     // ---- Pause ---------------------------------------------------------------------

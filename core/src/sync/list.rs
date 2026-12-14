@@ -24,12 +24,11 @@
 //! level = "major"
 //! ```
 //!
-//! Saved GitHub projects (stage 25, „Gemerkt“):
-//!
-//! ```toml
-//! [[github_saved]]
-//! repo = "obra/superpowers"
-//! ```
+//! The saved GitHub projects of stage 25 (`[[github_saved]]`) became the
+//! color red (stage 28, synced in `farben/`, see `super::colors`). The list
+//! stays in the file as one of an unknown version, for devices before
+//! 0.21; a project there without any color history here becomes red
+//! (as old as possible, so every real change wins).
 //!
 //! Status services (stage 26), `muted` left out when empty:
 //!
@@ -66,7 +65,7 @@ pub const MAX_CATEGORIES: usize = 200;
 pub const MAX_SOURCES: usize = 2_000;
 /// Most followed GitHub projects.
 pub const MAX_GITHUB: usize = 500;
-/// Most saved GitHub projects.
+/// Most saved GitHub projects taken from an older device.
 pub const MAX_SAVED: usize = 2_000;
 /// Most status services.
 pub const MAX_STATUS: usize = 200;
@@ -80,13 +79,6 @@ pub struct SourceList {
     /// Followed GitHub projects (stage 24).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub github: Vec<GithubEntry>,
-    /// Saved GitHub projects (stage 25).
-    #[serde(
-        default,
-        rename = "github_saved",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub saved: Vec<SavedEntry>,
     /// Status services (stage 26).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status: Vec<StatusEntry>,
@@ -108,15 +100,6 @@ pub struct StatusEntry {
     /// Muted component names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub muted: Vec<String>,
-    #[serde(flatten)]
-    pub extra: toml::Table,
-}
-
-/// A saved GitHub project.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct SavedEntry {
-    /// `owner/name`.
-    pub repo: String,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -194,12 +177,10 @@ pub fn priority_entry(priority: Priority) -> Option<String> {
 pub type PlainCategory = (String, Vec<(String, String, Option<i64>, Priority, bool)>);
 
 /// What this version compares: the categories, the followed projects
-/// with their level, the saved projects and the status services (URL,
-/// platform, muted).
+/// with their level and the status services (URL, platform, muted).
 pub type Plain = (
     Vec<PlainCategory>,
     Vec<(String, crate::github::Level)>,
-    Vec<String>,
     Vec<(String, String, Vec<String>)>,
 );
 
@@ -298,25 +279,6 @@ impl SourceList {
                 extra: entry.extra,
             });
         }
-        let mut saved: Vec<SavedEntry> = Vec::new();
-        let mut names: HashSet<String> = HashSet::new();
-        for entry in self.saved {
-            let Some(repo) = crate::github::valid_name(entry.repo.trim()) else {
-                problems.push(crate::t!("sync.github_not_repo", repo = entry.repo.trim()));
-                continue;
-            };
-            if !names.insert(repo.to_lowercase()) {
-                continue;
-            }
-            if saved.len() >= MAX_SAVED {
-                problems.push(crate::t!("sync.too_many_saved", max = MAX_SAVED));
-                break;
-            }
-            saved.push(SavedEntry {
-                repo,
-                extra: entry.extra,
-            });
-        }
         let mut status: Vec<StatusEntry> = Vec::new();
         for entry in self.status {
             let platform = crate::status::Platform::from_key(entry.platform.trim());
@@ -359,7 +321,6 @@ impl SourceList {
         SourceList {
             categories: out,
             github,
-            saved,
             status,
             // `format` is the file's own line.
             extra: self
@@ -410,13 +371,12 @@ impl SourceList {
                 )
             })
             .collect();
-        let saved = self.saved.iter().map(|s| s.repo.to_lowercase()).collect();
         let status = self
             .status
             .iter()
             .map(|s| (s.url.clone(), s.platform.clone(), s.muted.clone()))
             .collect();
-        (categories, github, saved, status)
+        (categories, github, status)
     }
 
     /// The categories and sources in the database, in their order. Fields
@@ -476,22 +436,6 @@ impl SourceList {
                 repo: f.name,
             })
             .collect();
-        let saved_extra: HashMap<String, &toml::Table> = keep
-            .saved
-            .iter()
-            .map(|s| (s.repo.to_lowercase(), &s.extra))
-            .collect();
-        let saved = db
-            .gh_saved_names()?
-            .into_iter()
-            .map(|name| SavedEntry {
-                extra: saved_extra
-                    .get(&name.to_lowercase())
-                    .map(|t| (*t).clone())
-                    .unwrap_or_default(),
-                repo: name,
-            })
-            .collect();
         let status_extra: HashMap<&str, &toml::Table> = keep
             .status
             .iter()
@@ -514,7 +458,6 @@ impl SourceList {
         Ok(SourceList {
             categories,
             github,
-            saved,
             status,
             extra: keep.extra.clone(),
         })
@@ -670,18 +613,8 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
             db.gh_unfollow(&f.name).map_err(fail)?;
         }
     }
-    // Saved projects: new ones come, gone ones go (the project stays).
-    let saved = db.gh_saved_names().map_err(fail)?;
-    for entry in &want.saved {
-        if !saved.iter().any(|s| s.eq_ignore_ascii_case(&entry.repo)) {
-            db.gh_save(&entry.repo, now).map_err(fail)?;
-        }
-    }
-    for name in &saved {
-        if !want.saved.iter().any(|s| s.repo.eq_ignore_ascii_case(name)) {
-            db.gh_unsave(name).map_err(fail)?;
-        }
-    }
+    // Saved projects of older devices: red, if no color history here.
+    let imported = import_saved(db, &want.extra).map_err(fail)?;
     // Status services: new ones come (looked at at once), muted follows,
     // gone ones go with their history.
     let services = db.status_services().map_err(fail)?;
@@ -721,8 +654,38 @@ pub fn apply(db: &mut Db, want: &SourceList) -> Result<Applied, String> {
             .map_err(fail)?;
     }
     let after = SourceList::from_db(db, &SourceList::default()).map_err(fail)?;
-    applied.changed = before.plain() != after.plain();
+    applied.changed = before.plain() != after.plain() || imported > 0;
     Ok(applied)
+}
+
+/// `[[github_saved]]` of devices before 0.21: each project without any
+/// color history here becomes red, as old as possible (every real change,
+/// here or on another device, wins). Returns how many.
+fn import_saved(db: &mut Db, extra: &toml::Table) -> rusqlite::Result<usize> {
+    let Some(toml::Value::Array(list)) = extra.get("github_saved") else {
+        return Ok(0);
+    };
+    let mut n = 0;
+    for entry in list.iter().take(MAX_SAVED) {
+        let Some(repo) = entry
+            .get("repo")
+            .and_then(toml::Value::as_str)
+            .and_then(|r| crate::github::valid_name(r.trim()))
+        else {
+            continue;
+        };
+        let row = crate::marks::MarkRow {
+            kind: crate::marks::Kind::Repo,
+            key: repo,
+            color: crate::marks::Color::Red,
+            at: 0,
+            on: true,
+        };
+        if db.apply_mark(&row)? {
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -805,20 +768,20 @@ mod tests {
     }
 
     #[test]
-    fn gemerkte_und_kuenftige_listen() {
+    fn alte_merkliste_bleibt_und_wird_rot() {
         let text = "[[github_saved]]\nrepo = \"obra/superpowers\"\nnotiz = \"später\"\n\n\
-                    [[github_saved]]\nrepo = \"Obra/Superpowers\"\n\n\
                     [[github_saved]]\nrepo = \"kein projekt\"\n\n\
                     [[github_saved]]\nrepo = \"localsend/localsend\"\n\n\
                     [[kuenftig]]\nwas = \"eine Liste von morgen\"\n";
         let mut problems = Vec::new();
         let l = SourceList::from_table(toml::from_str(text).unwrap(), &mut problems).unwrap();
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        let names: Vec<&str> = l.saved.iter().map(|s| s.repo.as_str()).collect();
-        assert_eq!(names, ["obra/superpowers", "localsend/localsend"]);
-        assert_eq!(l.saved[0].extra["notiz"].as_str(), Some("später"));
+        assert!(problems.is_empty(), "{problems:?}");
         assert!(l.extra.contains_key("kuenftig"), "unbekannte Liste bleibt");
-        // Hin und zurück: alles bleibt, auch die künftige Liste.
+        assert!(
+            l.extra.contains_key("github_saved"),
+            "alte Merkliste bleibt"
+        );
+        // Hin und zurück: alles bleibt, für Geräte vor 0.21.
         let out = l.to_text();
         assert!(
             out.contains("[[github_saved]]") && out.contains("[[kuenftig]]"),
@@ -827,26 +790,37 @@ mod tests {
         let mut t: toml::Table = toml::from_str(&out).unwrap();
         t.remove("format");
         assert_eq!(list(&toml::to_string(&t).unwrap()), l);
-        // Auf die Datenbank: merken und vergessen; die künftige Liste
-        // kommt beim Schreiben aus der letzten Liste mit.
+        // Auf die Datenbank: was hier keine Farbgeschichte hat, wird rot.
         let mut db = Db::open_in_memory().unwrap();
-        db.gh_save("weg/projekt", 1).unwrap();
+        use crate::marks::{Color, Item};
+        let gone = Item::Repo("localsend/localsend".into());
+        db.set_color(&gone, Color::Red, true, 50).unwrap();
+        db.set_color(&gone, Color::Red, false, 60).unwrap();
         assert!(apply(&mut db, &l).unwrap().changed);
+        let red: Vec<String> = db
+            .gh_colored(Color::Red)
+            .unwrap()
+            .into_iter()
+            .map(|(r, _)| r.name)
+            .collect();
         assert_eq!(
-            db.gh_saved_names().unwrap(),
-            [
-                "obra/superpowers".to_string(),
-                "localsend/localsend".to_string()
-            ]
+            red,
+            ["obra/superpowers".to_string()],
+            "entfernt bleibt entfernt"
         );
         assert!(!apply(&mut db, &l).unwrap().changed);
         let back = SourceList::from_db(&db, &l).unwrap();
-        assert_eq!(back.plain(), l.plain());
-        assert_eq!(back, l, "Felder und Listen späterer Versionen bleiben");
-        // Eine alte Datei ohne Merkliste ist eine leere Merkliste.
-        let old = list("[[category]]\nname = \"KI\"\n");
-        assert!(old.saved.is_empty() && old.extra.is_empty());
-        assert!(!old.to_text().contains("github_saved"));
+        assert_eq!(back, l, "Felder und Listen anderer Versionen bleiben");
+        // Rot hier entfernt: die alte Liste bringt es nicht zurück.
+        db.set_color(
+            &Item::Repo("obra/superpowers".into()),
+            Color::Red,
+            false,
+            70,
+        )
+        .unwrap();
+        assert!(!apply(&mut db, &l).unwrap().changed);
+        assert!(db.gh_colored(Color::Red).unwrap().is_empty());
     }
 
     #[test]

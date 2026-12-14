@@ -10,6 +10,8 @@
 //! - `quellen.toml`: categories and sources (see [`list`]).
 //! - `gelesen/<gerät>-JJJJ-MM.txt`, `ki/<gerät>-JJJJ-MM.jsonl`: read status
 //!   and AI results, each device only its own files (see [`logs`]).
+//! - `farben/<gerät>.txt`: the colors and their names, each device only
+//!   its own file (stage 28, see [`colors`]).
 //! - `konflikte/`: the cloud's conflict copies after Brisa merged them,
 //!   kept [`CONFLICT_KEEP_DAYS`] days.
 //!
@@ -27,6 +29,7 @@
 //! applies the result to its database and settings, [`commit`] and
 //! [`Logs`] (background: write the files, read status and AI results).
 
+pub mod colors;
 pub mod files;
 pub mod list;
 pub mod logs;
@@ -678,6 +681,10 @@ pub fn run_logs(logs: &mut Logs, db: &Db, job: &LogJob) -> LogReport {
         Err(e) => report.problems.push(e),
     }
     logs.prune(root, job.now);
+    report.colors_changed = logs
+        .colors
+        .run(root, job.device, db, &mut report.problems)
+        .changed;
     report
 }
 

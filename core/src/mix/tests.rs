@@ -5,6 +5,7 @@ const HOUR: i64 = 3600;
 
 fn row(id: i64, source: i64, category: (i64, &str), age: i64) -> ArticleRow {
     ArticleRow {
+        colors: Default::default(),
         id,
         source_id: source,
         category_id: category.0,

@@ -10,6 +10,7 @@ use super::browse::{self, Area};
 use super::*;
 use crate::db::Db;
 use crate::fetch::{Fetched, Kind};
+use crate::marks::{Color, Item};
 
 /// 14.12.2026, morning.
 const NOW: i64 = 1_797_235_200;
@@ -300,41 +301,56 @@ fn suchen_mit_abstand_und_eigener_pause() {
     assert!(!r.more && !r.changed);
 }
 
+fn red(db: &mut Db, name: &str, on: bool, at: i64) {
+    db.set_color(&Item::Repo(name.into()), Color::Red, on, at)
+        .unwrap();
+}
+
+fn red_names(db: &Db) -> Vec<String> {
+    db.gh_colored(Color::Red)
+        .unwrap()
+        .into_iter()
+        .map(|(r, _)| r.name)
+        .collect()
+}
+
 #[test]
-fn gemerkte_bleiben_und_bekommen_details() {
+fn farbige_bleiben_und_bekommen_details() {
     let mut db = Db::open_in_memory().unwrap();
     let found = browse::parse(&search_answer()).unwrap();
     db.gh_store_found("mcp", Area::Skills, &found, NOW).unwrap();
-    db.gh_save("BaaRai/ARTEX", NOW).unwrap();
-    db.gh_save("ganz/neu", NOW + 1).unwrap();
-    db.gh_save("baarai/artex", NOW + 2).unwrap();
-    assert_eq!(
-        db.gh_saved_names().unwrap(),
-        ["BaaRai/ARTEX".to_string(), "ganz/neu".to_string()]
+    red(&mut db, "BaaRai/ARTEX", true, NOW);
+    red(&mut db, "ganz/neu", true, NOW + 1);
+    // Gross/klein egal: das bekannte Projekt.
+    red(&mut db, "baarai/artex", true, NOW + 2);
+    let mut names = red_names(&db);
+    names.sort();
+    assert_eq!(names, ["BaaRai/ARTEX".to_string(), "ganz/neu".to_string()]);
+    let wall = db.colored(Color::Red).unwrap();
+    assert!(
+        matches!(&wall[0], crate::marks::Colored::Repo(r) if r.name == "BaaRai/ARTEX"),
+        "die neueste Markierung zuerst"
     );
-    let saved = db.gh_saved_list().unwrap();
-    assert_eq!(saved[0].name, "ganz/neu", "das neueste zuerst");
-    assert!(saved.iter().all(|r| r.saved));
     assert!(
         db.gh_browse_list()
             .unwrap()
             .iter()
-            .any(|r| r.name == "BaaRai/ARTEX" && r.saved)
+            .any(|r| r.name == "BaaRai/ARTEX" && r.colors.contains(Color::Red))
     );
-    // Aus allen Listen gefallen: gemerkt bleibt es, mit Details.
+    // Aus allen Listen gefallen: farbig bleibt es, mit Details.
     db.gh_drop_from_lists("BaaRai/ARTEX").unwrap();
     db.gh_store_found("mcp", Area::Skills, &[], NOW + browse::FORGET_AFTER + 60)
         .unwrap();
     assert!(db.gh_browse_list().unwrap().is_empty());
-    assert_eq!(db.gh_saved_list().unwrap().len(), 2);
+    assert_eq!(red_names(&db).len(), 2);
     let jobs = db
         .gh_detail_jobs(NOW, rate::PAGE_EVERY, rate::ASSETS_EVERY, 50, None)
         .unwrap();
     let artex = jobs.iter().find(|j| j.name == "BaaRai/ARTEX").unwrap();
-    assert!(artex.page && artex.assets, "Gemerkte mit Downloads");
+    assert!(artex.page && artex.assets, "Farbige mit Downloads");
     assert!(jobs.iter().any(|j| j.name == "ganz/neu"));
-    db.gh_unsave("ganz/neu").unwrap();
-    assert_eq!(db.gh_saved_names().unwrap(), ["BaaRai/ARTEX".to_string()]);
+    red(&mut db, "ganz/neu", false, NOW + 3);
+    assert_eq!(red_names(&db), ["BaaRai/ARTEX".to_string()]);
     assert!(db.gh_repo("ganz/neu").unwrap().is_some());
 }
 
@@ -366,7 +382,7 @@ fn stoebern_braucht_nur_die_seite_der_gewaehlte_bereich_zuerst() {
 #[test]
 fn seite_bestimmt_den_bereich_neu() {
     let mut db = Db::open_in_memory().unwrap();
-    db.gh_save("a/b", NOW).unwrap();
+    red(&mut db, "a/b", true, NOW);
     assert_eq!(db.gh_repo("a/b").unwrap().unwrap().area, None);
     let about = page::About {
         description: "Run your own photo library".into(),
@@ -398,12 +414,15 @@ fn migration_von_schema_12() {
              ALTER TABLE gh_repos DROP COLUMN ai_area;",
         )
         .unwrap();
+        conn.execute_batch(crate::db::UNDO_15).unwrap();
         conn.execute_batch(crate::db::UNDO_14).unwrap();
         conn.execute_batch("PRAGMA user_version = 12;").unwrap();
     }
     let mut db = Db::open(&path).unwrap();
     assert_eq!(db.gh_follows().unwrap().len(), 1);
-    db.gh_save("zed-industries/zed", NOW).unwrap();
+    red(&mut db, "zed-industries/zed", true, NOW);
     let zed = db.gh_repo("zed-industries/zed").unwrap().unwrap();
-    assert!(zed.saved && zed.followed == Some(Level::Major) && zed.area.is_none());
+    assert!(
+        zed.colors.contains(Color::Red) && zed.followed == Some(Level::Major) && zed.area.is_none()
+    );
 }

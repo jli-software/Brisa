@@ -25,6 +25,8 @@
 //! joins its **effective** category ([`ARTICLE_FROM`]).
 //! Schema 12 (stage 24) adds GitHub: projects, trending lists, followed
 //! projects and their versions (`gh_*`, see `crate::github::store`).
+//! Schema 15 (stage 28) adds the colors (`marks`, `mark_names`, see
+//! `crate::marks`); `gh_saved` stays for now, unused.
 //! A migration that shipped is never changed: new columns get a new one.
 //!
 //! The interface reads on its own connection; a refresh writes on another
@@ -426,7 +428,38 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX ticker_at ON ticker(at);
     CREATE TABLE notify_marks (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
     CREATE TABLE notified_articles (article_id INTEGER PRIMARY KEY);",
+    // 15 (stage 28): colors on articles and GitHub projects. A removed
+    // color stays as `state = 0` (its time decides against other devices);
+    // the saved GitHub projects (`gh_saved`, stage 25) become red.
+    "CREATE TABLE marks (
+        -- `marks::Kind::key`: article, repo.
+        kind TEXT NOT NULL,
+        -- Article: `sync::logs::article_key`; project: owner/name.
+        key TEXT NOT NULL,
+        -- `marks::Color::number`, 1–5.
+        color INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        state INTEGER NOT NULL DEFAULT 1,
+        -- The article here, once it is known.
+        article_id INTEGER REFERENCES articles(id) ON DELETE SET NULL,
+        PRIMARY KEY (kind, key, color)
+    );
+    CREATE INDEX marks_article ON marks(article_id) WHERE article_id IS NOT NULL;
+    CREATE INDEX marks_color ON marks(color, state, at);
+    CREATE TABLE mark_names (
+        color INTEGER PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        at INTEGER NOT NULL
+    );
+    CREATE TABLE local_state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT OR IGNORE INTO marks (kind, key, color, at, state)
+        SELECT 'repo', name, 1, added, 1 FROM gh_saved;",
 ];
+
+/// Undoes migration 15 (tests that start from an older database).
+#[cfg(test)]
+pub(crate) const UNDO_15: &str = "DROP TABLE local_state; DROP TABLE mark_names;
+    DROP TABLE marks;";
 
 /// Undoes migration 14 (tests that start from an older database).
 #[cfg(test)]
@@ -608,6 +641,53 @@ pub struct ArticleRow {
     /// The start of the text (for a card without gist), at most
     /// [`TEASER_CHARS`] characters.
     pub teaser: String,
+    /// The user's colors (stage 28).
+    pub colors: crate::marks::Colors,
+}
+
+/// The columns [`article_row`] reads (after `SELECT`, with [`ARTICLE_FROM`]).
+fn row_columns() -> String {
+    format!(
+        "a.id, a.source_id, c.id, s.title, COALESCE(a.title_de, a.title),
+         a.published, a.read, a.image_url, a.image_state, a.topic,
+         a.title, a.title_de, a.rating, c.name, a.importance, a.marks,
+         a.overview_state = 'done', s.priority, a.revised, a.exploited, a.gist_de,
+         substr(a.content, 1, {TEASER_CHARS}), a.short_de, a.reason_de,
+         a.significance, {}",
+        crate::marks::ARTICLE_COLORS
+    )
+}
+
+fn article_row(r: &rusqlite::Row) -> rusqlite::Result<ArticleRow> {
+    Ok(ArticleRow {
+        id: r.get(0)?,
+        source_id: r.get(1)?,
+        category_id: r.get(2)?,
+        source_title: r.get(3)?,
+        title: r.get(4)?,
+        published: r.get(5)?,
+        read: r.get(6)?,
+        image_url: r.get(7)?,
+        image_state: ImageState::from_key(&r.get::<_, String>(8)?),
+        topic: topic_of(r.get(9)?),
+        original_title: r.get(10)?,
+        title_de: r.get(11)?,
+        ai_rating: rating_of(r.get(12)?),
+        rating: rating_of(r.get(12)?),
+        category: r.get(13)?,
+        important: important_of(r.get(14)?),
+        marks: marks_of(r.get(15)?),
+        rated: r.get(16)?,
+        priority: Priority::from_number(r.get(17)?),
+        revised: r.get(18)?,
+        exploited: r.get(19)?,
+        gist: r.get(20)?,
+        teaser: r.get(21)?,
+        short: r.get(22)?,
+        reason: r.get(23)?,
+        significance: significance_of(r.get(24)?),
+        colors: crate::marks::Colors::from_bits(r.get(25)?),
+    })
 }
 
 /// Words of a title cut for a tile when the AI wrote no short title.
@@ -1096,48 +1176,30 @@ impl Db {
             "AND ?3 IS NULL"
         };
         let sql = format!(
-            "SELECT a.id, a.source_id, c.id, s.title, COALESCE(a.title_de, a.title),
-                    a.published, a.read, a.image_url, a.image_state, a.topic,
-                    a.title, a.title_de, a.rating, c.name, a.importance, a.marks,
-                    a.overview_state = 'done', s.priority, a.revised, a.exploited, a.gist_de,
-                    substr(a.content, 1, {TEASER_CHARS}), a.short_de, a.reason_de,
-                    a.significance
+            "SELECT {}
              {ARTICLE_FROM}
              WHERE {condition} {matching}
-             ORDER BY a.published DESC, a.id DESC LIMIT ?2"
+             ORDER BY a.published DESC, a.id DESC LIMIT ?2",
+            row_columns()
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        stmt.query_map(params![value, limit as i64, fts], |r| {
-            Ok(ArticleRow {
-                id: r.get(0)?,
-                source_id: r.get(1)?,
-                category_id: r.get(2)?,
-                source_title: r.get(3)?,
-                title: r.get(4)?,
-                published: r.get(5)?,
-                read: r.get(6)?,
-                image_url: r.get(7)?,
-                image_state: ImageState::from_key(&r.get::<_, String>(8)?),
-                topic: topic_of(r.get(9)?),
-                original_title: r.get(10)?,
-                title_de: r.get(11)?,
-                ai_rating: rating_of(r.get(12)?),
-                rating: rating_of(r.get(12)?),
-                category: r.get(13)?,
-                important: important_of(r.get(14)?),
-                marks: marks_of(r.get(15)?),
-                rated: r.get(16)?,
-                priority: Priority::from_number(r.get(17)?),
-                revised: r.get(18)?,
-                exploited: r.get(19)?,
-                gist: r.get(20)?,
-                teaser: r.get(21)?,
-                short: r.get(22)?,
-                reason: r.get(23)?,
-                significance: significance_of(r.get(24)?),
-            })
-        })?
-        .collect()
+        stmt.query_map(params![value, limit as i64, fts], article_row)?
+            .collect()
+    }
+
+    /// The rows of these articles (any order; twins and unknown ids left
+    /// out).
+    pub fn article_rows(&self, ids: &[i64]) -> rusqlite::Result<Vec<ArticleRow>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT {} {ARTICLE_FROM} WHERE a.id IN ({list})",
+            row_columns()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map([], article_row)?.collect()
     }
 
     /// One article for the reader.
@@ -1358,11 +1420,15 @@ impl Db {
     }
 
     /// Deletes the articles published before `before` (with them their AI
-    /// results; images go with the next tidy-up of the cache). Returns how
-    /// many.
+    /// results; images go with the next tidy-up of the cache). Colored ones
+    /// stay (stage 28), and with them their pictures. Returns how many.
     pub fn delete_older_than(&self, before: i64) -> rusqlite::Result<usize> {
-        self.conn
-            .execute("DELETE FROM articles WHERE published < ?1", [before])
+        self.conn.execute(
+            "DELETE FROM articles WHERE published < ?1
+               AND id NOT IN (SELECT article_id FROM marks
+                              WHERE state = 1 AND article_id IS NOT NULL)",
+            [before],
+        )
     }
 
     // ---- Images -------------------------------------------------------------
@@ -3447,6 +3513,7 @@ mod tests {
     #[test]
     fn kurztitel_oder_gekuerzter_titel() {
         let mut row = ArticleRow {
+            colors: Default::default(),
             id: 1,
             source_id: 1,
             category_id: 1,
@@ -3498,7 +3565,7 @@ mod tests {
     fn fruehere_migrationen_bleiben_unveraendert() {
         // A released migration never changes: a new one comes after it.
         // A new migration adds its fingerprint here once it is released.
-        const RELEASED: [u64; 13] = [
+        const RELEASED: [u64; 14] = [
             16176507784696197353,
             15466400601987492756,
             12310567924832596066,
@@ -3512,12 +3579,42 @@ mod tests {
             286105554082378060,
             2911844923005620413,
             7966466543509682400,
+            12811930094265166641,
         ];
         let now: Vec<u64> = MIGRATIONS[..RELEASED.len()]
             .iter()
             .map(|m| fingerprint(m))
             .collect();
         assert_eq!(now, RELEASED, "eine frühere Migration wurde geändert");
+    }
+
+    #[test]
+    fn migration_von_schema_14_gemerkte_werden_rot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brisa.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..14] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 14).unwrap();
+            conn.execute_batch(
+                "INSERT INTO gh_repos (name) VALUES ('obra/superpowers'), ('zed-industries/zed');
+                 INSERT INTO gh_saved (name, added) VALUES ('obra/superpowers', 500),
+                                                           ('zed-industries/zed', 700);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        use crate::marks::{Color, Colored};
+        assert_eq!(db.color_counts().unwrap(), [2, 0, 0, 0, 0]);
+        let wall = db.colored(Color::Red).unwrap();
+        assert!(
+            matches!(&wall[0], Colored::Repo(r) if r.name == "zed-industries/zed"),
+            "Zeit des Merkens bleibt"
+        );
+        assert_eq!(db.last_color().unwrap(), Color::Red);
     }
 
     #[test]

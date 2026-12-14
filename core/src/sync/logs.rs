@@ -216,6 +216,8 @@ pub struct Logs {
     /// Read status: key → (time, read).
     pub read: HashMap<String, (i64, bool)>,
     ai: HashMap<String, AiRef>,
+    /// The colors' files (`farben/`, stage 28).
+    pub colors: super::colors::ColorLog,
 }
 
 /// What a pass over the device files did.
@@ -228,6 +230,8 @@ pub struct LogReport {
     pub ai_imported: usize,
     /// AI results this device wrote into the folder.
     pub ai_exported: usize,
+    /// Colors or their names changed here (stage 28).
+    pub colors_changed: bool,
     pub problems: Vec<String>,
 }
 
@@ -680,7 +684,7 @@ impl Logs {
 }
 
 /// The key of one article.
-fn key_of(db: &Db, id: i64) -> rusqlite::Result<Option<String>> {
+pub(crate) fn key_of(db: &Db, id: i64) -> rusqlite::Result<Option<String>> {
     db.conn()
         .query_row(
             "SELECT s.url, a.guid FROM articles a JOIN sources s ON s.id = a.source_id
