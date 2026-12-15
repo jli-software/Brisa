@@ -1121,6 +1121,27 @@ fn selected(cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui_kit::test]
+fn link_kopieren(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = window(dir.path(), cx);
+    refresh(&brisa, cx);
+    click(cx, "article-2");
+    let (id, link) = cx.update(|_, cx| {
+        let current = brisa.read(cx).current.clone().expect("Artikel offen");
+        (current.id, current.link.expect("Link"))
+    });
+    click(cx, "copy-link");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some(link.as_str()));
+    cx.update(|_, cx| assert_eq!(brisa.read(cx).link_copied, Some(id)));
+    // Das Häkchen geht nach einem Moment wieder weg.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(brisa.read(cx).link_copied, None));
+}
+
+#[gpui_kit::test]
 fn text_markieren_und_kopieren(cx: &mut TestAppContext) {
     use gpui_kit::{MouseButton, point, px};
     let dir = tempfile::tempdir().unwrap();

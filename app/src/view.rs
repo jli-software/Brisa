@@ -56,6 +56,8 @@ const KEEP_THUMBS: usize = 160;
 const KEEP_LARGE: usize = 6;
 /// Pictures of the wall: about two screens full.
 pub(crate) const KEEP_TILES: usize = 40;
+/// How long the copy button shows its check.
+const LINK_COPIED: Duration = Duration::from_millis(1500);
 
 /// Fetches a URL; in tests a fake without network.
 pub type FetchFn = Arc<dyn Fn(&str, Kind) -> Result<Fetched, String> + Send + Sync>;
@@ -360,6 +362,9 @@ pub struct Brisa {
     pub(crate) weak: WeakEntity<Self>,
     pub(crate) selected: Option<usize>,
     pub(crate) current: Option<Article>,
+    /// The article whose link was just copied: its copy button shows a
+    /// check for a moment.
+    pub(crate) link_copied: Option<i64>,
     /// The reader shows the original instead of the German reading version
     /// (`t`); back to German with every article opened.
     pub(crate) show_original: bool,
@@ -568,6 +573,7 @@ impl Brisa {
             bundle_cursor: None,
             view_mode: settings.view.start_view(),
             reader_open: false,
+            link_copied: None,
             card_width: 720.,
             hold: mix::Hold::new(brisa_core::now(), &settings.mix),
             fresh: 0,
@@ -1483,6 +1489,36 @@ impl Brisa {
                 cx.notify();
             }
         }
+    }
+
+    /// Copies the article's link; the button shows a check for a moment.
+    fn copy_link(&mut self, cx: &mut Context<Self>) {
+        let Some(article) = &self.current else {
+            return;
+        };
+        let Some(link) = article
+            .link
+            .as_deref()
+            .and_then(brisa_core::links::safe_link)
+        else {
+            self.status = t!("status.bad_link").into();
+            cx.notify();
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
+        let id = article.id;
+        self.link_copied = Some(id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LINK_COPIED).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.link_copied == Some(id) {
+                    this.link_copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ---- Actions ------------------------------------------------------------
@@ -3059,6 +3095,19 @@ impl Brisa {
                 Ph::ArrowSquareOut,
                 t!("read.open_tip").into(),
                 |this, _, cx| this.open_in_browser(cx),
+                cx,
+            ));
+            let copied = self.link_copied == Some(article.id);
+            buttons.push(Self::head_button(
+                "copy-link",
+                if copied { Ph::Check } else { Ph::Link },
+                if copied {
+                    t!("read.link_copied")
+                } else {
+                    t!("read.copy_link_tip")
+                }
+                .into(),
+                |this, _, cx| this.copy_link(cx),
                 cx,
             ));
         }

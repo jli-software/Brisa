@@ -120,6 +120,7 @@ phosphor! {
     House => "house",
     Info => "info",
     Key => "key",
+    Link => "link",
     List => "list",
     LockKey => "lock-key",
     MagnifyingGlass => "magnifying-glass",

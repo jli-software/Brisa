@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.2 – 2026-12-15
+
+- **Copy link:** a link button in the head of the card and the reader,
+  next to „Im Browser öffnen“, copies the article's address; it shows a
+  check for a moment.
+
 ## 0.22.1 – 2026-12-15
 
 - **Fix:** pictures on the wall vanished in a tall, wide window (e.g. a
