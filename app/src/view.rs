@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::icons::Ph;
 use brisa_core::ai::check::Term;
@@ -3940,19 +3940,25 @@ pub(crate) fn initials_badge(initials: &str, color: Hsla, size: f32) -> AnyEleme
 /// Decoded images GPUI keeps, about `max`; the least recently drawn one
 /// goes first. Without it GPUI would keep every image ever shown.
 ///
-/// An image drawn within [`IN_USE`] is never dropped, even past `max`: when
-/// one frame draws more pictures than `max` (a tall, wide window full of
-/// tiles), dropping them would start each load anew every frame and no
-/// picture would ever arrive.
+/// An image drawn in this frame or the one before is never dropped, even
+/// past `max`: a tall, wide window draws more tiles than `max`, and
+/// dropping a picture still on screen loads it anew – it blinks, and with
+/// many such pictures none ever arrives. Frames, not time: between two
+/// frames there may be a long pause.
 pub struct LruImages {
     max: usize,
     /// Most recently used first.
     order: Vec<u64>,
-    items: HashMap<u64, (ImageCacheItem, Instant)>,
+    /// Each image with the frame it was last drawn in.
+    items: HashMap<u64, (ImageCacheItem, u64)>,
+    /// The frame drawing now (counts frames that draw pictures of this
+    /// cache) and whether it is still open.
+    frame: u64,
+    frame_open: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Images started anew (tests count reloads).
+    #[cfg(test)]
+    pub(crate) created: usize,
 }
-
-/// An image drawn this recently still belongs to the frame on screen.
-const IN_USE: Duration = Duration::from_millis(500);
 
 impl LruImages {
     pub(crate) fn new(max: usize, cx: &mut Context<Self>) -> Self {
@@ -3968,7 +3974,18 @@ impl LruImages {
             max,
             order: Vec::with_capacity(max),
             items: HashMap::with_capacity(max),
+            frame: 0,
+            frame_open: Default::default(),
+            #[cfg(test)]
+            created: 0,
         }
+    }
+}
+
+#[cfg(test)]
+impl LruImages {
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
     }
 }
 
@@ -3979,8 +3996,15 @@ impl ImageCache for LruImages {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        // The first picture of a frame opens it; the next frame closes it.
+        if !self.frame_open.get() {
+            self.frame_open.set(true);
+            self.frame += 1;
+            let open = self.frame_open.clone();
+            window.on_next_frame(move |_, _| open.set(false));
+        }
+        let now = self.frame;
         let key = hash(resource);
-        let now = Instant::now();
         if let Some((item, used)) = self.items.get_mut(&key) {
             *used = now;
             if let Some(pos) = self.order.iter().position(|k| *k == key) {
@@ -3996,7 +4020,7 @@ impl ImageCache for LruImages {
             if self
                 .items
                 .get(&oldest)
-                .is_some_and(|(_, used)| now.duration_since(*used) < IN_USE)
+                .is_some_and(|(_, used)| *used + 1 >= now)
             {
                 break;
             }
@@ -4008,6 +4032,10 @@ impl ImageCache for LruImages {
             }
         }
         let item = ImageCacheItem::new(resource, cx);
+        #[cfg(test)]
+        {
+            self.created += 1;
+        }
         let result = item.use_image(window);
         self.items.insert(key, (item, now));
         self.order.insert(0, key);

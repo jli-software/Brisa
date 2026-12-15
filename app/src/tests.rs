@@ -1120,6 +1120,84 @@ fn selected(cx: &mut VisualTestContext) -> String {
     })
 }
 
+/// Pictures drawn side by side through one [`LruImages`].
+struct Pictures {
+    cache: Entity<crate::view::LruImages>,
+    paths: Vec<std::path::PathBuf>,
+}
+
+impl gpui_kit::Render for Pictures {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement, Styled, div, img, px};
+        div()
+            .flex()
+            .image_cache(self.cache.clone())
+            .children(self.paths.iter().map(|p| img(p.clone()).size(px(8.))))
+    }
+}
+
+/// More pictures on screen than the cache keeps (a snapped window full of
+/// tiles), a pause, then a new picture first in line: none of the pictures
+/// on screen may be dropped and loaded anew – that made them blink.
+#[gpui_kit::test]
+fn bilder_auf_dem_schirm_bleiben(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..8)
+        .map(|i| {
+            let p = dir.path().join(format!("bild-{i}.png"));
+            std::fs::write(&p, testdaten("bild.png")).unwrap();
+            p
+        })
+        .collect();
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|_, cx| Pictures {
+        cache: cx.new(|cx| crate::view::LruImages::new(4, cx)),
+        paths: paths[1..7].to_vec(),
+    });
+    cx.run_until_parked();
+    // What the window does between two frames.
+    let next_frame = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    };
+    next_frame(cx);
+    let created = |cx: &mut VisualTestContext| view.update(cx, |v, cx| v.cache.read(cx).created);
+    assert_eq!(created(cx), 6, "sechs Bilder, alle bleiben");
+    let show = |cx: &mut VisualTestContext, keep: Vec<std::path::PathBuf>| {
+        view.update(cx, |v, cx| {
+            v.paths = keep;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        next_frame(cx);
+    };
+    show(cx, paths[1..7].to_vec());
+
+    // A pause between frames changes nothing (it once did).
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    show(
+        cx,
+        std::iter::once(paths[0].clone())
+            .chain(paths[1..6].iter().cloned())
+            .collect(),
+    );
+    assert_eq!(created(cx), 7, "nur das neue Bild lädt");
+
+    // Out of view for a frame, the old pictures go again when new ones come.
+    show(cx, paths[0..2].to_vec());
+    show(cx, paths[0..2].to_vec());
+    show(
+        cx,
+        vec![paths[0].clone(), paths[1].clone(), paths[7].clone()],
+    );
+    assert_eq!(created(cx), 8);
+    let len = view.update(cx, |v, cx| v.cache.read(cx).len());
+    assert_eq!(len, 4, "von acht zurück auf die Grösse des Speichers");
+}
+
 #[gpui_kit::test]
 fn link_kopieren(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

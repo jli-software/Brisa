@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.3 – 2026-12-15
+
+- **Fix:** pictures blinked (or stayed away, the big tile among them) in a
+  tall, wide window – 0.22.1 kept pictures by time, so after a pause
+  between frames one new picture dropped those still on screen, each of
+  them loading anew and dropping the next. The picture cache now counts
+  frames: a picture drawn in this frame or the one before stays.
+
 ## 0.22.2 – 2026-12-15
 
 - **Copy link:** a link button in the head of the card and the reader,
