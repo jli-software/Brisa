@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.1 – 2026-12-15
+
+- **Fix:** pictures on the wall vanished in a tall, wide window (e.g. a
+  window snapped to a screen half on Windows): one frame drew more tiles
+  than the picture cache keeps, so every picture was dropped before it
+  had loaded. A picture drawn in the current frame is no longer dropped.
+
 ## 0.22.0 – 2026-12-15
 
 Entwickler: what changed in the tools you build on, and whether you have

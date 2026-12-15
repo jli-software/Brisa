@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::icons::Ph;
 use brisa_core::ai::check::Term;
@@ -3888,19 +3888,27 @@ pub(crate) fn initials_badge(initials: &str, color: Hsla, size: f32) -> AnyEleme
         .into_any_element()
 }
 
-/// Decoded images GPUI keeps, at most `max`; the least recently drawn one
+/// Decoded images GPUI keeps, about `max`; the least recently drawn one
 /// goes first. Without it GPUI would keep every image ever shown.
+///
+/// An image drawn within [`IN_USE`] is never dropped, even past `max`: when
+/// one frame draws more pictures than `max` (a tall, wide window full of
+/// tiles), dropping them would start each load anew every frame and no
+/// picture would ever arrive.
 pub struct LruImages {
     max: usize,
     /// Most recently used first.
     order: Vec<u64>,
-    items: HashMap<u64, ImageCacheItem>,
+    items: HashMap<u64, (ImageCacheItem, Instant)>,
 }
+
+/// An image drawn this recently still belongs to the frame on screen.
+const IN_USE: Duration = Duration::from_millis(500);
 
 impl LruImages {
     pub(crate) fn new(max: usize, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
-            for (_, item) in std::mem::take(&mut this.items) {
+            for (_, (item, _)) in std::mem::take(&mut this.items) {
                 if let Some(Ok(image)) = item.get() {
                     cx.drop_image(image, None);
                 }
@@ -3923,7 +3931,9 @@ impl ImageCache for LruImages {
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         let key = hash(resource);
-        if let Some(item) = self.items.get(&key) {
+        let now = Instant::now();
+        if let Some((item, used)) = self.items.get_mut(&key) {
+            *used = now;
             if let Some(pos) = self.order.iter().position(|k| *k == key) {
                 self.order.remove(pos);
             }
@@ -3931,10 +3941,18 @@ impl ImageCache for LruImages {
             return item.use_image(window);
         }
         while self.order.len() >= self.max {
-            let Some(oldest) = self.order.pop() else {
+            let Some(&oldest) = self.order.last() else {
                 break;
             };
-            if let Some(item) = self.items.remove(&oldest)
+            if self
+                .items
+                .get(&oldest)
+                .is_some_and(|(_, used)| now.duration_since(*used) < IN_USE)
+            {
+                break;
+            }
+            self.order.pop();
+            if let Some((item, _)) = self.items.remove(&oldest)
                 && let Some(Ok(image)) = item.get()
             {
                 cx.drop_image(image, Some(window));
@@ -3942,7 +3960,7 @@ impl ImageCache for LruImages {
         }
         let item = ImageCacheItem::new(resource, cx);
         let result = item.use_image(window);
-        self.items.insert(key, item);
+        self.items.insert(key, (item, now));
         self.order.insert(0, key);
         result
     }
