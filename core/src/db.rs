@@ -1558,7 +1558,12 @@ impl Db {
             "SELECT image_url FROM articles WHERE image_state = 'ok' AND image_url IS NOT NULL
              UNION SELECT icon_url FROM sources WHERE icon_state = 'ok' AND icon_url IS NOT NULL",
         )?;
-        stmt.query_map([], |r| r.get(0))?.collect()
+        let mut urls: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        // GitHub's pictures share the cache.
+        urls.extend(self.gh_cached_picture_urls()?);
+        Ok(urls)
     }
 
     /// Sources whose icon is still to load: never tried, or failed more

@@ -441,8 +441,9 @@ impl Brisa {
                 })
             };
             let mut last = {
-                let fetch = fetch.clone();
+                let (fetch, cache) = (fetch.clone(), cache.clone());
                 run(Box::new(move |db| {
+                    work::reload_missing_pictures(db, &cache)?;
                     work::refresh_list(db, &*fetch, period, brisa_core::now(), force)
                 }))
                 .await
@@ -450,8 +451,13 @@ impl Brisa {
             let mut new_names = matches!(&last, Ok(r) if r.changed);
             // When the next search of „Stöbern“ may go (`None`: none due).
             let mut search_at: Option<i64> = Some(0);
-            for _ in 0..ROUNDS {
-                let stop = !matches!(&last, Ok(r) if r.paused_until.is_none() && !r.offline);
+            for round in 0..ROUNDS {
+                // A pause stops the rounds only once the pictures are in:
+                // they load during a pause too.
+                let stop = match &last {
+                    Ok(r) => r.offline || (r.paused_until.is_some() && round > 0 && !r.more),
+                    Err(_) => true,
+                };
                 // Reload, and what the user looks at now.
                 let Ok((browsing, prefer)) = this.update(cx, |this, cx| {
                     this.github_reload();

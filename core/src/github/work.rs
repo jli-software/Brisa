@@ -177,9 +177,9 @@ pub fn browse_step(
     Ok(report)
 }
 
-/// One round of details for projects in lists and followed ones: pages
-/// (description, pictures), then newest versions and downloads, then
-/// pictures.
+/// One round of work for projects in lists, followed, saved and found by
+/// „Stöbern“: pictures still to load, else pages (description, pictures)
+/// and newest versions with their downloads.
 pub fn step(db: &mut Db, fetch: &FetchFn, cache: &Cache, now: i64) -> Result<Report, String> {
     step_for(db, fetch, cache, now, None)
 }
@@ -194,12 +194,57 @@ pub fn step_for(
     prefer: Option<Area>,
 ) -> Result<Report, String> {
     let mut report = Report::default();
+
+    // 1. Pictures first, of projects, then of versions: they come from
+    // CDNs and other hosts, not from github.com's pages, so they load
+    // during a pause too, and a tile never waits for the details of all
+    // the others. A refused picture (403, 429) is that picture's end,
+    // never a pause of GitHub.
+    let pictures = db.gh_picture_jobs(PER_STEP).map_err(fail)?;
+    if !pictures.is_empty() {
+        let loaded = crate::parallel_n(&pictures, PARALLEL, |(_, url)| {
+            load_picture(fetch, cache, url)
+        });
+        for ((name, _), result) in pictures.iter().zip(loaded) {
+            match result {
+                Ok(fit) => db.gh_store_picture(name, fit).map_err(fail)?,
+                Err(e) if crate::fetch::is_offline(&e) => {
+                    report.offline = true;
+                    return Ok(report);
+                }
+                Err(_) => db.gh_store_picture(name, None).map_err(fail)?,
+            }
+        }
+        report.changed = true;
+        report.more = true;
+        return Ok(report);
+    }
+    let pictures = db.gh_release_picture_jobs(PER_STEP).map_err(fail)?;
+    if !pictures.is_empty() {
+        let loaded = crate::parallel_n(&pictures, PARALLEL, |(_, _, url)| {
+            load_picture(fetch, cache, url)
+        });
+        for ((name, tag, _), result) in pictures.iter().zip(loaded) {
+            if let Err(e) = &result
+                && crate::fetch::is_offline(e)
+            {
+                report.offline = true;
+                return Ok(report);
+            }
+            let ok = matches!(result, Ok(Some(_)));
+            db.gh_store_release_picture(name, tag, ok).map_err(fail)?;
+        }
+        report.changed = true;
+        report.more = true;
+        return Ok(report);
+    }
+
     if let Some(until) = paused(db, now)? {
         report.paused_until = Some(until);
         return Ok(report);
     }
 
-    // 1. Details, in the order of the wall (followed ones first): the
+    // 2. Details, in the order of the wall (followed ones first): the
     // page and the newest version with its downloads, each when due.
     let jobs = db
         .gh_detail_jobs(now, rate::PAGE_EVERY, rate::ASSETS_EVERY, PER_STEP, prefer)
@@ -258,46 +303,14 @@ pub fn step_for(
         report.more = true;
         return Ok(report);
     }
-
-    // 3. Pictures of projects, then of versions.
-    let pictures = db.gh_picture_jobs(PER_STEP).map_err(fail)?;
-    if !pictures.is_empty() {
-        let loaded = crate::parallel_n(&pictures, PARALLEL, |(_, url)| {
-            load_picture(fetch, cache, url)
-        });
-        for ((name, _), result) in pictures.iter().zip(loaded) {
-            match result {
-                Ok(fit) => db.gh_store_picture(name, fit).map_err(fail)?,
-                Err(e) => {
-                    if note_error(db, &e, now, &mut report)? {
-                        return Ok(report);
-                    }
-                    db.gh_store_picture(name, None).map_err(fail)?;
-                }
-            }
-        }
-        report.changed = true;
-        report.more = true;
-        return Ok(report);
-    }
-    let pictures = db.gh_release_picture_jobs(PER_STEP).map_err(fail)?;
-    if !pictures.is_empty() {
-        let loaded = crate::parallel_n(&pictures, PARALLEL, |(_, _, url)| {
-            load_picture(fetch, cache, url)
-        });
-        for ((name, tag, _), result) in pictures.iter().zip(loaded) {
-            let ok = matches!(result, Ok(Some(_)));
-            if let Err(e) = &result
-                && note_error(db, e, now, &mut report)?
-            {
-                return Ok(report);
-            }
-            db.gh_store_release_picture(name, tag, ok).map_err(fail)?;
-        }
-        report.changed = true;
-        report.more = true;
-    }
     Ok(report)
+}
+
+/// Pictures marked loaded whose files left the cache (tidied away, or the
+/// cache was emptied) load again. Cheap: one look per loaded picture.
+pub fn reload_missing_pictures(db: &mut Db, cache: &Cache) -> Result<usize, String> {
+    db.gh_reload_missing_pictures(|url| cache.medium(url).is_file() && cache.large(url).is_file())
+        .map_err(fail)
 }
 
 /// The newest finished version of `name` and the names of its downloads;

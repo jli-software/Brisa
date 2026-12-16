@@ -865,3 +865,87 @@ fn details_seite_downloads_bild() {
             .is_empty()
     );
 }
+
+/// A project in the weekly list with two pictures, its page read at `NOW`.
+fn repo_with_pictures(db: &mut Db) {
+    db.gh_store_list(Period::Week, &[listed("o/r", 10)], false, NOW)
+        .unwrap();
+    let about = page::About {
+        pictures: vec![
+            ("https://x.example/gesperrt.png".into(), PictureKind::Readme),
+            ("https://x.example/gut.png".into(), PictureKind::Readme),
+        ],
+        ..page::About::default()
+    };
+    db.gh_store_about("o/r", &about, NOW).unwrap();
+}
+
+#[test]
+fn bilder_vor_seiten_auch_waehrend_pause_und_403_pausiert_nicht() {
+    let mut db = Db::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cache = crate::images::Cache::in_data_dir(dir.path());
+    repo_with_pictures(&mut db);
+    // Ein anderes Projekt wartet noch auf seine Seite.
+    db.gh_store_list(
+        Period::Week,
+        &[listed("o/r", 10), listed("zed-industries/zed", 5)],
+        false,
+        NOW,
+    )
+    .unwrap();
+    db.gh_pause(NOW + 3_600).unwrap();
+    let pages = std::sync::atomic::AtomicUsize::new(0);
+    let net = |url: &str, kind: Kind| -> Result<Fetched, String> {
+        match kind {
+            Kind::Image if url.ends_with("gesperrt.png") => Err("HTTP 403".into()),
+            Kind::Image => fake_net(url, kind),
+            _ => {
+                pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                fake_net(url, kind)
+            }
+        }
+    };
+    let mut rounds = 0;
+    loop {
+        let report = work::step(&mut db, &net, &cache, NOW).unwrap();
+        rounds += 1;
+        assert!(rounds < 10);
+        if !report.more {
+            // Erst die Bilder, dann hält die Pause die Seiten an.
+            assert_eq!(report.paused_until, Some(NOW + 3_600));
+            break;
+        }
+    }
+    // Das 403 des einen Bildes pausiert GitHub nicht länger, das nächste lädt.
+    assert_eq!(db.gh_paused_until().unwrap(), Some(NOW + 3_600));
+    let repo = db.gh_repo("o/r").unwrap().unwrap();
+    assert_eq!(repo.picture_url(), Some("https://x.example/gut.png"));
+    assert_eq!(pages.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn aufraeumen_behaelt_github_bilder_und_fehlende_laden_neu() {
+    let mut db = Db::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cache = crate::images::Cache::in_data_dir(dir.path());
+    repo_with_pictures(&mut db);
+    while work::step(&mut db, &fake_net, &cache, NOW).unwrap().more {}
+    let url = "https://x.example/gesperrt.png";
+    assert_eq!(db.gh_repo("o/r").unwrap().unwrap().picture_url(), Some(url));
+    // Das Aufräumen des Caches lässt das Bild stehen.
+    let keep = db.cached_image_urls().unwrap();
+    assert!(keep.iter().any(|u| u == url));
+    assert_eq!(cache.prune(&keep), 0);
+    assert_eq!(work::reload_missing_pictures(&mut db, &cache).unwrap(), 0);
+    // Ist die Datei trotzdem weg: neu laden statt leerer Kachel.
+    std::fs::remove_file(cache.medium(url)).unwrap();
+    assert_eq!(work::reload_missing_pictures(&mut db, &cache).unwrap(), 1);
+    assert_eq!(
+        db.gh_repo("o/r").unwrap().unwrap().image_state,
+        ImageState::Pending
+    );
+    while work::step(&mut db, &fake_net, &cache, NOW).unwrap().more {}
+    assert!(cache.medium(url).is_file());
+    assert_eq!(db.gh_repo("o/r").unwrap().unwrap().picture_url(), Some(url));
+}

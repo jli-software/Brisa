@@ -481,6 +481,77 @@ impl Db {
         Ok(())
     }
 
+    /// The pictures of projects and versions that are in the image cache
+    /// (loaded): the cache must keep their files.
+    pub fn gh_cached_picture_urls(&self) -> Result<Vec<String>> {
+        let mut urls = Vec::new();
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT pictures FROM gh_repos WHERE image_state = 'ok'")?;
+        for pictures in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            if let Some((url, _)) = first_picture(&pictures?) {
+                urls.push(url);
+            }
+        }
+        let mut stmt = self.conn().prepare(
+            "SELECT image FROM gh_releases WHERE image_state = 'ok' AND image IS NOT NULL",
+        )?;
+        for url in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            urls.push(url?);
+        }
+        Ok(urls)
+    }
+
+    /// Pictures marked loaded whose files are gone from the cache
+    /// (`cached` says which are there) load again. Returns how many.
+    pub fn gh_reload_missing_pictures(&mut self, cached: impl Fn(&str) -> bool) -> Result<usize> {
+        let mut missing = Vec::new();
+        {
+            let mut stmt = self
+                .conn()
+                .prepare("SELECT name, pictures FROM gh_repos WHERE image_state = 'ok'")?;
+            for row in
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            {
+                let (name, pictures) = row?;
+                if first_picture(&pictures).is_some_and(|(url, _)| !cached(&url)) {
+                    missing.push((name, None));
+                }
+            }
+            let mut stmt = self.conn().prepare(
+                "SELECT name, tag, image FROM gh_releases
+                 WHERE image_state = 'ok' AND image IS NOT NULL",
+            )?;
+            for row in stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })? {
+                let (name, tag, url) = row?;
+                if !cached(&url) {
+                    missing.push((name, Some(tag)));
+                }
+            }
+        }
+        let tx = self.conn_mut().transaction()?;
+        for (name, tag) in &missing {
+            match tag {
+                None => tx.execute(
+                    "UPDATE gh_repos SET image_state = 'pending', fit = NULL WHERE name = ?1",
+                    [name],
+                )?,
+                Some(tag) => tx.execute(
+                    "UPDATE gh_releases SET image_state = 'pending' WHERE name = ?1 AND tag = ?2",
+                    params![name, tag],
+                )?,
+            };
+        }
+        tx.commit()?;
+        Ok(missing.len())
+    }
+
     /// Stores the newest finished version and its downloads.
     pub fn gh_store_assets(
         &mut self,

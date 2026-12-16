@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.22.4 – 2026-12-16
+
+- **Fix:** GitHub pictures came slowly and then not at all.
+  - Tidying the image cache (at every start) deleted every GitHub
+    picture, while the database still called them loaded: the tiles stayed
+    empty for good. The cache now keeps them, and pictures whose files are
+    gone load again when the GitHub area opens.
+  - Pictures waited until the pages and downloads of every project
+    (hundreds in „Stöbern“) were read. Now each round loads the pictures
+    still due first, so a tile shows its picture right after its page.
+  - A picture refused with 403 or 429 (common for README pictures on other
+    hosts) paused all of GitHub for 15 minutes. Now only that picture is
+    skipped, and pictures load during a pause too.
+
 ## 0.22.3 – 2026-12-15
 
 - **Fix:** pictures blinked (or stayed away, the big tile among them) in a
