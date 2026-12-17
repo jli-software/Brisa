@@ -220,3 +220,18 @@ fn kategorie_endlos_nach_zeit_mit_tagen(cx: &mut TestAppContext) {
             .is_some()
     );
 }
+
+/// `r` still works after the search field had the focus and the user
+/// clicked back onto the wall.
+#[gpui_kit::test]
+fn r_nach_der_suche(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let simon = Arc::new(AtomicBool::new(false));
+    let (brisa, cx) = start(dir.path(), simon.clone(), cx);
+    simon.store(true, Ordering::SeqCst);
+    refresh_unasked(&brisa, cx);
+    click(cx, "search");
+    click(cx, "content");
+    cx.simulate_keystrokes("r");
+    assert_eq!(wall_ids(&brisa, cx).len(), 5, "r nach Klick in die Suche");
+}

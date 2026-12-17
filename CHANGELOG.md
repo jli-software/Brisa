@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.22.5 – 2026-12-17
+
+- **Restart after an update in the slim rail:** a waiting update now shows
+  as a button at the bottom of the rail (tooltip with the version); a
+  click restarts into the new version. Before, only the wide sidebar had
+  „Jetzt neu starten“.
+- **„Start“ in the rail:** a house button above „Betrifft mich“ leads back
+  to „Start“ from anywhere (GitHub, Status, Entwickler, colors).
+- **Fix:** the pill „N neue – zeigen“ on „Start“ promised articles the
+  click did not bring: it counted every new article, also those without a
+  picture (the wall shows only pictures by default) and those that did not
+  make it into the tiles. It now counts only the tiles a new mix really
+  adds.
+
 ## 0.22.4 – 2026-12-16
 
 - **Fix:** GitHub pictures came slowly and then not at all.

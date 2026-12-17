@@ -517,6 +517,41 @@ fn neues_wartet_auf_die_pille() {
     assert_eq!(top_frozen(&rows, &mut hold).picks.len(), 10);
 }
 
+/// The pill on „Start“ promises only what the click brings: a new
+/// article without a picture (only pictures) or one that does not make it
+/// into the tiles is not counted.
+#[test]
+fn pille_zaehlt_nur_was_auf_die_wand_kommt() {
+    let mix = MixSettings {
+        tiles: MIN_TILES,
+        ..MixSettings::default()
+    };
+    let ai = AiSettings::default();
+    let mut rows = many();
+    let mut hold = Hold::new(NOW, &mix);
+    hold.settle(&rows);
+    let _ = top_frozen(&rows, &mut hold);
+    // Ohne Bild: kommt nie auf die Wand, keine Pille.
+    let mut bare = row(900, 900, KI, 0);
+    bare.image_url = None;
+    bare.image_state = ImageState::None;
+    rows.push(bare);
+    // Alt und unwichtig: schafft es nicht unter die Kacheln.
+    let mut old = row(901, 901, TECH, 40 * HOUR);
+    old.read = false;
+    rows.push(old);
+    assert_eq!(fresh(&rows, &hold, Space::Top, NOW + 60, &ai), 0);
+    // Mit Bild und neu: eine.
+    rows.push(row(902, 902, KI, 0));
+    assert_eq!(fresh(&rows, &hold, Space::Top, NOW + 60, &ai), 1);
+    // Klick: genau die eine ist jetzt da.
+    assert!(hold.renew(NOW + 120, &mix, true));
+    hold.settle(&rows);
+    let after = ids(&rows, &top_frozen(&rows, &mut hold));
+    assert!(after.contains(&902));
+    assert!(!after.contains(&900) && !after.contains(&901));
+}
+
 /// Stage 21: a category is a timeline – newest first, nothing mixed, no
 /// bundle per source.
 #[test]

@@ -274,3 +274,26 @@ fn startansicht_englisch(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("space-light").is_some());
     i18n::pin_thread(Lang::De);
 }
+
+/// The rail: „Start“ next to „Betrifft mich“, and a waiting update shows
+/// as a button that restarts (the wide sidebar has the same with text).
+#[gpui_kit::test]
+fn leiste_mit_start_und_neustart(cx: &mut TestAppContext) {
+    use brisa_core::mix::Space;
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, cx) = wall_window(dir.path(), cx);
+    click(cx, "nav-mine");
+    cx.update(|_, cx| assert_eq!(brisa.read(cx).space(), None));
+    click(cx, "nav-top");
+    cx.update(|_, cx| assert_eq!(brisa.read(cx).space(), Some(Space::Top)));
+
+    assert!(cx.debug_bounds("rail-restart").is_none(), "kein Update");
+    cx.update(|_, cx| {
+        brisa.update(cx, |b, cx| {
+            b.update.installed = Some("0.4.1".into());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rail-restart").is_some());
+}

@@ -203,6 +203,7 @@ exe_not_program = "brisa.exe is not a program"
 missing_in_package = "{name} is missing in the package"
 package = "Package: {error}"
 installed = "Update {version} installed – active at the next start"
+ready = "Update {version} ready"
 restart_now = "Restart now"
 
 [ask]

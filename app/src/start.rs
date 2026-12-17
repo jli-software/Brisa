@@ -1516,6 +1516,9 @@ impl Brisa {
             (),
         );
         let filter = self.filter;
+        let pane_open =
+            self.github_open() || self.health_open() || self.colors_open() || self.dev_open();
+        let top_open = self.space() == Some(Space::Top) && !pane_open;
         let mut top: Vec<AnyElement> = vec![
             button(
                 "show-sidebar",
@@ -1528,14 +1531,19 @@ impl Brisa {
             .into_any_element(),
             div().h(px(10.)).into_any_element(),
             button(
+                "nav-top",
+                Icon::new(Ph::House.when_on(top_open)),
+                t!("space.top").into(),
+                top_open,
+                Box::new(|this, _, cx| this.select_space(Space::Top, cx)),
+                cx,
+            )
+            .into_any_element(),
+            button(
                 "nav-mine",
                 Icon::new(Ph::Flame).text_color(danger),
                 t!("nav.mine").into(),
-                filter == Filter::Mine
-                    && !self.github_open()
-                    && !self.health_open()
-                    && !self.colors_open()
-                    && !self.dev_open(),
+                filter == Filter::Mine && !pane_open,
                 Box::new(|this, _, cx| this.select_filter(Filter::Mine, cx)),
                 cx,
             )
@@ -1547,11 +1555,7 @@ impl Brisa {
                     "nav-important",
                     Icon::new(Ph::Star).text_color(warning),
                     t!("nav.important").into(),
-                    filter == Filter::Important
-                        && !self.github_open()
-                        && !self.health_open()
-                        && !self.colors_open()
-                        && !self.dev_open(),
+                    filter == Filter::Important && !pane_open,
                     Box::new(|this, _, cx| this.select_filter(Filter::Important, cx)),
                     cx,
                 )
@@ -1651,7 +1655,29 @@ impl Brisa {
             );
         }
         top.extend(self.rail_colors(cx));
-        let bottom: Vec<AnyElement> = vec![
+        let mut bottom: Vec<AnyElement> = Vec::new();
+        if let Some(version) = &self.update.installed {
+            // An update waits: one click starts it (the wide sidebar has
+            // the same with text).
+            bottom.push(
+                div()
+                    .debug_selector(|| "rail-restart".into())
+                    .mb_2()
+                    .child(
+                        Button::new("rail-restart")
+                            .primary()
+                            .icon(Icon::new(Ph::DownloadSimple))
+                            .tooltip(format!(
+                                "{} – {}",
+                                t!("update.ready", version = version),
+                                t!("update.restart_now")
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.restart_now(cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        bottom.extend([
             button(
                 "add-source",
                 Icon::new(Ph::Plus),
@@ -1694,7 +1720,7 @@ impl Brisa {
                 cx,
             )
             .into_any_element(),
-        ];
+        ]);
         let theme = cx.theme();
         div()
             .debug_selector(|| "rail".into())

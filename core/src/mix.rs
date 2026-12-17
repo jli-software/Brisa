@@ -480,16 +480,38 @@ pub fn alarm(row: &ArticleRow, ai: &AiSettings, now: i64) -> bool {
 /// What came after the walls were mixed and waits for the pill, for
 /// `space` („Start“: unread of the last two days; a category: its unread;
 /// „Dringend“: what concerns the user; „Leicht“: light ones).
+///
+/// „Start“ counts only what the pill would really bring onto the wall:
+/// the tiles of a new mix that hold something new and unread. A new
+/// article without a picture (with „only pictures“) or one that does not
+/// make it into the tiles is no promise the click could keep.
 pub fn fresh(rows: &[ArticleRow], hold: &Hold, space: Space, now: i64, ai: &AiSettings) -> usize {
-    rows.iter()
-        .filter(|r| !hold.keeps(r.id))
-        .filter(|r| match space {
-            Space::Top => !r.read && in_top_window(r, now),
-            Space::Urgent => r.rating == Some(Rating::Critical) && in_window(r, now),
-            Space::Light => !r.read && in_window(r, now) && is_light(r, ai),
-            Space::Category(id) => !r.read && r.category_id == id,
-        })
-        .count()
+    let new = |r: &ArticleRow| !hold.keeps(r.id) && !r.read;
+    match space {
+        Space::Top if rows.iter().any(new) => top_held(rows, &Hold::new(now, &hold.mix))
+            .picks
+            .iter()
+            .filter(|p| {
+                std::iter::once(p.row)
+                    .chain(p.also.iter().copied())
+                    .any(|ix| new(&rows[ix]))
+            })
+            .count(),
+        Space::Top => 0,
+        Space::Urgent => rows
+            .iter()
+            .filter(|r| !hold.keeps(r.id))
+            .filter(|r| r.rating == Some(Rating::Critical) && in_window(r, now))
+            .count(),
+        Space::Light => rows
+            .iter()
+            .filter(|r| new(r) && in_window(r, now) && is_light(r, ai))
+            .count(),
+        Space::Category(id) => rows
+            .iter()
+            .filter(|r| new(r) && r.category_id == id)
+            .count(),
+    }
 }
 
 /// A category as an endless wall (stage 21): strictly by time, newest
