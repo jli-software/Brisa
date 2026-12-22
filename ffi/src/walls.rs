@@ -1,13 +1,15 @@
 //! The rooms, articles, colors and the search. The same steps as the
 //! desktop's `load` (app, `view.rs`), all of them functions of the core.
 
+use std::collections::HashMap;
+
 use brisa_core::ai::{self, Keep};
 use brisa_core::db::{ArticleRow, Filter, LIST_LIMIT};
 use brisa_core::marks::{self, Color, Item};
 use brisa_core::mix::{self, Pick, Space};
 use brisa_core::t;
 
-use crate::convert::{self, Tiles};
+use crate::convert::{self, CategoryColors, Tiles};
 use crate::{Brisa, BrisaError, Colored, Reader, Result, Tile, count, db_error};
 
 /// Where the user looks.
@@ -15,6 +17,8 @@ use crate::{Brisa, BrisaError, Colored, Reader, Result, Tile, count, db_error};
 pub enum Room {
     /// „Start“: the mix of the last two days, the big tile first.
     Start,
+    /// „Leicht“: news without anything red, newest first.
+    Light,
     /// „Dringend“: what concerns the user.
     Urgent,
     /// One category, all of it, newest first.
@@ -25,6 +29,7 @@ impl Room {
     fn space(self) -> Space {
         match self {
             Room::Start => Space::Top,
+            Room::Light => Space::Light,
             Room::Urgent => Space::Urgent,
             Room::Category { id } => Space::Category(id),
         }
@@ -62,7 +67,8 @@ impl Brisa {
         let fresh = mix::fresh(&all, &state.hold, room.space(), now, settings);
         let urgent = mix::urgent(&all, now).unread;
         let sources = state.db.sources().map_err(db_error)?;
-        let make = Tiles::new(&self.images, &state.settings, &sources);
+        let categories = state.db.categories().map_err(db_error)?;
+        let make = Tiles::new(&self.images, &state.settings, &sources, &categories);
         let picked = |picks: &[Pick]| -> Vec<Tile> {
             picks
                 .iter()
@@ -74,6 +80,10 @@ impl Brisa {
         };
         let tiles = match room {
             Room::Start => picked(&mix::top_frozen(&all, &mut state.hold).picks),
+            Room::Light => mix::light(&all, now, settings, &state.hold)
+                .into_iter()
+                .map(|ix| make.tile(&all[ix]))
+                .collect(),
             Room::Urgent => picked(&mix::urgent_held(&all, now, &state.hold).cards),
             Room::Category { id } => {
                 let mut rows = state
@@ -113,7 +123,13 @@ impl Brisa {
             return Ok(None);
         };
         let colors = state.db.colors_of(&Item::Article(id)).map_err(db_error)?;
-        Ok(Some(convert::reader(article, colors, &self.images)))
+        let categories = CategoryColors::new(&state.db.categories().map_err(db_error)?);
+        Ok(Some(convert::reader(
+            article,
+            colors,
+            &self.images,
+            &categories,
+        )))
     }
 
     /// Read or unread. A read one keeps its place until the wall mixes anew.
@@ -140,8 +156,24 @@ impl Brisa {
         self.tiles(&state, &rows)
     }
 
+    /// The tiles of these articles, in this order; those gone are left out.
+    /// For a card that was open when the system ended the app: the wall
+    /// has mixed anew since and may no longer have them.
+    pub fn tiles_of(&self, ids: Vec<i64>) -> Result<Vec<Tile>> {
+        let state = self.state();
+        let mut rows = state
+            .db
+            .search(Filter::All, "", LIST_LIMIT)
+            .map_err(db_error)?;
+        ai::arrange(&mut rows, Keep::All, &state.settings.ai, brisa_core::now());
+        let place: HashMap<i64, usize> = ids.into_iter().zip(0..).collect();
+        rows.retain(|r| place.contains_key(&r.id));
+        rows.sort_by_key(|r| place[&r.id]);
+        self.tiles(&state, &rows)
+    }
+
     /// Puts a color (1–5) on an article or takes it away.
-    pub fn set_color(&self, id: i64, color: u8, on: bool) -> Result<()> {
+    pub fn set_color(&self, id: i64, color: u32, on: bool) -> Result<()> {
         let color = color_of(color)?;
         self.state()
             .db
@@ -157,7 +189,7 @@ impl Brisa {
             .into_iter()
             .map(|color| {
                 Ok(Colored {
-                    color: color.number(),
+                    color: color.number().into(),
                     name: names.label(color),
                     // Not `color_counts`: that has GitHub projects, too.
                     articles: count(colored(&state.db, color)?.len()),
@@ -167,7 +199,7 @@ impl Brisa {
     }
 
     /// The articles with a color, colored last first.
-    pub fn color_wall(&self, color: u8) -> Result<Vec<Tile>> {
+    pub fn color_wall(&self, color: u32) -> Result<Vec<Tile>> {
         let color = color_of(color)?;
         let state = self.state();
         let rows = colored(&state.db, color)?;
@@ -178,12 +210,13 @@ impl Brisa {
 impl Brisa {
     fn tiles(&self, state: &crate::State, rows: &[ArticleRow]) -> Result<Vec<Tile>> {
         let sources = state.db.sources().map_err(db_error)?;
-        let make = Tiles::new(&self.images, &state.settings, &sources);
+        let categories = state.db.categories().map_err(db_error)?;
+        let make = Tiles::new(&self.images, &state.settings, &sources, &categories);
         Ok(rows.iter().map(|row| make.tile(row)).collect())
     }
 }
 
-fn color_of(number: u8) -> Result<Color> {
+fn color_of(number: u32) -> Result<Color> {
     Color::from_number(number.into()).ok_or_else(|| BrisaError::Failed(t!("error.no_color").into()))
 }
 

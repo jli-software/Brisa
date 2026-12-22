@@ -1,5 +1,5 @@
-# Brisa: test, build and package on Linux (x86_64, aarch64), Windows and
-# macOS – and on a tag `v*` publish the signed release.
+# Brisa: test, build and package on Linux (x86_64, aarch64), Windows,
+# macOS and Android – and on a tag `v*` publish the signed release.
 #
 # Every run attaches the packages per platform as an artifact (Actions →
 # run → Artifacts), also without a tag:
@@ -8,6 +8,13 @@
 #   brisa-linux-aarch64   brisa-linux-aarch64.tar.gz     (uConsole, Raspberry Pi)
 #   brisa-windows-x86_64  brisa.exe
 #   brisa-macos-arm64     brisa-macos-arm64.tar.gz, brisa-macos-arm64.dmg
+#   apk-to-sign           brisa-android-arm64.apk        (debug key: to try only)
+#
+# Android: the release job signs the APK with the key of the secrets
+# ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD
+# (scripts/make-android-signing-key.sh) and checks its certificate against
+# android/signing-certificate.txt. Without the secrets the release comes
+# without an APK; re-run the job `release` to add it later.
 #
 # The release job signs every file twice: `.minisig` with minisign (secret
 # MINISIGN_KEY, an unencrypted Ed25519 key) and – once PUBLIC_KEY_PQ is set
@@ -196,9 +203,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Android (stage 17, in progress): the core without its desktop parts as
-  # a library for arm64, and the probe app around it, minified – so a rule
-  # missing for R8 shows here. Nothing of it goes into the release yet.
+  # Android: the core without its desktop parts as a library for arm64, and
+  # the app around it, minified. Signed with a debug key made on the spot –
+  # the real key is only in the release job, away from Gradle.
   android:
     runs-on: ubuntu-latest
     steps:
@@ -230,7 +237,7 @@ jobs:
           cargo test --locked -p brisa-ffi
           cargo clippy --locked -p brisa-ffi --all-targets -- -D warnings
 
-      - name: Library and probe app
+      - name: Library and app
         working-directory: android
         run: ./gradlew --no-daemon assembleRelease
 
@@ -241,13 +248,22 @@ jobs:
           ls -l app-release.apk
           unzip -lv app-release.apk 'lib/*'
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app-release.apk
+          mv app-release.apk brisa-android-arm64.apk
+
+      # Not named `brisa-*`: the release job takes it only signed.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: apk-to-sign
+          path: android/app/build/outputs/apk/release/brisa-android-arm64.apk
+          if-no-files-found: error
+          retention-days: 30
 
   release:
-    needs: [deny, build]
+    needs: [deny, build, android]
     # Also when a build did not finish (GitHub had no macOS runner for an
     # hour): the file check below decides. Windows and Linux are required;
-    # macOS may follow – re-run its job, this job runs again and adds the
-    # macOS files to the release it published before.
+    # macOS and Android may follow – re-run their job, this job runs again
+    # and adds the files to the release it published before.
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.deny.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -276,6 +292,45 @@ jobs:
           name: sign-tool
           path: tool
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: ${{ needs.android.result == 'success' }}
+        with:
+          name: apk-to-sign
+          path: apk
+
+      # Android updates an app only if the same key signed it.
+      - name: Sign the APK
+        if: ${{ needs.android.result == 'success' }}
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE" ]; then
+            echo "::warning::No Android key yet (scripts/make-android-signing-key.sh) – release without APK, re-run this job to add it"
+            exit 0
+          fi
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          key="$RUNNER_TEMP/brisa-android.p12"
+          trap 'rm -f "$key"' EXIT
+          ( umask 077; printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$key" )
+          mkdir -p paket
+          file=paket/brisa-android-arm64.apk
+          "$apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias brisa \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --v4-signing-enabled false \
+            --out "$file" apk/brisa-android-arm64.apk
+          "$apksigner" verify "$file"
+          # „AB:CD:…“, as in the README and in Obtainium.
+          is="$("$apksigner" verify --print-certs "$file" \
+            | sed -n 's/.*certificate SHA-256 digest: *//p' | sort -u \
+            | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//')"
+          pinned="$(cat android/signing-certificate.txt)"
+          case "$pinned" in
+            *NOT_SET*) echo "::warning::Certificate not pinned at this tag: $is" ;;
+            "$is") echo "Certificate: $is" ;;
+            *) echo "Certificate $is ≠ android/signing-certificate.txt" >&2; exit 1 ;;
+          esac
+
       - name: Check version and files
         run: |
           set -euo pipefail
@@ -296,7 +351,7 @@ jobs:
             *) echo "macOS files incomplete" >&2; exit 1 ;;
           esac
           # What the attestation covers: the packages, not the signatures.
-          (cd paket && sha256sum brisa.exe brisa-*.tar.gz $(ls brisa-*.dmg 2>/dev/null)) > "$RUNNER_TEMP/subjects.txt"
+          (cd paket && sha256sum brisa.exe brisa-*.tar.gz $(ls brisa-*.dmg brisa-*.apk 2>/dev/null)) > "$RUNNER_TEMP/subjects.txt"
           cat "$RUNNER_TEMP/subjects.txt"
 
       - name: Sign
@@ -386,6 +441,8 @@ jobs:
 
           Run it again to update – or let Brisa update itself (on by default).
           **Windows**: \`brisa.exe\` (portable, updates itself).
+          **Android 9 or newer**: \`brisa-android-arm64.apk\`; updates with [Obtainium](https://obtainium.imranr.dev),
+          see [README](https://github.com/${GITHUB_REPOSITORY}#android).
 
           Every file is signed with minisign: \`.minisig\` (Ed25519) and, once the second
           key is set, \`.minisig2\` (SLH-DSA, post-quantum); install.sh and the updater

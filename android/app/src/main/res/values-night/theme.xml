@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only what shows before Compose draws; the colors are in Theme.kt. -->
+<resources>
+    <color name="background">#14181d</color>
+    <style name="Brisa" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+    </style>
+</resources>

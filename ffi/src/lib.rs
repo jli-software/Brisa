@@ -14,6 +14,7 @@
 uniffi::setup_scaffolding!();
 
 mod convert;
+mod prefs;
 mod sources;
 mod tls;
 mod walls;
@@ -28,8 +29,9 @@ use brisa_core::mix::Hold;
 use brisa_core::settings::{self, LanguageChoice, Settings};
 use brisa_core::{i18n, paths, refresh, t, tn};
 
-pub use convert::{Colored, Reader, Tile};
-pub use sources::{Category, FoundFeed, FoundSite, Imported, Source};
+pub use convert::{Block, Colored, Link, Reader, Sign, SignKind, Tile};
+pub use prefs::{Language, Look, Prefs};
+pub use sources::{Category, FoundFeed, FoundSite, Imported, Source, Symbol, address_in};
 pub use walls::{Room, Wall};
 
 /// Something did not work; the message is ready to show.
@@ -108,6 +110,7 @@ pub(crate) struct State {
 pub struct Brisa {
     state: Mutex<State>,
     db_path: PathBuf,
+    settings_path: PathBuf,
     pub(crate) images: Cache,
     pub(crate) fetch: FetchFn,
     /// One refresh, one image round at a time.
@@ -141,14 +144,16 @@ impl Brisa {
     }
 
     /// Fetches every source, or with `only_due` those whose interval is
-    /// over. What is new waits behind „N neue – zeigen“, unless the user
+    /// over – all of them if the last round found no network: it is tried
+    /// again at once, not when the interval is over. What is new waits behind „N neue – zeigen“, unless the user
     /// asked (`only_due` false) or the wall was empty.
     pub fn refresh(&self, only_due: bool) -> Result<Refreshed> {
         let _one = lock(&self.refreshing);
         let now = brisa_core::now();
         let plan = {
             let state = self.state();
-            let mut plan = refresh::Plan::from_settings(&state.settings.feeds, only_due, now);
+            let wait = only_due && !unreached(&state.db.sources().map_err(db_error)?);
+            let mut plan = refresh::Plan::from_settings(&state.settings.feeds, wait, now);
             plan.ticker_min = state.settings.ticker.minutes();
             plan
         };
@@ -163,14 +168,7 @@ impl Brisa {
         }
         let offline = summary.sources > 0
             && summary.failed == summary.sources
-            && state
-                .db
-                .sources()
-                .map_err(db_error)?
-                .iter()
-                .filter(|s| s.last_fetch == Some(now))
-                .filter_map(|s| s.last_error.as_deref())
-                .all(brisa_core::fetch::is_offline);
+            && unreached(&state.db.sources().map_err(db_error)?);
         let message = if offline {
             t!("fetch.no_connection").to_string()
         } else {
@@ -221,11 +219,23 @@ impl Brisa {
     }
 }
 
+/// Did the last round reach no source at all, for want of a network?
+fn unreached(sources: &[brisa_core::db::Source]) -> bool {
+    let last = sources.iter().filter_map(|s| s.last_fetch).max();
+    last.is_some()
+        && sources.iter().filter(|s| s.last_fetch == last).all(|s| {
+            s.last_error
+                .as_deref()
+                .is_some_and(brisa_core::fetch::is_offline)
+        })
+}
+
 impl Brisa {
     /// [`Brisa::open`] with a given way to fetch (tests: no network).
     pub fn open_with(data_dir: &str, language: &str, fetch: FetchFn) -> Result<Arc<Self>> {
         let dir = paths::checked_data_dir(data_dir)?;
-        let settings = settings::load(&settings::settings_file(&dir))?;
+        let settings_path = settings::settings_file(&dir);
+        let settings = settings::load(&settings_path)?;
         apply_language(&settings, language);
         let db_path = paths::database_in(&dir);
         let mut db = Db::open(&db_path)?;
@@ -239,6 +249,7 @@ impl Brisa {
                 found: None,
             }),
             db_path,
+            settings_path,
             images: Cache::in_data_dir(&dir),
             fetch,
             refreshing: Mutex::new(()),

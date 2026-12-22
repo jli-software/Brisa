@@ -162,9 +162,12 @@ fn ohne_netz_klare_meldung_und_alles_bleibt() {
     assert_eq!(brisa.wall(Room::Start).unwrap().tiles.len(), 39);
     let round = brisa.load_images().unwrap();
     assert!(!round.more, "ohne Netz nicht weiterversuchen");
-    // Back again: the pictures come, too.
+    // Back again: at once, although every source was just tried …
     net.online.store(true, Ordering::Relaxed);
-    assert!(!brisa.refresh(false).unwrap().offline);
+    let back = brisa.refresh(true).unwrap();
+    assert_eq!((back.sources, back.offline), (13, false));
+    assert_eq!(brisa.refresh(true).unwrap().sources, 0, "dann wieder Pause");
+    // … and the pictures come, too.
     assert!(brisa.load_images().unwrap().changed);
 }
 
@@ -224,7 +227,11 @@ fn artikel_farben_und_suche() {
     brisa.refresh(false).unwrap();
     let id = brisa.wall(Room::Start).unwrap().tiles[0].id;
     let article = brisa.article(id).unwrap().unwrap();
-    assert!(article.text.starts_with("Text der Meldung"));
+    assert!(
+        matches!(&article.blocks[..], [Block::Paragraph { text }] if text.starts_with("Text der Meldung")),
+        "{article:?}"
+    );
+    assert_eq!((article.minutes, article.summary), (1, None));
     assert!(article.link.unwrap().starts_with("https://"));
     assert!(!article.read, "lesen markiert erst die App");
     assert_eq!(brisa.article(9999).unwrap(), None);
@@ -245,6 +252,14 @@ fn artikel_farben_und_suche() {
     );
 
     assert_eq!(brisa.search("Meldung 2".into()).unwrap().len(), 13);
+    let other = brisa.search("Meldung 2".into()).unwrap()[3].id;
+    let card = brisa.tiles_of(vec![other, 9999, id]).unwrap();
+    let card: Vec<i64> = card.iter().map(|t| t.id).collect();
+    assert_eq!(
+        card,
+        [other, id],
+        "Reihenfolge der Karte, Verschwundene weg"
+    );
     assert!(brisa.search("  ".into()).unwrap().is_empty());
 }
 
@@ -328,4 +343,66 @@ fn sprache_von_aussen() {
     assert_eq!(brisa.colors().unwrap()[0].name, "Red");
     brisa.set_language("fr".into());
     assert_eq!(brisa.colors().unwrap()[0].name, "Red");
+}
+
+#[test]
+fn leicht_ohne_sicherheit_und_farben_der_kategorien() {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, _) = open(&dir);
+    brisa.refresh(false).unwrap();
+    let categories = brisa.categories().unwrap();
+    let position: Vec<u8> = categories.iter().map(|c| c.color).collect();
+    assert_eq!(position, (0..categories.len() as u8).collect::<Vec<_>>());
+    let ki = categories.iter().find(|c| c.name == "KI").unwrap();
+    assert_eq!(ki.symbol, Symbol::Ai);
+
+    let light = brisa.wall(Room::Light).unwrap().tiles;
+    assert!(!light.is_empty());
+    assert!(light.iter().all(|t| t.category != "Security"), "{light:?}");
+    let tile = light.iter().find(|t| t.category == "KI").unwrap();
+    assert_eq!(tile.category_color, ki.color);
+    assert_eq!(tile.sign, None, "ohne KI keine Einstufung");
+}
+
+#[test]
+fn einstellungen_bleiben() {
+    let dir = tempfile::tempdir().unwrap();
+    let (brisa, _) = open(&dir);
+    let system = Prefs {
+        look: Look::System,
+        language: Language::System,
+    };
+    assert_eq!(brisa.prefs(), system);
+    brisa.set_look(Look::Dark).unwrap();
+    brisa
+        .choose_language(Language::English, "de-CH".into())
+        .unwrap();
+    assert_eq!(brisa.colors().unwrap()[0].name, "Red");
+    // The phone's language changes: the chosen one stays.
+    brisa.set_language("de-CH".into());
+    assert_eq!(brisa.colors().unwrap()[0].name, "Red");
+    drop(brisa);
+
+    let (brisa, _) = open(&dir);
+    assert_eq!(
+        brisa.prefs(),
+        Prefs {
+            look: Look::Dark,
+            language: Language::English
+        }
+    );
+    brisa
+        .choose_language(Language::System, "de-CH".into())
+        .unwrap();
+    assert_eq!(brisa.colors().unwrap()[0].name, "Rot");
+}
+
+#[test]
+fn adresse_aus_geteiltem_text() {
+    assert_eq!(
+        address_in("Golem: https://www.golem.de/".into()).as_deref(),
+        Some("https://www.golem.de/")
+    );
+    assert_eq!(address_in("nur Text".into()), None);
+    assert_eq!(address_in("javascript:alert(1)".into()), None);
 }

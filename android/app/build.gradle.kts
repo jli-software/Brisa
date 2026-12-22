@@ -21,6 +21,14 @@ val verifierVersion: String =
         .first { it.startsWith("version = ") }
         .substringAfter('"').substringBefore('"')
 
+/** The icons the app uses, by their Phosphor names. */
+val phosphor = listOf(
+    "house", "house-fill", "siren", "siren-fill", "palette", "magnifying-glass",
+    "coffee", "robot", "shield-check", "windows-logo", "cpu", "code", "flask", "newspaper", "hash",
+    "star-fill", "gear-six", "check", "x", "caret-left", "caret-right", "link", "arrow-square-out",
+    "arrow-left", "plus", "trash", "file-arrow-up", "rss",
+)
+
 android {
     // Only the package of the code here, not the app's id.
     namespace = "brisa.app"
@@ -31,10 +39,8 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        // The probe app (stage 17a): its own id, so the real app never
-        // meets it.
+        // For good: another id would be another app, without the data.
         applicationId = "io.github.jli_software.brisa"
-        applicationIdSuffix = ".probe"
         minSdk = 28
         targetSdk = 36
         versionName = brisaVersion
@@ -49,7 +55,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // No release key yet: only to measure and to try R8.
+            // To try the minified app, never to hand out. The real key never
+            // gets near Gradle: CI signs the finished APK anew (build.yml,
+            // job `release`; scripts/make-android-signing-key.sh).
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -101,6 +109,43 @@ abstract class BuildRust : DefaultTask() {
     }
 }
 
+/**
+ * What the desktop app has already: the Phosphor icons as drawables
+ * (`house` → `ph_house`, `house-fill` → `ph_house_fill`) and the font.
+ */
+@CacheableTask
+abstract class SharedAssets : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val icons: DirectoryProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val font: RegularFileProperty
+    @get:Input abstract val names: ListProperty<String>
+    @get:OutputDirectory abstract val res: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val out = res.get().asFile
+        out.deleteRecursively()
+        val drawable = out.resolve("drawable").apply { mkdirs() }
+        for (name in names.get()) {
+            val fill = name.endsWith("-fill")
+            val svg = icons.file("${if (fill) "fill" else "regular"}/${name.removeSuffix("-fill")}.svg")
+                .get().asFile.readText()
+            val paths = Regex("<path d=\"([^\"]+)\"/>").findAll(svg).map { it.groupValues[1] }.toList()
+            // Any other shape would be missing from the drawable.
+            check(paths.isNotEmpty() && Regex("<(?!/|svg|path)").find(svg) == null) { "$name: not only paths" }
+            drawable.resolve("ph_${name.replace('-', '_')}.xml").writeText(
+                paths.joinToString(
+                    "",
+                    """<vector xmlns:android="http://schemas.android.com/apk/res/android" """ +
+                        """android:width="24dp" android:height="24dp" """ +
+                        """android:viewportWidth="256" android:viewportHeight="256">""",
+                    "</vector>",
+                ) { """<path android:fillColor="#000" android:pathData="$it"/>""" },
+            )
+        }
+        font.get().asFile.copyTo(out.resolve("font/inter.ttf"))
+    }
+}
+
 androidComponents {
     onVariants { variant ->
         val name = variant.name.replaceFirstChar(Char::uppercase)
@@ -109,6 +154,12 @@ androidComponents {
             ndk = sdkComponents.ndkDirectory
             minSdk = variant.minSdk.apiLevel
         }
+        val shared = tasks.register<SharedAssets>("sharedAssets$name") {
+            icons = repoDir.dir("app/assets/icons/ph")
+            font = repoDir.file("app/assets/fonts/InterVariable.ttf")
+            names = phosphor
+        }
+        variant.sources.res!!.addGeneratedSourceDirectory(shared, SharedAssets::res)
         variant.sources.jniLibs!!.addGeneratedSourceDirectory(rust, BuildRust::libs)
         variant.sources.kotlin!!.addGeneratedSourceDirectory(rust, BuildRust::kotlin)
     }

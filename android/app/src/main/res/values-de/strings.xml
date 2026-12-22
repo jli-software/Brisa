@@ -1,9 +1,71 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="refresh">Abrufen</string>
-    <string name="refreshing">Wird abgerufen …</string>
-    <plurals name="articles">
-        <item quantity="one">%d Artikel</item>
-        <item quantity="other">%d Artikel</item>
+    <string name="share_label">Als Quelle hinzufügen</string>
+
+    <string name="start">Start</string>
+    <string name="light">Leicht</string>
+    <string name="urgent">Dringend</string>
+    <string name="colors">Farben</string>
+    <string name="search">Suche</string>
+    <string name="settings">Einstellungen</string>
+
+    <string name="fresh">%d neue – zeigen</string>
+    <plurals name="sources">
+        <item quantity="one">%d Quelle</item>
+        <item quantity="other">%d Quellen</item>
     </plurals>
+    <string name="unread">ungelesen</string>
+    <string name="read">gelesen</string>
+
+    <string name="fetching">Artikel werden geholt …</string>
+    <string name="retry">Nochmals versuchen</string>
+    <string name="empty">Hier ist gerade nichts.</string>
+    <string name="empty_first">Noch keine Artikel.</string>
+    <string name="no_connection">Keine Verbindung</string>
+    <string name="empty_start">Nichts Neues in den letzten zwei Tagen.</string>
+    <string name="empty_urgent">Nichts betrifft dich.</string>
+    <string name="empty_urgent_why">Dringendes erkennt die KI. Sie ist in der App noch nicht dabei.</string>
+    <string name="empty_color">Noch nichts mit dieser Farbe.</string>
+    <string name="empty_search">Keine Treffer</string>
+    <string name="search_example">Zum Beispiel «Update»</string>
+    <string name="clear">Leeren</string>
+
+    <string name="close">Schliessen</string>
+    <string name="previous">Vorheriger Artikel</string>
+    <string name="next">Nächster Artikel</string>
+    <string name="copy_link">Link kopieren</string>
+    <string name="link_copied">Link kopiert</string>
+    <string name="open_article">Artikel öffnen</string>
+    <string name="no_browser">Keine App öffnet diesen Link</string>
+    <string name="in_short">Kurz gesagt</string>
+    <string name="minutes">%d Min.</string>
+    <string name="no_text">Der Feed liefert keinen Text. Der ganze Artikel steht auf der Seite.</string>
+
+    <string name="back">Zurück</string>
+    <string name="look">Darstellung</string>
+    <string name="language">Sprache</string>
+    <string name="as_system">System</string>
+    <string name="look_light">Hell</string>
+    <string name="look_dark">Dunkel</string>
+
+    <string name="sources_title">Quellen</string>
+    <string name="add_source">Quelle hinzufügen</string>
+    <string name="import_opml">OPML importieren</string>
+    <string name="imported">%1$d neu, %2$d schon da</string>
+    <string name="file_unreadable">Die Datei lässt sich nicht lesen</string>
+    <string name="remove">Entfernen</string>
+    <string name="remove_ask">Samt Artikeln entfernen?</string>
+    <string name="keep">Behalten</string>
+    <string name="address">Adresse, z. B. golem.de</string>
+    <string name="find">Suchen</string>
+    <string name="finding">Suche Feeds …</string>
+    <string name="known">schon da</string>
+    <string name="per_day">≈ %d pro Tag</string>
+    <string name="per_week">≈ %d pro Woche</string>
+    <string name="rare">selten</string>
+    <string name="category">Kategorie</string>
+    <string name="new_category">Neue Kategorie</string>
+    <string name="create">Anlegen</string>
+    <string name="add">Hinzufügen</string>
+    <string name="added">Hinzugefügt</string>
 </resources>

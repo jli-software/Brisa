@@ -13,11 +13,16 @@ class App : Application() {
     val brisa: Brisa by lazy {
         val start = SystemClock.elapsedRealtime()
         Tls.init(this)
-        Brisa.open(File(filesDir, "brisa").path, language(this))
+        Brisa.open(File(filesDir, "brisa").path, systemLanguage(this))
             .also { Log.i("Brisa", "open: ${SystemClock.elapsedRealtime() - start} ms") }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND) Pictures.clear()
     }
 }
 
-/** The app's language, also the one set for this app alone. */
-fun language(context: Context): String =
+/** The phone's language, also the one set for this app alone. */
+fun systemLanguage(context: Context): String =
     context.resources.configuration.locales[0].toLanguageTag()

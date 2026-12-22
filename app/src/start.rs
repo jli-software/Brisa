@@ -11,7 +11,7 @@ use crate::icons::Ph;
 use brisa_core::ai::Rating;
 use brisa_core::db::{ArticleRow, Filter, ImageState};
 use brisa_core::marks::Item as Marked;
-use brisa_core::mix::Space;
+use brisa_core::mix::{self, Sign, Space};
 use brisa_core::settings::StartView;
 use brisa_core::sources::Priority;
 use brisa_core::start::{Bundle, BundleKey, Entry};
@@ -956,7 +956,7 @@ impl Brisa {
             .text_xs()
             .text_color(theme.muted_foreground)
             .children(alert(row, cx))
-            .when(alert_kind(row).is_some(), |d| {
+            .when(mix::sign(row).is_some(), |d| {
                 d.child(div().flex_none().child("·"))
             })
             .children(badge)
@@ -1821,41 +1821,16 @@ fn topic_fill(topic: brisa_core::topic::Topic, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// What the line below a tile starts with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AlertKind {
-    ConcernsYou,
-    Exploited,
-    Relevant,
-    Important,
-}
-
-fn alert_kind(row: &ArticleRow) -> Option<AlertKind> {
-    if row.rating == Some(Rating::Critical) {
-        Some(AlertKind::ConcernsYou)
-    } else if row.exploited {
-        Some(AlertKind::Exploited)
-    } else if row.rating == Some(Rating::Relevant) {
-        Some(AlertKind::Relevant)
-    } else if row.important {
-        Some(AlertKind::Important)
-    } else {
-        None
-    }
-}
-
 /// „● ausgenutzt“, „● betrifft dich“, „● relevant“, „☆ wichtig“: small, in
 /// color, before the source.
 pub(crate) fn alert(row: &ArticleRow, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
-    let kind = alert_kind(row)?;
-    let (label, color) = match kind {
-        AlertKind::ConcernsYou => (t!("space.concerns_you"), theme.danger),
-        AlertKind::Exploited => (t!("space.exploited"), theme.danger),
-        AlertKind::Relevant => (t!("space.relevant"), theme.warning),
-        AlertKind::Important => (t!("space.important"), theme.warning),
+    let kind = mix::sign(row)?;
+    let color = match kind {
+        Sign::ConcernsYou | Sign::Exploited => theme.danger,
+        Sign::Relevant | Sign::Important => theme.warning,
     };
-    let sign = if kind == AlertKind::Important {
+    let sign = if kind == Sign::Important {
         Icon::new(Ph::Star.fill())
             .size(px(11.))
             .text_color(color)
@@ -1876,7 +1851,7 @@ pub(crate) fn alert(row: &ArticleRow, cx: &App) -> Option<AnyElement> {
             .text_color(color)
             .font_weight(FontWeight::MEDIUM)
             .child(sign)
-            .child(label)
+            .child(kind.label())
             .into_any_element(),
     )
 }

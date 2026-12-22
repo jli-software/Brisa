@@ -10,6 +10,7 @@
 use brisa_core::db::Filter;
 use brisa_core::mix::{Amount, MixSettings, Space};
 use brisa_core::settings::Style;
+use brisa_core::sources::{self, Symbol};
 use brisa_core::{t, tn};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -22,30 +23,17 @@ use gpui_kit::*;
 use crate::icons::Ph;
 use crate::view::Brisa;
 
-/// The symbol of a category: by its name where it is clear, else by its
-/// style.
+/// The symbol of a category (chosen in the core).
 pub fn category_icon(name: &str, style: Style) -> Ph {
-    let lower = name.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
-    if has(&["ki", "ai", "künstlich", "artificial", "llm"]) && !has(&["kino", "wiki"]) {
-        Ph::Robot
-    } else if has(&["security", "sicherheit", "cyber", "lücke"]) {
-        Ph::ShieldCheck
-    } else if has(&["microsoft", "windows", "m365", "azure"]) {
-        Ph::WindowsLogo
-    } else if has(&["technik", "tech", "hardware", "gadget"]) {
-        Ph::Cpu
-    } else if has(&["dev", "code", "entwickl", "programm", "software"]) {
-        Ph::Code
-    } else if has(&["wissen", "science", "forschung", "research"]) {
-        Ph::Flask
-    } else if has(&["news", "nachricht", "welt", "schweiz", "politik"]) {
-        Ph::Newspaper
-    } else {
-        match style {
-            Style::Security => Ph::ShieldCheck,
-            Style::News => Ph::Hash,
-        }
+    match sources::symbol(name, style) {
+        Symbol::Ai => Ph::Robot,
+        Symbol::Security => Ph::ShieldCheck,
+        Symbol::Microsoft => Ph::WindowsLogo,
+        Symbol::Tech => Ph::Cpu,
+        Symbol::Code => Ph::Code,
+        Symbol::Science => Ph::Flask,
+        Symbol::News => Ph::Newspaper,
+        Symbol::Other => Ph::Hash,
     }
 }
 

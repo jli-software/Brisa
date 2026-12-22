@@ -72,6 +72,20 @@ the app menu; macOS: `/Applications/Brisa.app`.
 portable program; put it in a folder of your own (e.g.
 `%LOCALAPPDATA%\Programs\Brisa`).
 
+<a id="android"></a>**Android** (9 or newer, arm64) – `brisa-android-arm64.apk` from the
+[latest release](https://github.com/jli-software/Brisa/releases/latest). For
+updates, add `https://github.com/jli-software/Brisa` in
+[Obtainium](https://obtainium.imranr.dev). The SHA-256 fingerprint of its
+certificate, for a check with AppVerifier (`io.github.jli_software.brisa`):
+
+```
+ANDROID_CERTIFICATE_NOT_SET_YET
+```
+
+The app is for reading: the wall, the card, colors, search and your sources.
+AI, sync folder, notifications, GitHub, Status and Entwickler are on the
+desktop only for now.
+
 **Updates** – Brisa looks for a new release shortly after the start and
 every 24 hours, downloads it in the background and replaces itself; the new
 version runs after the next start (or „Jetzt neu starten“). Every package is
@@ -144,11 +158,13 @@ build provenance attestation. Every action is pinned to a commit, and
 `cargo deny --all-features check` (`deny.toml`) guards advisories, licenses
 and sources on every build.
 
-### Android (in progress)
+### Android app
 
-An Android app is on its way: the same core as a library, an interface in
-Kotlin and Jetpack Compose. What is there now is a plain probe app (one
-screen, a button, headlines); it is not part of the releases.
+The same core as a library, an interface in Kotlin and Jetpack Compose. No
+library beyond AndroidX, Kotlin and JNA; `gradle/verification-metadata.xml`
+pins the checksum of every file Gradle loads. After a change of versions:
+`./gradlew --write-verification-metadata sha256 assembleRelease`, and for
+`aapt2` the sums of both the `-osx` and the `-linux` file.
 
 Requirements: JDK 17 or newer, the Android SDK with `platforms;android-37.2`,
 `build-tools;36.0.0` and `ndk;29.0.14206865` (`ANDROID_HOME` set), and
@@ -156,13 +172,19 @@ Requirements: JDK 17 or newer, the Android SDK with `platforms;android-37.2`,
 ```
 rustup target add aarch64-linux-android
 cargo install cargo-ndk --locked
-cd android && ./gradlew assembleDebug   # app/build/outputs/apk/debug/
+cd android && ./gradlew assembleRelease   # app/build/outputs/apk/release/
 ```
 
 Gradle builds the library with Cargo and lets UniFFI write its Kotlin side;
 neither is checked in. The core alone, as Android gets it:
 `cargo test -p brisa-core --no-default-features` and
 `cargo test -p brisa-ffi`.
+
+A local build is signed with a debug key. The release job signs with the key
+that the maintainer made once with `scripts/make-android-signing-key.sh`
+(secrets `ANDROID_KEYSTORE` and `ANDROID_KEYSTORE_PASSWORD`) and checks the
+result against `android/signing-certificate.txt`; Gradle never sees that key.
+Without the secrets everything builds, only the release has no APK.
 
 ## Layout
 

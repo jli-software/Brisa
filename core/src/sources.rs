@@ -112,6 +112,47 @@ pub const START: &[SeedCategory] = &[
     },
 ];
 
+/// The picture language of categories; each interface has its icon for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    Ai,
+    Security,
+    Microsoft,
+    Tech,
+    Code,
+    Science,
+    News,
+    Other,
+}
+
+/// The symbol of a category: by its name where it is clear, else by its
+/// style.
+pub fn symbol(name: &str, style: crate::settings::Style) -> Symbol {
+    use crate::settings::Style;
+    let lower = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    if has(&["ki", "ai", "künstlich", "artificial", "llm"]) && !has(&["kino", "wiki"]) {
+        Symbol::Ai
+    } else if has(&["security", "sicherheit", "cyber", "lücke"]) {
+        Symbol::Security
+    } else if has(&["microsoft", "windows", "m365", "azure"]) {
+        Symbol::Microsoft
+    } else if has(&["technik", "tech", "hardware", "gadget"]) {
+        Symbol::Tech
+    } else if has(&["dev", "code", "entwickl", "programm", "software"]) {
+        Symbol::Code
+    } else if has(&["wissen", "science", "forschung", "research"]) {
+        Symbol::Science
+    } else if has(&["news", "nachricht", "welt", "schweiz", "politik"]) {
+        Symbol::News
+    } else {
+        match style {
+            Style::Security => Symbol::Security,
+            Style::News => Symbol::Other,
+        }
+    }
+}
+
 /// Up to two letters for a source without icon: the first letters of the
 /// first two words („heise Security“ → „HS“), or of a word in CamelCase
 /// („BleepingComputer“ → „BC“), else its first two letters. Small words

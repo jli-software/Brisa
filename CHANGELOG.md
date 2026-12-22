@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.24.0 – 2026-12-22
+
+Brisa for Android: an app to read with. On the desktop nothing changes.
+
+- **The wall** in two columns, the big tile first, as on the desktop: the
+  core chooses and orders. Rooms on top („Start“, „Leicht“, the
+  categories), below „Start“, „Dringend“, „Farben“ and „Suche“. It never
+  jumps by itself: what is new waits behind „N neue – zeigen“; pull to
+  fetch. While the app is open it looks for news every few minutes, and
+  without a connection until it is back.
+- **The card** over the wall: picture, text, links, five colors, copy the
+  link, open the article. Swipe for the next one in the wall's order; back
+  leads to the same place, also after the system ended the app.
+- **Colors and search**, with the same results as on the desktop.
+- **Sources:** paste an address or share a page from the browser, tick its
+  feeds; remove sources; import OPML.
+- **Settings:** language, light or dark, sources.
+- German and English, light and dark, large text, lying screens. No AI,
+  sync folder or notifications yet, so „Dringend“ is mostly empty.
+- **APK in the release**, signed in the release job with a key of its own
+  (`scripts/make-android-signing-key.sh`), its certificate pinned in the
+  repository. Every file Gradle loads is pinned by checksum.
+- In the core for both interfaces: the sign of an article („ausgenutzt“,
+  „betrifft dich“) and the symbol of a category.
+
 ## 0.23.0 – 2026-12-22
 
 The core is ready for Android. On the desktop nothing changes.

@@ -477,6 +477,43 @@ pub fn alarm(row: &ArticleRow, ai: &AiSettings, now: i64) -> bool {
         && ai.style(&row.category) == Style::Security
 }
 
+/// What a tile says about its article, the strongest only: „betrifft
+/// dich“, „ausgenutzt“, „relevant“, „wichtig“.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    ConcernsYou,
+    Exploited,
+    Relevant,
+    Important,
+}
+
+impl Sign {
+    /// Name for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Sign::ConcernsYou => crate::t!("space.concerns_you"),
+            Sign::Exploited => crate::t!("space.exploited"),
+            Sign::Relevant => crate::t!("space.relevant"),
+            Sign::Important => crate::t!("space.important"),
+        }
+    }
+}
+
+/// The [`Sign`] of an article, if it has one.
+pub fn sign(row: &ArticleRow) -> Option<Sign> {
+    if row.rating == Some(Rating::Critical) {
+        Some(Sign::ConcernsYou)
+    } else if row.exploited {
+        Some(Sign::Exploited)
+    } else if row.rating == Some(Rating::Relevant) {
+        Some(Sign::Relevant)
+    } else if row.important {
+        Some(Sign::Important)
+    } else {
+        None
+    }
+}
+
 /// What came after the walls were mixed and waits for the pill, for
 /// `space` („Start“: unread of the last two days; a category: its unread;
 /// „Dringend“: what concerns the user; „Leicht“: light ones).

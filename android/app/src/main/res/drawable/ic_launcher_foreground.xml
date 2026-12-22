@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- packaging/icons/brisa.svg without its frame, inside the safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="720"
+    android:viewportHeight="720">
+    <group android:translateX="92" android:translateY="92">
+        <path
+            android:pathData="M104,190 H300 a52,52 0,1 0,-52 -52"
+            android:strokeWidth="38"
+            android:strokeColor="#5cb8c4"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M104,268 H340"
+            android:strokeWidth="38"
+            android:strokeAlpha="0.85"
+            android:strokeColor="#5cb8c4"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M104,346 H286 a52,52 0,1 1,-52 52"
+            android:strokeWidth="38"
+            android:strokeAlpha="0.7"
+            android:strokeColor="#5cb8c4"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="#e5736b"
+            android:pathData="M380,268 a30,30 0,1 0,60 0 a30,30 0,1 0,-60 0" />
+    </group>
+</vector>

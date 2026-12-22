@@ -1,7 +1,8 @@
 //! Sources: list, add by address, remove, import from OPML.
 
-use brisa_core::{discover, opml, t};
+use brisa_core::{discover, links, opml, sources, t};
 
+use crate::convert::{CategoryColors, source_icon};
 use crate::{Brisa, Result, count, db_error};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -9,6 +10,43 @@ pub struct Category {
     pub id: i64,
     pub name: String,
     pub unread: u32,
+    /// Which of the five category colors, from 0.
+    pub color: u8,
+    pub symbol: Symbol,
+}
+
+/// The picture language of categories; the app has an icon for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Symbol {
+    Ai,
+    Security,
+    Microsoft,
+    Tech,
+    Code,
+    Science,
+    News,
+    Other,
+}
+
+impl From<sources::Symbol> for Symbol {
+    fn from(symbol: sources::Symbol) -> Self {
+        match symbol {
+            sources::Symbol::Ai => Symbol::Ai,
+            sources::Symbol::Security => Symbol::Security,
+            sources::Symbol::Microsoft => Symbol::Microsoft,
+            sources::Symbol::Tech => Symbol::Tech,
+            sources::Symbol::Code => Symbol::Code,
+            sources::Symbol::Science => Symbol::Science,
+            sources::Symbol::News => Symbol::News,
+            sources::Symbol::Other => Symbol::Other,
+        }
+    }
+}
+
+/// The first web address in a shared text („Titel https://…“).
+#[uniffi::export]
+pub fn address_in(text: String) -> Option<String> {
+    links::in_text(&text, None, 1).pop().map(|l| l.url)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -17,6 +55,9 @@ pub struct Source {
     pub category_id: i64,
     pub title: String,
     pub url: String,
+    /// Its icon as a file, if it is loaded; else the initials.
+    pub icon: Option<String>,
+    pub initials: String,
     /// Why the last fetch failed; `None` if it worked.
     pub error: Option<String>,
 }
@@ -55,11 +96,15 @@ pub struct Imported {
 #[uniffi::export]
 impl Brisa {
     pub fn categories(&self) -> Result<Vec<Category>> {
-        let categories = self.state().db.categories().map_err(db_error)?;
+        let state = self.state();
+        let categories = state.db.categories().map_err(db_error)?;
+        let colors = CategoryColors::new(&categories);
         Ok(categories
             .into_iter()
             .map(|c| Category {
                 id: c.id,
+                color: colors.of(c.id),
+                symbol: sources::symbol(&c.name, state.settings.ai.style(&c.name)).into(),
                 name: c.name,
                 unread: u32::try_from(c.unread).unwrap_or(0),
             })
@@ -73,10 +118,12 @@ impl Brisa {
 
     /// All sources, in the order of their categories.
     pub fn sources(&self) -> Result<Vec<Source>> {
-        let sources = self.state().db.sources().map_err(db_error)?;
-        Ok(sources
+        let list = self.state().db.sources().map_err(db_error)?;
+        Ok(list
             .into_iter()
             .map(|s| Source {
+                icon: source_icon(&s, &self.images),
+                initials: sources::initials(&s.title),
                 id: s.id,
                 category_id: s.category_id,
                 title: s.title,
