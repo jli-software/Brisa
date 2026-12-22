@@ -79,7 +79,7 @@ updates, add `https://github.com/jli-software/Brisa` in
 certificate, for a check with AppVerifier (`io.github.jli_software.brisa`):
 
 ```
-ANDROID_CERTIFICATE_NOT_SET_YET
+89:DF:B2:3E:6D:27:99:5D:58:64:EB:87:D1:23:8D:E6:E6:FA:80:6E:70:F7:2E:07:48:66:5A:0A:44:2C:01:5E
 ```
 
 The app is for reading: the wall, the card, colors, search and your sources.
