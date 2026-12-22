@@ -338,9 +338,6 @@ struct SourceStats {
     title_only: std::collections::HashSet<i64>,
 }
 
-/// Entries per day from which a feed counts as a flood („viel“).
-const FLOOD_PER_DAY: f64 = 40.0;
-
 pub struct AddSourceView {
     brisa: WeakEntity<Brisa>,
     pub(crate) address: Entity<InputState>,
@@ -602,8 +599,11 @@ impl AddSourceView {
                             .iter()
                             .map(|c| (c.id, c.name.clone()))
                             .collect();
-                        let known: Vec<String> =
-                            b.sources.iter().map(|s| same_feed(&s.url)).collect();
+                        let known: Vec<String> = b
+                            .sources
+                            .iter()
+                            .map(|s| discover::same_feed(&s.url))
+                            .collect();
                         // A source of this site already there: its category.
                         let same_site = b
                             .sources
@@ -624,10 +624,11 @@ impl AddSourceView {
                             same_site,
                             fallback,
                         ),
-                        known: known.contains(&same_feed(&found.url)),
+                        known: known.contains(&discover::same_feed(&found.url)),
                     })
                     .collect();
-                if let Some(ix) = preselect(&site.feeds, &self.choices) {
+                let known: Vec<bool> = self.choices.iter().map(|c| c.known).collect();
+                if let Some(ix) = discover::preselect(&site.feeds, &known) {
                     self.choices[ix].on = true;
                 }
                 Probe::Found(Box::new(site))
@@ -692,39 +693,6 @@ impl AddSourceView {
             cx.notify();
         }
     }
-}
-
-/// The feed ticked for the user: the best news feed of the site, never a
-/// side feed (videos, galleries, downloads, top lists, only titles), a
-/// flood only when there is nothing else – and nothing when a feed of the
-/// site is already a source (the user ticks what is missing). A feed they
-/// typed themselves is ticked as long as it is new.
-fn preselect(feeds: &[Found], choices: &[Choice]) -> Option<usize> {
-    if choices.iter().any(|c| c.known) {
-        return None;
-    }
-    if let [found] = feeds
-        && found.origin == discover::Origin::Typed
-    {
-        return Some(0);
-    }
-    let pick = |flood: bool| {
-        feeds.iter().position(|f| {
-            discover::side(f).is_none() && flood == f.per_day.is_some_and(|d| d >= FLOOD_PER_DAY)
-        })
-    };
-    pick(false).or_else(|| pick(true))
-}
-
-/// A feed address without scheme, `www.` and closing slash: `http://x/feed/`
-/// and `https://www.x/feed` are the same source.
-fn same_feed(url: &str) -> String {
-    let url = url.trim();
-    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
-    url.strip_prefix("www.")
-        .unwrap_or(url)
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
 }
 
 /// „≈ 3 pro Tag“, „1 pro Woche“, „ruhig“.
@@ -954,7 +922,7 @@ impl AddSourceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let flood = found.per_day.is_some_and(|d| d >= FLOOD_PER_DAY);
+        let flood = found.per_day.is_some_and(|d| d >= discover::FLOOD_PER_DAY);
         let side = discover::side(found);
         let rate = rate_label(found.per_day);
         let position = choice

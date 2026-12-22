@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Brisa Probe</string>
+    <string name="refresh">Refresh</string>
+    <string name="refreshing">Refreshing …</string>
+    <plurals name="articles">
+        <item quantity="one">%d article</item>
+        <item quantity="other">%d articles</item>
+    </plurals>
+</resources>

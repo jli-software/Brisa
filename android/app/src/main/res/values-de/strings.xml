@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="refresh">Abrufen</string>
+    <string name="refreshing">Wird abgerufen …</string>
+    <plurals name="articles">
+        <item quantity="one">%d Artikel</item>
+        <item quantity="other">%d Artikel</item>
+    </plurals>
+</resources>

@@ -78,7 +78,8 @@ pub fn clean_device(name: &str) -> String {
         .to_string()
 }
 
-/// The computer's name, without the network part (`mac-mini-von-jonas`).
+/// The computer's name as the system gives it.
+#[cfg(feature = "desktop")]
 fn host_name() -> String {
     let from_env = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -97,7 +98,12 @@ fn host_name() -> String {
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
     });
-    let name = name.unwrap_or_default();
+    name.unwrap_or_default()
+}
+
+/// A device's name without the network part, as it may stand in a file
+/// name (`Mac-mini.local` → `mac-mini`).
+fn short_device(name: &str) -> String {
     let short = name.split('.').next().unwrap_or_default();
     let clean: String = clean_device(short).chars().take(24).collect();
     let clean = clean.trim_end_matches('-').to_string();
@@ -108,9 +114,17 @@ fn host_name() -> String {
     }
 }
 
-/// A new name for this device: computer name and four random hex digits
-/// (`mac-mini-3f2a`), so two computers of the same name stay apart.
+/// A new name for this device, from the computer's name (see
+/// [`new_device_named`]).
+#[cfg(feature = "desktop")]
 pub fn new_device() -> String {
+    new_device_named(&host_name())
+}
+
+/// A new name for a device called `name` (on Android the app knows it):
+/// the name and four random hex digits (`mac-mini-3f2a`), so two of the
+/// same name stay apart.
+pub fn new_device_named(name: &str) -> String {
     use sha2::Digest as _;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -118,7 +132,7 @@ pub fn new_device() -> String {
         .unwrap_or_default();
     let seed = format!("{nanos}-{}-{:p}", std::process::id(), &nanos);
     let hash = sha2::Sha256::digest(seed.as_bytes());
-    format!("{}-{:02x}{:02x}", host_name(), hash[0], hash[1])
+    format!("{}-{:02x}{:02x}", short_device(name), hash[0], hash[1])
 }
 
 /// The `Brisa` folder for the place the user chose: the place itself if it

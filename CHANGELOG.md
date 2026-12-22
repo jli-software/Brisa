@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.23.0 – 2026-12-22
+
+The core is ready for Android. On the desktop nothing changes.
+
+- **Core without a desktop:** the feature `desktop` (on by default) holds
+  what only a desktop has – the user's folders, the system keyring, opening
+  other programs, the computer's name, the updater. Without it `brisa-core`
+  builds for Android and gets the data folder, language and device name
+  from outside; a missing data folder is an error, never the current
+  folder.
+- **`brisa-ffi`** (new): the core as a library for Kotlin (UniFFI):
+  refresh, walls with „N neue – zeigen“, articles, read and unread, colors,
+  search, pictures, sources by address and OPML. The walls come from the
+  same functions as on the desktop. Android checks the certificates.
+- **`android/`** (new): a probe app with one button and real headlines, to
+  try the core on a phone. Not part of the release.
+- Which feed of a site is ticked for you is now decided in the core
+  (`discover::preselect`), for both interfaces.
+- CI builds the library and the probe app for arm64 on every push.
+
 ## 0.22.5 – 2026-12-17
 
 - **Restart after an update in the slim rail:** a waiting update now shows

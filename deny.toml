@@ -9,12 +9,14 @@
 # Exceptions only with a reason and a date.
 
 [graph]
-# What Brisa ships: Linux (x86_64, aarch64), Windows, macOS (Apple Silicon).
+# What Brisa ships: Linux (x86_64, aarch64), Windows, macOS (Apple Silicon);
+# Android (arm64) is on its way.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
     "aarch64-apple-darwin",
+    "aarch64-linux-android",
 ]
 
 [advisories]

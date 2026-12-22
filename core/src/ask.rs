@@ -618,14 +618,16 @@ pub fn checked_url(url: &str) -> Option<String> {
 pub type OpenFn = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// Opens `url` with the app the system has for its scheme. Checks the
-/// address again; never through a shell.
+/// address again; never through a shell. Desktop only: on Android the app
+/// opens what [`checked_url`] lets through.
+#[cfg(feature = "desktop")]
 pub fn system_open(url: &str) -> Result<(), String> {
     let url = checked_url(url).ok_or(crate::t!("ask.address_not_allowed"))?;
     let scheme = url.split(':').next().unwrap_or_default().to_string();
     platform::open(&url, &scheme)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 mod platform {
     use std::process::{Command, Stdio};
 
@@ -646,7 +648,7 @@ mod platform {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(feature = "desktop", unix, not(target_os = "macos")))]
 mod platform {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -687,7 +689,7 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 mod platform {
     use std::os::windows::process::CommandExt as _;
     use std::process::{Command, Stdio};
@@ -917,6 +919,7 @@ mod tests {
         assert_eq!(checked_url("http://example.com/"), None);
         assert_eq!(checked_url("https://example.com/a b"), None);
         assert!(checked_url("claude://claude.ai/new?q=x").is_some());
+        #[cfg(feature = "desktop")]
         assert!(
             system_open("file:///etc/passwd").is_err(),
             "vor jedem Prozess geprüft"

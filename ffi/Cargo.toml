@@ -1,0 +1,36 @@
+[package]
+name = "brisa-ffi"
+description = "Brisa's core as a library for the Android app (UniFFI)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# `cdylib`: libbrisa_ffi.so in the APK; `lib`: the tests on the desktop.
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+# Writes the Kotlin side from the built library (Gradle calls it).
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+# Without `desktop`: no keyring, no updater, no other programs.
+brisa-core = { path = "../core", default-features = false }
+uniffi = "0.33.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Certificates are checked by Android through Java, which has to be handed
+# over once (`tls.rs`). Same versions as reqwest brings.
+jni = "0.22.4"
+rustls-platform-verifier = "0.7.1"
+
+[dev-dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+tempfile = "3.27.0"

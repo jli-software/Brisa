@@ -46,14 +46,17 @@ pub trait KeyStore: Send + Sync {
 }
 
 /// The system keyring.
+#[cfg(feature = "desktop")]
 pub struct SystemKeyStore;
 
+#[cfg(feature = "desktop")]
 impl SystemKeyStore {
     fn entry() -> Result<keyring::Entry, String> {
         keyring::Entry::new(SERVICE, ANTHROPIC_ACCOUNT).map_err(describe)
     }
 }
 
+#[cfg(feature = "desktop")]
 impl KeyStore for SystemKeyStore {
     fn available(&self) -> Result<(), String> {
         // Connects to the platform store once (Linux: D-Bus), then remembers.
@@ -84,6 +87,7 @@ impl KeyStore for SystemKeyStore {
 }
 
 /// The kind of keyring error, never its contents.
+#[cfg(feature = "desktop")]
 fn describe(error: keyring::Error) -> String {
     let kind = match error {
         keyring::Error::NoStorageAccess(_) => crate::t!("keyring.no_access"),

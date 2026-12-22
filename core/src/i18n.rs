@@ -121,6 +121,12 @@ pub fn system() -> Lang {
     from_locales(sys_locale::get_locales())
 }
 
+/// The language for a tag the system hands in (`de-CH`; Android knows a
+/// language per app that [`system`] does not see). Neither: English.
+pub fn from_tag(tag: &str) -> Lang {
+    from_locales([tag.to_string()])
+}
+
 fn from_locales(locales: impl IntoIterator<Item = String>) -> Lang {
     locales
         .into_iter()
@@ -292,13 +298,13 @@ mod tests {
         }
     }
 
-    /// Every `t!`/`tn!` key in the code (core and app) exists, and every
+    /// Every `t!`/`tn!` key in the code (core, app and ffi) exists, and every
     /// key of the tables is used.
     #[test]
     fn schluessel_im_code_und_in_den_tabellen() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        for dir in [root.join("src"), root.join("../app/src")] {
+        for dir in ["src", "../app/src", "../ffi/src"].map(|d| root.join(d)) {
             collect_rs(&dir, &mut files);
         }
         assert!(files.len() > 20, "Quellen gefunden: {}", files.len());
@@ -385,6 +391,8 @@ mod tests {
             "erste, die Brisa kann"
         );
         assert_eq!(from_locales(["fr-FR".to_string()]), Lang::En);
+        assert_eq!(from_tag("de-CH"), Lang::De);
+        assert_eq!(from_tag("it"), Lang::En);
         assert_eq!(from_locales(Vec::new()), Lang::En);
         assert_eq!(Lang::from_code("de_CH.UTF-8"), Some(Lang::De));
         assert_eq!(Lang::from_code("C"), None);

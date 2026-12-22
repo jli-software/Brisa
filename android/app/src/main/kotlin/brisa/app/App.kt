@@ -1,0 +1,23 @@
+package brisa.app
+
+import android.app.Application
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import brisa.core.Brisa
+import brisa.core.Tls
+import java.io.File
+
+/** Holds the one open Brisa for the whole process. */
+class App : Application() {
+    val brisa: Brisa by lazy {
+        val start = SystemClock.elapsedRealtime()
+        Tls.init(this)
+        Brisa.open(File(filesDir, "brisa").path, language(this))
+            .also { Log.i("Brisa", "open: ${SystemClock.elapsedRealtime() - start} ms") }
+    }
+}
+
+/** The app's language, also the one set for this app alone. */
+fun language(context: Context): String =
+    context.resources.configuration.locales[0].toLanguageTag()

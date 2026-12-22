@@ -34,6 +34,7 @@ pub mod sync;
 pub mod ticker;
 pub mod time;
 pub mod topic;
+#[cfg(feature = "desktop")]
 pub mod update;
 
 /// Version from the root `Cargo.toml`.

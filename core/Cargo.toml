@@ -9,13 +9,10 @@ repository.workspace = true
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-dirs = "7.0.0"
 feed-rs = "3.1.0"
 # Same version feed-rs uses: dates without zone (see `feed::zoneless_dates`).
 regex = "1.13.2"
 html-escape = "0.3.1"
-# The AI key lives in the system keyring (Windows: Credential Manager).
-keyring = "4.2.0"
 # Same version as GPUI uses: decoding and shrinking images, no new crates.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "ico"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "gzip", "system-proxy"] }
@@ -28,13 +25,39 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 toml = "0.8"
 url = "2.5.9"
-minisign-verify = "0.3.2"
-tar = "0.4.46"
-semver = "1.0.28"
-flate2 = "1.1.11"
 # The system language (already in the build through GPUI).
 sys-locale = "0.3.2"
 
+# Only with `desktop` (below).
+# The AI key lives in the system keyring (Windows: Credential Manager).
+keyring = { version = "4.2.0", optional = true }
+dirs = { version = "7.0.0", optional = true }
+# The updater.
+minisign-verify = { version = "0.3.2", optional = true }
+tar = { version = "0.4.46", optional = true }
+semver = { version = "1.0.28", optional = true }
+flate2 = { version = "1.1.11", optional = true }
+
+[features]
+default = ["desktop"]
+# What only a desktop has: the user's folders, the system keyring, opening
+# other programs, the computer's name, the updater. Android (`brisa-ffi`)
+# builds without it and hands these in from outside.
+desktop = [
+    "dep:dirs",
+    "dep:flate2",
+    "dep:keyring",
+    "dep:minisign-verify",
+    "dep:semver",
+    "dep:tar",
+]
+
+[[example]]
+name = "sign"
+required-features = ["desktop"]
+
 [dev-dependencies]
+# For the tests without `desktop`, too.
+flate2 = "1.1.11"
 minisign = "0.11.0"
 tempfile = "3.27.0"

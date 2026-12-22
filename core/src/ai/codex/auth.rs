@@ -48,11 +48,15 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// Largest `auth.json` Brisa reads (Codex': about 4 KB).
 const MAX_AUTH_BYTES: u64 = 1024 * 1024;
 
-/// The Codex home: `$CODEX_HOME`, else `~/.codex`.
+/// The Codex home: `$CODEX_HOME`, else `~/.codex` (desktop only; without
+/// the feature `desktop` there is none).
 pub fn home() -> Option<PathBuf> {
     match std::env::var_os("CODEX_HOME") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        #[cfg(feature = "desktop")]
         _ => dirs::home_dir().map(|h| h.join(".codex")),
+        #[cfg(not(feature = "desktop"))]
+        _ => None,
     }
 }
 

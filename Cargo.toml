@@ -1,11 +1,12 @@
 # Brisa: `core` (sources, fetching, parsing, database – no GUI) and `app`
-# (GPUI interface, binary `brisa`).
+# (GPUI interface, binary `brisa`); `ffi` (the core as a library for the
+# Android app in `android/`, UniFFI).
 [workspace]
 resolver = "3"
-members = ["core", "app"]
+members = ["core", "app", "ffi"]
 
 [workspace.package]
-version = "0.22.5"
+version = "0.23.0"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -17,6 +18,14 @@ lto = "thin"
 opt-level = 3
 strip = true
 panic = "abort"
+
+# The library in the Android app (`cargo ndk … --profile android`). UniFFI
+# turns a panic into an exception, which needs unwinding, and reads the
+# interface out of the library's symbols; Gradle strips them afterwards.
+[profile.android]
+inherits = "release"
+panic = "unwind"
+strip = false
 
 # SLH-DSA (the post-quantum update signature) signs and checks very slowly
 # without optimisation: optimised in tests and debug builds too.

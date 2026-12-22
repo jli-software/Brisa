@@ -55,6 +55,9 @@ not_text = "{file} is not a text file (UTF-8)"
 [error]
 database = "Database: {error}"
 only_http = "Only http and https addresses"
+no_data_dir = "No folder given for the data"
+no_tls = "Secure connections are not set up"
+no_color = "There is no such color"
 
 [sync]
 log_too_large = "{file} is too large ({mb} MB) and is skipped"

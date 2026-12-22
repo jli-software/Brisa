@@ -20,11 +20,15 @@ the following third-party work.
 | [gpui-kit](https://crates.io/crates/gpui-kit), gpui-component, gpui-base | Apache-2.0 |
 | [SQLite](https://sqlite.org) (bundled via rusqlite) | Public domain |
 | [minisign-verify](https://github.com/jedisct1/rust-minisign-verify) | MIT |
+| [UniFFI](https://github.com/mozilla/uniffi-rs) (Android only) | MPL-2.0 |
+| [JNA](https://github.com/java-native-access/jna) (Android only) | Apache-2.0 or LGPL-2.1 |
+| [Jetpack Compose](https://developer.android.com/compose), AndroidX, Kotlin (Android only) | Apache-2.0 |
 | all other Rust crates in `Cargo.lock` | MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, MPL-2.0, BSL-1.0, CC0 or Unlicense (each crate's own license applies) |
 
 The full list with versions comes from `cargo metadata` or
 [`cargo about`](https://github.com/EmbarkStudios/cargo-about) on `Cargo.lock`.
-Crates under MPL-2.0 (`option-ext`, `dwrote`, build-time `cbindgen`) are
+Crates under MPL-2.0 (`option-ext`, `dwrote`, build-time `cbindgen`, on
+Android `uniffi`) are
 used unmodified; their source is on crates.io.
 
 ## Icon

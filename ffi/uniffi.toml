@@ -1,0 +1,6 @@
+[bindings.kotlin]
+# Apart from the app's own package: the app id may still change.
+package_name = "brisa.core"
+cdylib_name = "brisa_ffi"
+generate_immutable_records = true
+android = true

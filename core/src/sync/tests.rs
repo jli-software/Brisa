@@ -771,8 +771,17 @@ fn alte_monatsdateien_gehen() {
 fn geraetename_und_ordner() {
     assert_eq!(clean_device("  Mac-mini von Jonas! "), "mac-mini-von-jonas");
     assert_eq!(clean_device("äöü"), "");
-    let name = new_device();
-    assert!(name.len() > 5 && name == clean_device(&name), "{name}");
+    #[cfg(feature = "desktop")]
+    {
+        let name = new_device();
+        assert!(name.len() > 5 && name == clean_device(&name), "{name}");
+    }
+    // Named from outside (Android): the network part goes, nothing usable
+    // becomes „geraet“, and two of the same name differ.
+    let phone = new_device_named("Pixel 9 Pro.lan");
+    assert!(phone.starts_with("pixel-9-pro-"), "{phone}");
+    assert_eq!(phone.len(), "pixel-9-pro-".len() + 4);
+    assert!(new_device_named("").starts_with("geraet-"));
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(folder_for(dir.path()), dir.path().join("Brisa"));
     let brisa = dir.path().join("brisa");

@@ -781,6 +781,42 @@ pub fn same_site(a: &str, b: &str) -> bool {
     !a.is_empty() && base(&a) == base(&b)
 }
 
+/// A feed with this many entries per day drowns the others.
+pub const FLOOD_PER_DAY: f64 = 40.0;
+
+/// The feed ticked for the user: the best news feed of the site, never a
+/// side feed (videos, galleries, downloads, top lists, only titles), a
+/// flood only when there is nothing else – and nothing when a feed of the
+/// site is already a source (`known`, one per feed; the user ticks what is
+/// missing). A feed they typed themselves is ticked as long as it is new.
+pub fn preselect(feeds: &[Found], known: &[bool]) -> Option<usize> {
+    if known.contains(&true) {
+        return None;
+    }
+    if let [found] = feeds
+        && found.origin == Origin::Typed
+    {
+        return Some(0);
+    }
+    let pick = |flood: bool| {
+        feeds.iter().position(|f| {
+            side(f).is_none() && flood == f.per_day.is_some_and(|d| d >= FLOOD_PER_DAY)
+        })
+    };
+    pick(false).or_else(|| pick(true))
+}
+
+/// A feed address without scheme, `www.` and closing slash: `http://x/feed/`
+/// and `https://www.x/feed` are the same source.
+pub fn same_feed(url: &str) -> String {
+    let url = url.trim();
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    url.strip_prefix("www.")
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
 /// „Hinzufügen“: stores the found source in `category_id` under `title`
 /// and its entries right away (by `rules`: on the first fetch older ones
 /// count as read). Returns the new source's id and how many are new.

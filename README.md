@@ -144,6 +144,26 @@ build provenance attestation. Every action is pinned to a commit, and
 `cargo deny --all-features check` (`deny.toml`) guards advisories, licenses
 and sources on every build.
 
+### Android (in progress)
+
+An Android app is on its way: the same core as a library, an interface in
+Kotlin and Jetpack Compose. What is there now is a plain probe app (one
+screen, a button, headlines); it is not part of the releases.
+
+Requirements: JDK 17 or newer, the Android SDK with `platforms;android-37.2`,
+`build-tools;36.0.0` and `ndk;29.0.14206865` (`ANDROID_HOME` set), and
+
+```
+rustup target add aarch64-linux-android
+cargo install cargo-ndk --locked
+cd android && ./gradlew assembleDebug   # app/build/outputs/apk/debug/
+```
+
+Gradle builds the library with Cargo and lets UniFFI write its Kotlin side;
+neither is checked in. The core alone, as Android gets it:
+`cargo test -p brisa-core --no-default-features` and
+`cargo test -p brisa-ffi`.
+
 ## Layout
 
 - `core/` – crate `brisa-core`: database (SQLite), fetching (`reqwest`),
@@ -152,6 +172,9 @@ and sources on every build.
   trait, Claude over HTTP, prompts, answer checks, background work, safety
   net). No GUI code.
 - `app/` – crate `brisa`, binary `brisa`: the interface.
+- `ffi/` – crate `brisa-ffi`: the core as a library for Android (UniFFI),
+  without the desktop parts (feature `desktop` of `brisa-core`).
+- `android/` – the Gradle project of the Android app.
 - `testdaten/` – feeds, a page, small images and hand-written AI answers
   (`ki/`) for the tests; no test touches the network.
 

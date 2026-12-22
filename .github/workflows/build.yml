@@ -196,6 +196,52 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Android (stage 17, in progress): the core without its desktop parts as
+  # a library for arm64, and the probe app around it, minified – so a rule
+  # missing for R8 shows here. Nothing of it goes into the release yet.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Rust toolchain
+        run: |
+          rustup show
+          rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: cargo-ndk
+        run: command -v cargo-ndk || cargo install cargo-ndk --version 4.1.2 --locked
+
+      # On their own: with the app in the same command Cargo would turn the
+      # feature `desktop` on for all.
+      - name: Tests (core without desktop, library)
+        run: |
+          cargo test --locked -p brisa-core --no-default-features
+          cargo test --locked -p brisa-ffi
+          cargo clippy --locked -p brisa-ffi --all-targets -- -D warnings
+
+      - name: Library and probe app
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Sizes, 16 KB pages
+        working-directory: android/app/build/outputs/apk/release
+        run: |
+          set -euo pipefail
+          ls -l app-release.apk
+          unzip -lv app-release.apk 'lib/*'
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app-release.apk
+
   release:
     needs: [deny, build]
     # Also when a build did not finish (GitHub had no macOS runner for an
