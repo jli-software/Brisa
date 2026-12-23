@@ -16,6 +16,7 @@ uniffi::setup_scaffolding!();
 mod convert;
 mod prefs;
 mod sources;
+mod sync;
 mod tls;
 mod walls;
 
@@ -32,6 +33,7 @@ use brisa_core::{i18n, paths, refresh, t, tn};
 pub use convert::{Block, Colored, Link, Reader, Sign, SignKind, Tile};
 pub use prefs::{Language, Look, Prefs};
 pub use sources::{Category, FoundFeed, FoundSite, Imported, Source, Symbol, address_in};
+pub use sync::{Chosen, StoreEntry, StoreError, SyncInfo, SyncStore, Synced};
 pub use walls::{Room, Wall};
 
 /// Something did not work; the message is ready to show.
@@ -103,6 +105,7 @@ pub(crate) struct State {
     pub empty: bool,
     /// The feeds of the address checked last, for `add_source`.
     pub found: Option<brisa_core::discover::Site>,
+    pub sync: sync::State,
 }
 
 /// An open Brisa: its data folder, database and network.
@@ -117,6 +120,8 @@ pub struct Brisa {
     refreshing: Mutex<()>,
     /// The same, and whether old files were cleared away in this run.
     loading: Mutex<bool>,
+    /// The same for the sync folder, with what is known of its files.
+    syncing: Mutex<brisa_core::sync::Logs>,
 }
 
 #[uniffi::export]
@@ -247,6 +252,7 @@ impl Brisa {
                 settings,
                 empty: true,
                 found: None,
+                sync: sync::State::load(&dir, &settings_path),
             }),
             db_path,
             settings_path,
@@ -254,6 +260,7 @@ impl Brisa {
             fetch,
             refreshing: Mutex::new(()),
             loading: Mutex::new(false),
+            syncing: Mutex::default(),
         }))
     }
 

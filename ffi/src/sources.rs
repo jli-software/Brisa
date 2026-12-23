@@ -113,7 +113,10 @@ impl Brisa {
 
     /// A new category at the end; its id.
     pub fn add_category(&self, name: String) -> Result<i64> {
-        Ok(self.state().db.add_category(&name)?)
+        let mut state = self.state();
+        let id = state.db.add_category(&name)?;
+        state.sync.sources_changed();
+        Ok(id)
     }
 
     /// All sources, in the order of their categories.
@@ -197,12 +200,15 @@ impl Brisa {
         let mut state = self.state();
         let rules = state.settings.feeds.rules(now);
         let (id, _) = discover::add(&mut state.db, category_id, &title, &found, rules, now)?;
+        state.sync.sources_changed();
         Ok(id)
     }
 
     /// Removes a source with its articles.
     pub fn remove_source(&self, id: i64) -> Result<()> {
-        self.state().db.delete_source(id).map_err(db_error)?;
+        let mut state = self.state();
+        state.db.delete_source(id).map_err(db_error)?;
+        state.sync.sources_changed();
         Ok(())
     }
 
@@ -213,7 +219,9 @@ impl Brisa {
             return Err(t!("opml.too_big", mb = opml::MAX_FILE_BYTES / 1024 / 1024).into());
         }
         let folders = opml::parse(&text)?;
-        let (added, known) = self.state().db.import(&folders)?;
+        let mut state = self.state();
+        let (added, known) = state.db.import(&folders)?;
+        state.sync.sources_changed();
         Ok(Imported {
             added: count(added),
             known: count(known),
