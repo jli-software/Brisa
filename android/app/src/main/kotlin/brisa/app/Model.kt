@@ -2,6 +2,7 @@ package brisa.app
 
 import android.app.Application
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
@@ -15,6 +16,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import brisa.core.Brisa
 import brisa.core.Category
+import brisa.core.Chosen
 import brisa.core.Colored
 import brisa.core.FoundFeed
 import brisa.core.FoundSite
@@ -24,6 +26,7 @@ import brisa.core.Prefs
 import brisa.core.Reader
 import brisa.core.Room
 import brisa.core.Source
+import brisa.core.SyncInfo
 import brisa.core.Tile
 import brisa.core.Wall
 import brisa.core.addressIn
@@ -38,7 +41,7 @@ import kotlinx.coroutines.withContext
 enum class Tab { START, URGENT, COLORS, SEARCH }
 
 /** What lies over everything else. */
-enum class Page { SETTINGS, SOURCES, ADD }
+enum class Page { SETTINGS, SOURCES, ADD, SYNC }
 
 /** A line that shows for a moment: a text of the core, or one of the app. */
 class Notice(val text: String?, @param:StringRes val id: Int = 0, vararg val args: Any)
@@ -118,6 +121,7 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
             try {
                 core { it.setLanguage(systemLanguage(app)) }
                 prefs = core(Brisa::prefs)
+                sync = core(Brisa::syncInfo)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -191,6 +195,7 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
         saved["page"] = to?.name
         when (to) {
             Page.SOURCES, Page.SETTINGS -> launch { sources = core(Brisa::sources) }
+            Page.SYNC -> launch { sync = core(Brisa::syncInfo) }
             Page.ADD -> {}
             null -> launch(::reload)
         }
@@ -228,6 +233,7 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
 
     /** While the app is in front: what is due, now and every few minutes. */
     suspend fun watch() {
+        launch { sync() }
         while (true) {
             launch { fetch(asked = false) }.join()
             delay(if (offline) EVERY_OFFLINE_MS else EVERY_MS)
@@ -260,6 +266,8 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
             fetching = false
         }
         loadImages()
+        // What other devices know of the new articles.
+        if (!offline) launch { sync() }
     }
 
     /** Pictures come bit by bit; the wall is read again after each round. */
@@ -479,6 +487,83 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
         show(Notice(null, R.string.imported, done.added.toInt(), done.known.toInt()))
         readAgain()
         if (done.added > 0u) launch { fetch(asked = false) }
+    }
+
+    // ---- the sync folder
+
+    var sync by mutableStateOf<SyncInfo?>(null)
+        private set
+    /** Syncs that run or wait for the one that runs. */
+    private var syncs by mutableIntStateOf(0)
+    val syncing: Boolean get() = syncs > 0
+
+    /** The user goes elsewhere: what was read here goes up now. */
+    fun left() {
+        launch { sync(leaving = true) }
+    }
+
+    fun syncNow() = launch { sync() }
+
+    private suspend fun sync(leaving: Boolean = false) {
+        if (broken != null) return
+        // Right after the start it is not read yet.
+        val info = sync ?: core(Brisa::syncInfo)
+        if (!info.on || info.asking) return
+        syncs++
+        val done = try {
+            slow(Brisa::syncNow)
+        } finally {
+            syncs--
+        }
+        sync = core(Brisa::syncInfo)
+        if (done.changed) {
+            // Look, color names, sources, articles: all of it may be new.
+            prefs = core(Brisa::prefs)
+            colors = core(Brisa::colors)
+            if (page == Page.SETTINGS || page == Page.SOURCES) sources = core(Brisa::sources)
+            readAgain()
+        }
+        // Behind other apps there is no network; coming back fetches anyway.
+        if (done.newSources && !leaving) fetch(asked = false)
+    }
+
+    /** The user picked a folder in Android's picker. */
+    fun choose(tree: Uri) = link { brisa ->
+        Tree.hold(app, tree)
+        val folder = Tree(app, tree)
+        brisa.syncChoose(folder, tree.toString(), folder.name(), Build.MODEL) == Chosen.ON
+    }
+
+    /** „Übernehmen“ or „Zusammenführen“. */
+    fun answer(adopt: Boolean) = link { brisa ->
+        brisa.syncAnswer(adopt)
+        true
+    }
+
+    /** „Ausschalten“ or „Nicht jetzt“. */
+    fun unlink() = link { brisa ->
+        brisa.syncOff()
+        false
+    }
+
+    fun rename(device: String) = launch {
+        slow { it.syncRename(device) }
+        sync = core(Brisa::syncInfo)
+    }
+
+    /** Another folder, or none; then a sync if [change] says so. */
+    private fun link(change: (Brisa) -> Boolean) = launch {
+        syncs++
+        val on = try {
+            slow(change)
+        } finally {
+            syncs--
+            val info = core(Brisa::syncInfo)
+            // The question is still open: it needs its folder.
+            if (!info.asking) core { Tree.holdOnly(app, it.syncAddress()) }
+            sync = info
+        }
+        if (on) sync()
     }
 
     // ---- settings

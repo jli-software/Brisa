@@ -229,8 +229,15 @@ private fun NothingHere(model: Model, shown: Shown, room: Room) {
             Empty(stringResource(if (model.offline) R.string.no_connection else R.string.empty_first)) {
                 MainButton(stringResource(R.string.retry), enabled = !model.fetching, onClick = model::pull)
             }
+        // Something waits behind „N neue – zeigen“: no word of „nothing“.
+        room == Room.Urgent && shown.wall.fresh > 0u -> Empty(stringResource(R.string.empty))
         room == Room.Urgent ->
-            Empty(stringResource(R.string.empty_urgent), stringResource(R.string.empty_urgent_why))
+            Empty(
+                stringResource(R.string.empty_urgent),
+                stringResource(
+                    if (model.sync?.on == true) R.string.empty_urgent_synced else R.string.empty_urgent_why,
+                ),
+            )
         room == Room.Start ->
             Empty(stringResource(R.string.empty_start)) {
                 MainButton(stringResource(R.string.retry), enabled = !model.fetching, onClick = model::pull)

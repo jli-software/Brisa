@@ -24,7 +24,8 @@
     <string name="no_connection">Keine Verbindung</string>
     <string name="empty_start">Nichts Neues in den letzten zwei Tagen.</string>
     <string name="empty_urgent">Nichts betrifft dich.</string>
-    <string name="empty_urgent_why">Dringendes erkennt die KI. Sie ist in der App noch nicht dabei.</string>
+    <string name="empty_urgent_why">Dringendes erkennt die KI. Mit einem Sync-Ordner kommt es von deinem Computer.</string>
+    <string name="empty_urgent_synced">Deine anderen Geräte haben nichts Dringendes gefunden.</string>
     <string name="empty_color">Noch nichts mit dieser Farbe.</string>
     <string name="empty_search">Keine Treffer</string>
     <string name="search_example">Zum Beispiel «Update»</string>
@@ -47,6 +48,24 @@
     <string name="as_system">System</string>
     <string name="look_light">Hell</string>
     <string name="look_dark">Dunkel</string>
+
+    <string name="sync_folder">Sync-Ordner</string>
+    <string name="sync_about">Quellen, Farben, Gelesenes und was die KI gefunden hat: auf allen Geräten gleich.</string>
+    <string name="choose_folder">Ordner wählen</string>
+    <string name="sync_which">Wähle in deiner Cloud-App den Ordner «Brisa», mit dem dein Computer abgleicht. Ohne Computer geht jeder Ordner.</string>
+    <string name="sync_ask">In diesem Ordner sind schon Daten eines anderen Geräts.</string>
+    <string name="sync_adopt">Übernehmen</string>
+    <string name="sync_adopt_about">Dieses Handy bekommt den Stand aus dem Ordner. Seine eigenen Quellen fallen weg.</string>
+    <string name="sync_merge">Zusammenführen</string>
+    <string name="sync_merge_about">Beides zusammen. Bei gleichen Einträgen gilt der Ordner.</string>
+    <string name="not_now">Nicht jetzt</string>
+    <string name="sync_now">Jetzt abgleichen</string>
+    <string name="sync_other">Anderer Ordner</string>
+    <string name="device_name">Name dieses Geräts</string>
+    <string name="save">Speichern</string>
+    <string name="sync_off">Ausschalten</string>
+    <string name="sync_off_about">Die Dateien bleiben im Ordner.</string>
+    <string name="no_picker">Keine App auf diesem Handy kann Ordner wählen</string>
 
     <string name="sources_title">Quellen</string>
     <string name="add_source">Quelle hinzufügen</string>

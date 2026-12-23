@@ -406,3 +406,6 @@ fn adresse_aus_geteiltem_text() {
     assert_eq!(address_in("nur Text".into()), None);
     assert_eq!(address_in("javascript:alert(1)".into()), None);
 }
+
+#[path = "sync_tests.rs"]
+mod sync;

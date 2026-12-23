@@ -1,8 +1,12 @@
 package brisa.app
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,6 +73,7 @@ fun Pages(model: Model, page: Page) {
                 Page.SETTINGS -> null
                 Page.SOURCES -> Page.SETTINGS
                 Page.ADD -> Page.SOURCES
+                Page.SYNC -> Page.SETTINGS
             },
         )
     }
@@ -77,6 +82,7 @@ fun Pages(model: Model, page: Page) {
         Page.SETTINGS -> Settings(model, back)
         Page.SOURCES -> Sources(model, back)
         Page.ADD -> Add(model, back)
+        Page.SYNC -> Sync(model, back)
     }
 }
 
@@ -115,18 +121,19 @@ private fun Settings(model: Model, onBack: () -> Unit) = Frame(stringResource(R.
     val p = palette
     val prefs = model.prefs ?: return@Frame
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 8.dp)) {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.raised)
-                .border(1.dp, p.line, RoundedCornerShape(16.dp))
-                .clickable(role = Role.Button) { model.turn(Page.SOURCES) }
-                .heightIn(min = 60.dp).padding(16.dp, 10.dp),
-            Arrangement.spacedBy(12.dp),
-            Alignment.CenterVertically,
-        ) {
-            Ph(R.drawable.ph_rss, null)
-            Text(stringResource(R.string.sources_title), Modifier.weight(1f), style = Type.bodyStrong, color = p.text)
-            if (model.sources.isNotEmpty()) Text("${model.sources.size}", style = Type.body, color = p.muted)
-            Ph(R.drawable.ph_caret_right, null, size = 18.dp, tint = p.muted)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Door(
+                R.drawable.ph_rss,
+                stringResource(R.string.sources_title),
+                if (model.sources.isEmpty()) "" else "${model.sources.size}",
+            ) { model.turn(Page.SOURCES) }
+            val sync = model.sync
+            Door(
+                R.drawable.ph_folder,
+                stringResource(R.string.sync_folder),
+                if (sync?.on == true) sync.place else "",
+                problem = sync?.problem,
+            ) { model.turn(Page.SYNC) }
         }
         Group(stringResource(R.string.look))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -142,6 +149,132 @@ private fun Settings(model: Model, onBack: () -> Unit) = Frame(stringResource(R.
             Chip("English", prefs.language == Language.ENGLISH) { model.language(Language.ENGLISH) }
         }
         Text("Brisa ${remember { version() }}", Modifier.padding(top = 32.dp), style = Type.small, color = p.muted)
+    }
+}
+
+/** A row that leads to a page of its own. */
+@Composable
+private fun Door(@DrawableRes icon: Int, title: String, about: String, problem: String? = null, onClick: () -> Unit) {
+    val p = palette
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(p.raised).border(1.dp, p.line, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 60.dp).padding(16.dp, 10.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Ph(icon, null)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.bodyStrong, color = p.text)
+            if (problem != null) Text(problem, style = Type.small, color = p.warning)
+        }
+        if (about.isNotEmpty()) {
+            Text(
+                about,
+                Modifier.widthIn(max = 140.dp),
+                style = Type.body,
+                color = p.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Ph(R.drawable.ph_caret_right, null, size = 18.dp, tint = p.muted)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Sync(model: Model, onBack: () -> Unit) = Frame(stringResource(R.string.sync_folder), onBack) {
+    val p = palette
+    val sync = model.sync ?: return@Frame
+    val picker = rememberLauncherForActivityResult(OpenDocumentTree()) { uri -> uri?.let { model.choose(it) } }
+    // A phone without a picker for folders.
+    val pick = {
+        try {
+            picker.launch(null)
+        } catch (_: ActivityNotFoundException) {
+            model.show(Notice(null, R.string.no_picker))
+        }
+    }
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 8.dp, 16.dp, 24.dp),
+        Arrangement.spacedBy(14.dp),
+    ) {
+        if (sync.on || sync.asking) {
+            Row(
+                Modifier.padding(vertical = 6.dp),
+                Arrangement.spacedBy(12.dp),
+                Alignment.CenterVertically,
+            ) {
+                Ph(R.drawable.ph_folder, null)
+                Column(Modifier.weight(1f)) {
+                    Text(sync.place, style = Type.bodyStrong, color = p.text)
+                    if (!sync.asking) Text(sync.last, style = Type.small, color = p.muted)
+                }
+                if (model.syncing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+            }
+        } else {
+            Text(stringResource(R.string.sync_about), style = Type.body, color = p.text)
+        }
+        sync.problem?.let { Text(it, style = Type.body, color = p.warning) }
+        when {
+            sync.asking -> if (!model.syncing) {
+                Text(stringResource(R.string.sync_ask), style = Type.body, color = p.text)
+                Answer(R.string.sync_adopt, R.string.sync_adopt_about, true) { model.answer(adopt = true) }
+                Answer(R.string.sync_merge, R.string.sync_merge_about, false) { model.answer(adopt = false) }
+                SideButton(stringResource(R.string.not_now), Modifier.fillMaxWidth()) { model.unlink() }
+            }
+            sync.on -> {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MainButton(
+                        stringResource(R.string.sync_now),
+                        icon = R.drawable.ph_arrows_clockwise,
+                        enabled = !model.syncing,
+                    ) { model.syncNow() }
+                    SideButton(stringResource(R.string.sync_other), icon = R.drawable.ph_folder, onClick = pick)
+                }
+                Text(stringResource(R.string.device_name), Modifier.padding(top = 8.dp), style = Type.button, color = p.muted)
+                var device by rememberSaveable(sync.device) { mutableStateOf(sync.device) }
+                Field(
+                    device,
+                    { device = it },
+                    stringResource(R.string.device_name),
+                    action = ImeAction.Done,
+                    onDone = { model.rename(device) },
+                )
+                if (device.isNotBlank() && device != sync.device) {
+                    SideButton(stringResource(R.string.save), icon = R.drawable.ph_check) { model.rename(device) }
+                }
+                Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
+                    SideButton(stringResource(R.string.sync_off), icon = R.drawable.ph_x) { model.unlink() }
+                    Text(stringResource(R.string.sync_off_about), style = Type.small, color = p.muted)
+                }
+            }
+            model.syncing -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+            else -> {
+                MainButton(
+                    stringResource(R.string.choose_folder),
+                    Modifier.fillMaxWidth(),
+                    icon = R.drawable.ph_folder,
+                    onClick = pick,
+                )
+                Text(stringResource(R.string.sync_which), style = Type.small, color = p.muted)
+            }
+        }
+    }
+}
+
+/** A choice, and what it does. */
+@Composable
+private fun Answer(@StringRes text: Int, @StringRes about: Int, main: Boolean, onClick: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (main) {
+            MainButton(stringResource(text), Modifier.fillMaxWidth(), onClick = onClick)
+        } else {
+            SideButton(stringResource(text), Modifier.fillMaxWidth(), onClick = onClick)
+        }
+        Text(stringResource(about), style = Type.small, color = palette.muted)
     }
 }
 

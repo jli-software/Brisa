@@ -23,6 +23,8 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 # Without `desktop`: no keyring, no updater, no other programs.
 brisa-core = { path = "../core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 uniffi = "0.33.0"
 
 [target.'cfg(target_os = "android")'.dependencies]

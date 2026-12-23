@@ -139,6 +139,7 @@ impl Brisa {
         if read {
             state.hold.note_read(id);
         }
+        state.sync.note_read(id, read)?;
         Ok(())
     }
 

@@ -16,7 +16,6 @@
 //! that ended more than [`KEEP_DAYS`] ago go.
 
 use std::collections::HashMap;
-use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension as _, params};
@@ -24,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::files;
+use super::folder::Folder;
 use crate::ai::check::Term;
 use crate::ai::{Mark, Rating, Style};
 use crate::db::Db;
@@ -232,6 +232,8 @@ pub struct LogReport {
     pub ai_exported: usize,
     /// Colors or their names changed here (stage 28).
     pub colors_changed: bool,
+    /// The read events could not be noted: hand them in again.
+    pub events_lost: bool,
     pub problems: Vec<String>,
 }
 
@@ -245,30 +247,28 @@ impl Logs {
     }
 
     /// Reads what is new in every device file of the folder.
-    pub fn scan(&mut self, root: &Path, problems: &mut Vec<String>) {
+    pub fn scan(&mut self, root: impl Into<Folder>, problems: &mut Vec<String>) {
+        let folder = root.into();
         for dir in [READ_DIR, AI_DIR] {
-            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
-                continue;
-            };
-            let mut paths: Vec<PathBuf> = entries
-                .flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                .map(|e| e.path())
+            let mut paths: Vec<PathBuf> = folder
+                .list(&folder.root().join(dir))
+                .into_iter()
+                .map(|f| f.path)
                 .filter(|p| !files::name(p).starts_with('.'))
                 .collect();
             paths.sort();
             for path in paths {
-                if let Err(e) = self.scan_file(&path, dir == AI_DIR) {
+                if let Err(e) = self.scan_file(&folder, &path, dir == AI_DIR) {
                     problems.push(e);
                 }
             }
         }
     }
 
-    fn scan_file(&mut self, path: &Path, ai: bool) -> Result<(), String> {
-        let len = std::fs::metadata(path)
-            .map_err(|e| crate::t!("file.unreadable", file = files::name(path), error = e))?
-            .len();
+    fn scan_file(&mut self, folder: &Folder, path: &Path, ai: bool) -> Result<(), String> {
+        let Some(len) = folder.len(path)? else {
+            return Ok(());
+        };
         if len > files::MAX_LOG_BYTES {
             return Err(crate::t!(
                 "sync.log_too_large",
@@ -284,14 +284,7 @@ impl Logs {
         if len == mark.offset {
             return Ok(());
         }
-        let mut file = std::fs::File::open(path)
-            .map_err(|e| crate::t!("file.unreadable", file = files::name(path), error = e))?;
-        file.seek(SeekFrom::Start(mark.offset))
-            .map_err(|e| format!("{}: {e}", files::name(path)))?;
-        let mut bytes = Vec::with_capacity((len - mark.offset) as usize);
-        file.take(len - mark.offset)
-            .read_to_end(&mut bytes)
-            .map_err(|e| crate::t!("file.unreadable", file = files::name(path), error = e))?;
+        let bytes = folder.read_from(path, mark.offset, len - mark.offset)?;
         let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
             return Ok(());
         };
@@ -355,22 +348,20 @@ impl Logs {
         }
     }
 
-    fn load_ai(r: &AiRef) -> Option<AiLine> {
-        let mut file = std::fs::File::open(&r.path).ok()?;
-        file.seek(SeekFrom::Start(r.start)).ok()?;
-        let mut bytes = vec![0; r.len];
-        file.read_exact(&mut bytes).ok()?;
+    fn load_ai(folder: &Folder, r: &AiRef) -> Option<AiLine> {
+        let bytes = folder.read_from(&r.path, r.start, r.len as u64).ok()?;
         serde_json::from_slice::<AiLine>(&bytes).ok()?.checked()
     }
 
     /// This device's read changes into its file (and into what Brisa knows).
     pub fn write_reads(
         &mut self,
-        root: &Path,
+        root: impl Into<Folder>,
         device: &str,
         db: &Db,
         events: &[ReadEvent],
     ) -> Result<(), String> {
+        let folder = root.into();
         let mut by_file: HashMap<PathBuf, String> = HashMap::new();
         for e in events {
             let Some(key) =
@@ -380,12 +371,12 @@ impl Logs {
             };
             self.note_read(key.clone(), e.at, e.read);
             by_file
-                .entry(own_file(root, READ_DIR, device, e.at))
+                .entry(own_file(folder.root(), READ_DIR, device, e.at))
                 .or_default()
                 .push_str(&format!("{key}\t{}\t{}\n", e.at, u8::from(e.read)));
         }
         for (path, text) in by_file {
-            files::append(&path, &text)?;
+            folder.append(&path, &text)?;
         }
         Ok(())
     }
@@ -395,11 +386,12 @@ impl Logs {
     /// device wins.
     pub fn write_initial_reads(
         &mut self,
-        root: &Path,
+        root: impl Into<Folder>,
         device: &str,
         db: &Db,
         now: i64,
     ) -> Result<(), String> {
+        let folder = root.into();
         let mut text = String::new();
         for (_, key, read) in keys(db, now - KEEP_DAYS * 86_400)? {
             if read && !self.read.contains_key(&key) {
@@ -410,7 +402,7 @@ impl Logs {
         if text.is_empty() {
             return Ok(());
         }
-        files::append(&own_file(root, READ_DIR, device, now), &text)
+        folder.append(&own_file(folder.root(), READ_DIR, device, now), &text)
     }
 
     /// The read status of all devices, as far as it differs from here.
@@ -425,7 +417,14 @@ impl Logs {
     }
 
     /// AI results of other devices for articles that still need them here.
-    pub fn import_ai(&self, db: &Db, ai: &AiSettings, now: i64) -> Result<usize, String> {
+    pub fn import_ai(
+        &self,
+        root: impl Into<Folder>,
+        db: &Db,
+        ai: &AiSettings,
+        now: i64,
+    ) -> Result<usize, String> {
+        let folder = root.into();
         if self.ai.is_empty() {
             return Ok(0);
         }
@@ -477,7 +476,7 @@ impl Logs {
             {
                 continue;
             }
-            let Some(line) = Self::load_ai(r) else {
+            let Some(line) = Self::load_ai(&folder, r) else {
                 continue;
             };
             // The category the other device's AI chose, if it is known
@@ -552,12 +551,13 @@ impl Logs {
     /// have yet; returns how many and the newest time.
     pub fn export_ai(
         &mut self,
-        root: &Path,
+        root: impl Into<Folder>,
         device: &str,
         db: &Db,
         since: i64,
         now: i64,
     ) -> Result<(usize, i64), String> {
+        let folder = root.into();
         let fail = |e: rusqlite::Error| crate::t!("error.database", error = e);
         let mut stmt = db
             .conn()
@@ -617,8 +617,8 @@ impl Logs {
         let mut text = String::new();
         let mut newest = since;
         let mut count = 0;
-        let path = own_file(root, AI_DIR, device, now);
-        let mut offset = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let path = own_file(folder.root(), AI_DIR, device, now);
+        let mut offset = folder.len(&path)?.unwrap_or(0);
         for line in lines {
             newest = newest.max(line.t);
             let known = self
@@ -647,7 +647,7 @@ impl Logs {
             count += 1;
         }
         if !text.is_empty() {
-            files::append(&path, &text)?;
+            folder.append(&path, &text)?;
             // Read back like any other file: already known.
             self.files.entry(path).or_default().offset = offset;
         }
@@ -656,29 +656,27 @@ impl Logs {
 
     /// Files of months that ended more than [`KEEP_DAYS`] ago go (any
     /// device's); returns how many.
-    pub fn prune(&mut self, root: &Path, now: i64) -> usize {
+    pub fn prune(&mut self, root: impl Into<Folder>, now: i64) -> usize {
+        let folder = root.into();
         let limit = month(now - KEEP_DAYS * 86_400);
         let mut n = 0;
         for dir in [READ_DIR, AI_DIR] {
-            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = files::name(&path);
+            for found in folder.list(&folder.root().join(dir)) {
+                let name = files::name(&found.path);
                 let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
                 // `…-2026-12`: the last seven characters.
                 let old = match stem.len().checked_sub(7).and_then(|i| stem.get(i..)) {
                     Some(m) if m.as_bytes().get(4) == Some(&b'-') => m < limit.as_str(),
-                    _ => files::modified(&path).is_some_and(|t| t < now - 90 * 86_400),
+                    _ => found.modified > 0 && found.modified < now - 90 * 86_400,
                 };
-                if old && std::fs::remove_file(&path).is_ok() {
-                    self.files.remove(&path);
+                if old && folder.remove(&found.path) {
                     n += 1;
                 }
             }
         }
-        self.ai.retain(|_, r| r.path.exists());
+        // A file that comes back is read from the start.
+        self.files.retain(|path, _| folder.exists(path));
+        self.ai.retain(|_, r| self.files.contains_key(&r.path));
         n
     }
 }

@@ -1,5 +1,6 @@
-//! Files in the sync folder: read with a size limit, write atomically,
-//! find the cloud's conflict copies, tidy up.
+//! Files on this device: read with a size limit, write atomically; and in
+//! the sync folder (through [`Folder`]): find the cloud's conflict copies,
+//! tidy up.
 //!
 //! Atomic writes go through `.~<name>.<pid>.tmp` in the same folder, then a
 //! rename over the target: kDrive (`*.~*`), Nextcloud (`]*.~*`), Dropbox
@@ -7,6 +8,8 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+
+use super::folder::Folder;
 
 /// Largest `einstellungen.toml` / `quellen.toml` Brisa reads.
 pub const MAX_DOC_BYTES: u64 = 1 << 20;
@@ -25,6 +28,16 @@ pub fn name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// The message for a file over its limit.
+pub(super) fn too_large(path: &Path, len: u64, max: u64) -> String {
+    crate::t!(
+        "file.too_large",
+        file = name(path),
+        size = megabytes(len),
+        max = megabytes(max)
+    )
+}
+
 /// Reads a text file of at most `max` bytes; `Ok(None)` if it is missing.
 pub fn read_limited(path: &Path, max: u64) -> Result<Option<String>, String> {
     let meta = match std::fs::metadata(path) {
@@ -33,12 +46,7 @@ pub fn read_limited(path: &Path, max: u64) -> Result<Option<String>, String> {
         Err(e) => return Err(crate::t!("file.unreadable", file = name(path), error = e)),
     };
     if meta.len() > max {
-        return Err(crate::t!(
-            "file.too_large",
-            file = name(path),
-            size = megabytes(meta.len()),
-            max = megabytes(max)
-        ));
+        return Err(too_large(path, meta.len(), max));
     }
     let bytes = std::fs::read(path)
         .map_err(|e| crate::t!("file.unreadable", file = name(path), error = e))?;
@@ -56,13 +64,18 @@ pub fn temp_path(path: &Path) -> PathBuf {
 /// Writes `text` to `path` so that nobody ever sees half a file: first a
 /// temporary file next to it, then a rename over the target.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    write_bytes(path, text.as_bytes())
+}
+
+/// [`write_atomic`] for any bytes.
+pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let tmp = temp_path(path);
     let written = (|| {
         let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()
     })();
     if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
@@ -101,24 +114,23 @@ pub fn modified(path: &Path) -> Option<i64> {
 /// `quellen (conflicted copy 2026-12-11 143012).toml`, Dropbox
 /// `quellen (Name's conflicted copy 2026-12-11).toml` (German „in Konflikt
 /// stehende Kopie“), OneDrive `quellen-RECHNER.toml`.
-pub fn conflict_copies(dir: &Path, file: &str) -> Vec<PathBuf> {
+pub fn conflict_copies(root: impl Into<Folder>, file: &str) -> Vec<PathBuf> {
+    let folder = root.into();
     let Some((stem, ext)) = file.rsplit_once('.') else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(i64, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| {
-            let n = e.file_name().to_string_lossy().to_string();
-            let rest = n.strip_prefix(stem)?;
-            let middle = rest.strip_suffix(&format!(".{ext}"))?;
-            let first = middle.chars().next()?;
-            (!first.is_alphanumeric() && n != file).then(|| e.path())
+    let mut found: Vec<(i64, PathBuf)> = folder
+        .list(folder.root())
+        .into_iter()
+        .filter(|f| {
+            let n = name(&f.path);
+            n != file
+                && n.strip_prefix(stem)
+                    .and_then(|rest| rest.strip_suffix(&format!(".{ext}")))
+                    .and_then(|middle| middle.chars().next())
+                    .is_some_and(|first| !first.is_alphanumeric())
         })
-        .map(|p| (modified(&p).unwrap_or(0), p))
+        .map(|f| (f.modified, f.path))
         .collect();
     found.sort();
     found.into_iter().map(|(_, p)| p).collect()
@@ -130,45 +142,40 @@ pub fn conflicts_dir(root: &Path) -> PathBuf {
 }
 
 /// Moves a merged conflict copy into `konflikte/` (never deletes it).
-pub fn move_to_conflicts(root: &Path, path: &Path, now: i64) -> Result<PathBuf, String> {
-    let dir = conflicts_dir(root);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+pub fn move_to_conflicts(
+    root: impl Into<Folder>,
+    path: &Path,
+    now: i64,
+) -> Result<PathBuf, String> {
+    let folder = root.into();
+    let dir = conflicts_dir(folder.root());
     let day = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let base = format!("{day} {}", name(path));
     let mut target = dir.join(&base);
     let mut n = 2;
-    while target.exists() {
+    while folder.exists(&target) {
         target = dir.join(format!("{n} {base}"));
         n += 1;
     }
-    std::fs::rename(path, &target)
-        .map_err(|e| crate::t!("file.unmovable", file = name(path), error = e))?;
+    folder.shift(path, &dir, &name(&target))?;
     Ok(target)
 }
 
 /// Deletes files in `dir` last changed before `before` (and, `tmp_only`,
 /// only Brisa's own temporary files). Returns how many.
-pub fn delete_older(dir: &Path, before: i64, tmp_only: bool) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut n = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let n_ = name(&path);
-        if tmp_only && !(n_.starts_with(".~") && n_.ends_with(".tmp")) {
-            continue;
-        }
-        if modified(&path).is_some_and(|m| m < before) && std::fs::remove_file(&path).is_ok() {
-            n += 1;
-        }
-    }
-    n
+pub fn delete_older(root: impl Into<Folder>, dir: &Path, before: i64, tmp_only: bool) -> usize {
+    let folder = root.into();
+    folder
+        .list(dir)
+        .into_iter()
+        .filter(|f| {
+            let n = name(&f.path);
+            !tmp_only || (n.starts_with(".~") && n.ends_with(".tmp"))
+        })
+        .filter(|f| f.modified > 0 && f.modified < before && folder.remove(&f.path))
+        .count()
 }
 
 #[cfg(test)]

@@ -71,6 +71,13 @@ impl Brisa {
 impl Brisa {
     /// Changes the settings: on disk first, so what shows is what is kept.
     fn change(&self, edit: impl FnOnce(&mut Settings)) -> Result<()> {
+        self.keep(edit)?;
+        self.state().sync.settings_changed();
+        Ok(())
+    }
+
+    /// [`Brisa::change`] for what is not the sync folder's business.
+    pub(crate) fn keep(&self, edit: impl FnOnce(&mut Settings)) -> Result<()> {
         let mut state = self.state();
         let mut changed = state.settings.clone();
         edit(&mut changed);

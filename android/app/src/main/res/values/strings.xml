@@ -25,7 +25,8 @@
     <string name="no_connection">No connection</string>
     <string name="empty_start">Nothing new in the last two days.</string>
     <string name="empty_urgent">Nothing concerns you.</string>
-    <string name="empty_urgent_why">What is urgent is recognised by the AI. It is not in the app yet.</string>
+    <string name="empty_urgent_why">What is urgent is recognised by the AI. With a sync folder it comes from your computer.</string>
+    <string name="empty_urgent_synced">Your other devices found nothing urgent.</string>
     <string name="empty_color">Nothing has this color yet.</string>
     <string name="empty_search">No results</string>
     <string name="search_example">For example “update”</string>
@@ -48,6 +49,24 @@
     <string name="as_system">System</string>
     <string name="look_light">Light</string>
     <string name="look_dark">Dark</string>
+
+    <string name="sync_folder">Sync folder</string>
+    <string name="sync_about">Sources, colors, what you have read and what the AI found: the same on all your devices.</string>
+    <string name="choose_folder">Choose folder</string>
+    <string name="sync_which">In your cloud app, choose the folder “Brisa” that your computer syncs with. Without a computer, any folder will do.</string>
+    <string name="sync_ask">There is data of another device in this folder.</string>
+    <string name="sync_adopt">Adopt</string>
+    <string name="sync_adopt_about">This phone gets what is in the folder. Its own sources go.</string>
+    <string name="sync_merge">Merge</string>
+    <string name="sync_merge_about">Both together. Where entries match, the folder wins.</string>
+    <string name="not_now">Not now</string>
+    <string name="sync_now">Sync now</string>
+    <string name="sync_other">Other folder</string>
+    <string name="device_name">Name of this device</string>
+    <string name="save">Save</string>
+    <string name="sync_off">Turn off</string>
+    <string name="sync_off_about">The files stay in the folder.</string>
+    <string name="no_picker">No app on this phone can choose folders</string>
 
     <string name="sources_title">Sources</string>
     <string name="add_source">Add source</string>

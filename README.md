@@ -83,8 +83,9 @@ certificate, for a check with AppVerifier (`io.github.jli_software.brisa`):
 ```
 
 The app is for reading: the wall, the card, colors, search and your sources.
-AI, sync folder, notifications, GitHub, Status and Entwickler are on the
-desktop only for now.
+With a [sync folder](#sync-folder) it also shows what the AI on your computer
+found. An AI key of its own, notifications, GitHub, Status and Entwickler are
+on the desktop only for now.
 
 **Updates** – Brisa looks for a new release shortly after the start and
 every 24 hours, downloads it in the background and replaces itself; the new
@@ -195,7 +196,8 @@ Without the secrets everything builds, only the release has no APK.
   net). No GUI code.
 - `app/` – crate `brisa`, binary `brisa`: the interface.
 - `ffi/` – crate `brisa-ffi`: the core as a library for Android (UniFFI),
-  without the desktop parts (feature `desktop` of `brisa-core`).
+  without the desktop parts (feature `desktop` of `brisa-core`). The app
+  hands in the access to its sync folder (`SyncStore`).
 - `android/` – the Gradle project of the Android app.
 - `testdaten/` – feeds, a page, small images and hand-written AI answers
   (`ki/`) for the tests; no test touches the network.
@@ -546,6 +548,8 @@ text is shown plain, links open only as `http`/`https` in the browser;
 the AI gets the entries in marked blocks and answers only in a fixed
 schema.
 
+<a id="sync-folder"></a>
+
 ## Auf mehreren Geräten (sync folder)
 
 Settings → **„Sync“** → „Ordner wählen …“: pick a folder
@@ -590,6 +594,15 @@ A missing folder (cloud not connected), a broken or too large file or one
 from a newer Brisa leaves the device as it is and shows one line in the
 sidebar; the settings say what is wrong. „Ausschalten“ stops syncing on
 this device and leaves the files. Without a sync folder nothing changes.
+
+**On Android** (0.25 or later): settings → „Sync-Ordner“ → „Ordner wählen“
+opens Android's folder picker; choose the same `Brisa/` folder in your cloud
+app (or the folder above it). Brisa may then open that folder and nothing
+else. It syncs on opening, after a fetch and on leaving the app – not while
+it is closed. AI results are only read there. The cloud app uploads in its own
+time: if it holds back a change of the sources or settings for long and a
+computer changes the same file meanwhile, the later upload wins; the version
+history of the cloud has the other one.
 
 ## Keys
 
