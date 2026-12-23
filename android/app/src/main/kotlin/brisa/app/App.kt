@@ -2,6 +2,7 @@ package brisa.app
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import brisa.core.Brisa
@@ -14,7 +15,12 @@ class App : Application() {
         val start = SystemClock.elapsedRealtime()
         Tls.init(this)
         Brisa.open(File(filesDir, "brisa").path, systemLanguage(this))
-            .also { Log.i("Brisa", "open: ${SystemClock.elapsedRealtime() - start} ms") }
+            .also { brisa ->
+                val folder = brisa.syncAddress()
+                if (folder != null) brisa.syncAttach(Tree(this, Uri.parse(folder)))
+                Tree.holdOnly(this, folder)
+                Log.i("Brisa", "open: ${SystemClock.elapsedRealtime() - start} ms")
+            }
     }
 
     override fun onTrimMemory(level: Int) {

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.25.0 – 2026-12-23
+
+The sync folder on Android: the phone reads what the computer prepared.
+
+- **Settings → „Sync-Ordner“** on the phone: choose the folder in Android's
+  own picker (kDrive, Nextcloud, the phone itself; no access to other
+  files), „Übernehmen“ or „Zusammenführen“, the last sync, what is wrong in
+  one sentence, the device's name, „Ausschalten“.
+- **What syncs:** sources, read and unread, colors with their names, the
+  settings that apply everywhere, and the AI results of the other devices –
+  short titles, „In Kürze“ and „Dringend“ without a key on the phone. Lists
+  the app does not show (Status, GitHub, Entwickler) stay untouched.
+- **When:** on opening, after a fetch and on leaving the app.
+- **Made for cloud apps:** they send files later, look empty without a
+  network and list slowly. A file counts as written only once it was read
+  back, an empty folder that had files counts as out of reach, and the
+  phone's own files always go up whole.
+- „Übernehmen“ on the phone does not send what the app had marked as read by
+  itself.
+- „Dringend“ says why it is empty: with a sync folder nothing concerns you,
+  without one it needs a computer.
+- In the core all access to the sync folder goes through one interface
+  (`sync::Folder`). On the desktop one thing changes: an empty
+  `quellen.toml` or `einstellungen.toml` counts as missing, never as
+  „everything deleted“.
+
 ## 0.24.0 – 2026-12-22
 
 Brisa for Android: an app to read with. On the desktop nothing changes.

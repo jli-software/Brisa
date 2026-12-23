@@ -26,7 +26,7 @@ val phosphor = listOf(
     "house", "house-fill", "siren", "siren-fill", "palette", "magnifying-glass",
     "coffee", "robot", "shield-check", "windows-logo", "cpu", "code", "flask", "newspaper", "hash",
     "star-fill", "gear-six", "check", "x", "caret-left", "caret-right", "link", "arrow-square-out",
-    "arrow-left", "plus", "trash", "file-arrow-up", "rss",
+    "arrow-left", "plus", "trash", "file-arrow-up", "rss", "folder", "arrows-clockwise",
 )
 
 android {
