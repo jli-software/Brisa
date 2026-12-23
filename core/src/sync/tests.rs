@@ -824,3 +824,6 @@ fn weiterfragen_reist_mit() {
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(b.settings.ask, a.settings.ask);
 }
+
+#[path = "folder_tests.rs"]
+mod far;

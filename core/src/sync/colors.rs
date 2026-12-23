@@ -20,10 +20,10 @@
 //! newer here goes into the file, newer there into the database.
 
 use std::collections::HashMap;
-use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::files;
+use super::folder::Folder;
 use crate::db::Db;
 use crate::marks::{Color, Kind, MarkRow, clean_name};
 
@@ -80,28 +80,26 @@ impl ColorLog {
     }
 
     /// Reads what is new in every device's file.
-    pub fn scan(&mut self, root: &Path, problems: &mut Vec<String>) {
-        let Ok(entries) = std::fs::read_dir(root.join(COLORS_DIR)) else {
-            return;
-        };
-        let mut paths: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .map(|e| e.path())
+    pub fn scan(&mut self, root: impl Into<Folder>, problems: &mut Vec<String>) {
+        let folder = root.into();
+        let mut paths: Vec<PathBuf> = folder
+            .list(&folder.root().join(COLORS_DIR))
+            .into_iter()
+            .map(|f| f.path)
             .filter(|p| !files::name(p).starts_with('.'))
             .collect();
         paths.sort();
         for path in paths {
-            if let Err(e) = self.scan_file(&path) {
+            if let Err(e) = self.scan_file(&folder, &path) {
                 problems.push(e);
             }
         }
     }
 
-    fn scan_file(&mut self, path: &Path) -> Result<(), String> {
-        let unreadable =
-            |e: std::io::Error| crate::t!("file.unreadable", file = files::name(path), error = e);
-        let len = std::fs::metadata(path).map_err(unreadable)?.len();
+    fn scan_file(&mut self, folder: &Folder, path: &Path) -> Result<(), String> {
+        let Some(len) = folder.len(path)? else {
+            return Ok(());
+        };
         if len > files::MAX_LOG_BYTES {
             return Err(crate::t!(
                 "sync.log_too_large",
@@ -118,12 +116,7 @@ impl ColorLog {
             return Ok(());
         }
         let start = *offset;
-        let mut file = std::fs::File::open(path).map_err(unreadable)?;
-        file.seek(SeekFrom::Start(start)).map_err(unreadable)?;
-        let mut bytes = Vec::with_capacity((len - start) as usize);
-        file.take(len - start)
-            .read_to_end(&mut bytes)
-            .map_err(unreadable)?;
+        let bytes = folder.read_from(path, start, len - start)?;
         let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
             return Ok(());
         };
@@ -175,13 +168,14 @@ impl ColorLog {
     /// there into the database.
     pub fn run(
         &mut self,
-        root: &Path,
+        root: impl Into<Folder>,
         device: &str,
         db: &Db,
         problems: &mut Vec<String>,
     ) -> ColorPass {
+        let folder = root.into();
         let mut pass = ColorPass::default();
-        self.scan(root, problems);
+        self.scan(&folder, problems);
         let fail = |e: rusqlite::Error| crate::t!("error.database", error = e).to_string();
         let mut text = String::new();
         let result = (|| -> Result<(), String> {
@@ -263,9 +257,9 @@ impl ColorLog {
             problems.push(e);
         }
         if !text.is_empty() {
-            let path = own_file(root, device);
-            let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            match files::append(&path, &text) {
+            let path = own_file(folder.root(), device);
+            let before = folder.len(&path).ok().flatten().unwrap_or(0);
+            match folder.append(&path, &text) {
                 // Read back like any other file: already known.
                 Ok(()) => {
                     let offset = self.files.entry(path).or_default();

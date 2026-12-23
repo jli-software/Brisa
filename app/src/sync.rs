@@ -269,7 +269,7 @@ impl Brisa {
                         &mut logs,
                         &db,
                         &LogJob {
-                            root: &root,
+                            root: (&root).into(),
                             data_dir: &data_dir,
                             device: &device,
                             events: &events,

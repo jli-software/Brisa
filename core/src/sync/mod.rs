@@ -24,6 +24,9 @@
 //! cannot read (broken, too large, from a newer version) is left alone and
 //! named as a problem; this device keeps its state.
 //!
+//! All access goes through [`Folder`]: a path on a desktop, another app's
+//! documents on Android.
+//!
 //! One sync runs in three steps, so the interface never waits for the
 //! cloud folder: [`plan`] (background: read and merge), the interface
 //! applies the result to its database and settings, [`commit`] and
@@ -31,6 +34,7 @@
 
 pub mod colors;
 pub mod files;
+pub mod folder;
 pub mod list;
 pub mod logs;
 pub mod merge;
@@ -40,6 +44,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use folder::Written;
+pub use folder::{Folder, Store};
 pub use list::SourceList;
 pub use logs::{LogReport, Logs, ReadEvent};
 use merge::Flat;
@@ -230,6 +236,16 @@ fn read_base(data_dir: &Path, root: &Path, file: &str) -> Option<String> {
     std::fs::read_to_string(base_path(data_dir, file)).ok()
 }
 
+/// The folder has sources this device never met: it was set up as a new
+/// one because a cloud without a network looked empty. Whoever set it up has
+/// to say what happens to both ([`Mode::Adopt`], [`Mode::Merge`]).
+pub fn is_unknown(folder: &Folder, data_dir: &Path) -> bool {
+    let path = folder.root().join(SOURCES_FILE);
+    read_base(data_dir, folder.root(), SOURCES_FILE).is_none()
+        && !folder.has_sent(&path)
+        && matches!(folder.read_doc(&path), Ok(Some(_)))
+}
+
 // ---- The two shared files ---------------------------------------------------------
 
 /// The table of a file: `format` checked and removed.
@@ -336,9 +352,34 @@ fn settings_text(flat: &Flat) -> String {
 }
 
 /// Reads a shared file of the folder: `Ok(None)` missing, `Err` unusable.
-fn read_remote(path: &Path) -> Result<Option<(String, i64)>, String> {
-    Ok(files::read_limited(path, files::MAX_DOC_BYTES)?
-        .map(|text| (text, files::modified(path).unwrap_or(0))))
+///
+/// Far away ([`Folder::far`]) a file that was there and is not now has not
+/// answered: written anew it might stand there twice.
+fn read_remote(
+    folder: &Folder,
+    path: &Path,
+    base: Option<&String>,
+) -> Result<Option<(String, i64)>, String> {
+    let remote = folder.read_doc(path)?;
+    if remote.is_none() && base.is_some() && folder.is_far() {
+        return Err(crate::t!("sync.no_answer").into());
+    }
+    Ok(remote)
+}
+
+/// The text of the base: the file after the last sync. If the folder has
+/// what this device wrote last, that is it: what differs here has changed
+/// here since.
+fn base_text(
+    folder: &Folder,
+    path: &Path,
+    base: Option<String>,
+    remote: &Result<Option<(String, i64)>, String>,
+) -> Option<String> {
+    match remote {
+        Ok(Some((text, _))) if folder.is_own_text(path, text) => Some(text.clone()),
+        _ => base,
+    }
 }
 
 /// A file to write into the folder and, once it is there, the base.
@@ -346,14 +387,18 @@ fn read_remote(path: &Path) -> Result<Option<(String, i64)>, String> {
 struct DocOut {
     write: Option<(PathBuf, String)>,
     base: Option<(PathBuf, String)>,
+    /// What the folder has now. While the new text is on its way, this is
+    /// the base: what differs from it is still a change of this device.
+    seen: Option<String>,
     /// Merged conflict copies: to `konflikte/` once written.
     copies: Vec<PathBuf>,
 }
 
 /// What a sync found, for the interface to apply, then [`commit`].
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Plan {
-    root: PathBuf,
+    /// `None`: it did not answer, there is nothing to do.
+    folder: Option<Folder>,
     /// New settings for this device (its `[sync]` part unchanged).
     pub settings: Option<Settings>,
     /// The categories and sources as they should be ([`list::apply`]).
@@ -375,23 +420,37 @@ pub struct Local<'a> {
 }
 
 /// Reads the folder and merges it with this device's state (background).
-pub fn plan(root: &Path, data_dir: &Path, db: &Db, local: &Local, mode: Mode) -> Plan {
-    let mut plan = Plan {
-        root: root.to_path_buf(),
-        ..Plan::default()
-    };
-    if !root.is_dir() {
-        plan.problems
-            .push(crate::t!("sync.folder_missing", folder = root.display()));
+pub fn plan(root: impl Into<Folder>, data_dir: &Path, db: &Db, local: &Local, mode: Mode) -> Plan {
+    let folder = root.into();
+    folder.begin();
+    let mut plan = Plan::default();
+    if let Err(e) = folder.check() {
+        plan.problems.push(e);
+        // A desktop goes on with its own files as before.
+        plan.folder = (!folder.is_far()).then_some(folder);
         return plan;
     }
-    let out = plan_settings(root, data_dir, local, mode, &mut plan);
+    plan.folder = Some(folder.clone());
+    let out = plan_settings(&folder, data_dir, local, mode, &mut plan);
     plan.docs.push(out);
-    match plan_sources(root, data_dir, db, local, mode, &mut plan) {
+    match plan_sources(&folder, data_dir, db, local, mode, &mut plan) {
         Ok(out) => plan.docs.push(out),
         Err(e) => plan.problems.push(e),
     }
     plan
+}
+
+impl Plan {
+    /// The folder answered: apply, [`commit`], [`run_logs`].
+    pub fn reached(&self) -> bool {
+        self.folder.is_some()
+    }
+
+    /// Both shared files could be read and merged: what [`Mode::Adopt`] or
+    /// [`Mode::Merge`] asked for is done with this plan.
+    pub fn complete(&self) -> bool {
+        self.docs.len() == 2 && self.docs.iter().all(|d| d.base.is_some())
+    }
 }
 
 fn winner(prefer_local: bool) -> &'static str {
@@ -403,13 +462,14 @@ fn winner(prefer_local: bool) -> &'static str {
 }
 
 fn plan_settings(
-    root: &Path,
+    folder: &Folder,
     data_dir: &Path,
     local: &Local,
     mode: Mode,
     plan: &mut Plan,
 ) -> DocOut {
     let mut out = DocOut::default();
+    let root = folder.root();
     let path = root.join(SETTINGS_FILE);
     let parse = |text: &str| -> Result<Flat, String> {
         let table = doc_table(text, SETTINGS_FILE)?;
@@ -418,13 +478,18 @@ fn plan_settings(
             .map_err(|e| crate::t!("file.broken", file = SETTINGS_FILE, error = e))?;
         Ok(settings_flat(&table))
     };
-    let base: Option<Flat> = match mode {
-        Mode::Normal => read_base(data_dir, root, SETTINGS_FILE).and_then(|t| parse(&t).ok()),
+    let base = match mode {
+        Mode::Normal => read_base(data_dir, root, SETTINGS_FILE),
         _ => None,
     };
-    let (remote, remote_at) = match read_remote(&path) {
+    let remote = read_remote(folder, &path, base.as_ref());
+    let base: Option<Flat> = base_text(folder, &path, base, &remote).and_then(|t| parse(&t).ok());
+    let (remote, remote_at) = match remote {
         Ok(Some((text, at))) => match parse(&text) {
-            Ok(flat) => (Some(flat), at),
+            Ok(flat) => {
+                out.seen = Some(text);
+                (Some(flat), at)
+            }
             Err(e) => {
                 plan.problems
                     .push(crate::t!("sync.yours_stays", problem = e));
@@ -457,12 +522,13 @@ fn plan_settings(
             m
         }
     };
-    for copy in files::conflict_copies(root, SETTINGS_FILE) {
-        let parsed = files::read_limited(&copy, files::MAX_DOC_BYTES)
-            .and_then(|t| parse(&t.unwrap_or_default()));
+    for copy in files::conflict_copies(folder, SETTINGS_FILE) {
+        let parsed = folder
+            .read_doc(&copy)
+            .and_then(|t| parse(&t.map(|(t, _)| t).unwrap_or_default()));
         match parsed {
             Ok(flat) => {
-                let newer = files::modified(&copy).unwrap_or(0) > remote_at;
+                let newer = folder.modified(&copy).unwrap_or(0) > remote_at;
                 let (m, conflicts) = merge::merge_flat(&base_flat, &merged, &flat, !newer);
                 for key in conflicts {
                     plan.notes.push(crate::t!(
@@ -514,7 +580,7 @@ fn plan_settings(
 }
 
 fn plan_sources(
-    root: &Path,
+    folder: &Folder,
     data_dir: &Path,
     db: &Db,
     local: &Local,
@@ -522,6 +588,7 @@ fn plan_sources(
     plan: &mut Plan,
 ) -> Result<DocOut, String> {
     let mut out = DocOut::default();
+    let root = folder.root();
     let path = root.join(SOURCES_FILE);
     let parse = |text: &str, problems: &mut Vec<String>| -> Result<SourceList, String> {
         let table = doc_table(text, SOURCES_FILE)?;
@@ -529,16 +596,20 @@ fn plan_sources(
             .map_err(|e| crate::t!("file.broken", file = SOURCES_FILE, error = e))
     };
     let base = match mode {
-        Mode::Normal => {
-            read_base(data_dir, root, SOURCES_FILE).and_then(|t| parse(&t, &mut Vec::new()).ok())
-        }
+        Mode::Normal => read_base(data_dir, root, SOURCES_FILE),
         _ => None,
-    }
-    .unwrap_or_default();
+    };
+    let remote = read_remote(folder, &path, base.as_ref());
+    let base = base_text(folder, &path, base, &remote)
+        .and_then(|t| parse(&t, &mut Vec::new()).ok())
+        .unwrap_or_default();
     let mut problems = Vec::new();
-    let remote = match read_remote(&path) {
+    let remote = match remote {
         Ok(Some((text, at))) => match parse(&text, &mut problems) {
-            Ok(list) => Some((list, at)),
+            Ok(list) => {
+                out.seen = Some(text);
+                Some((list, at))
+            }
             Err(e) => {
                 plan.problems
                     .push(crate::t!("sync.yours_stays", problem = e));
@@ -568,13 +639,14 @@ fn plan_sources(
             m
         }
     };
-    for copy in files::conflict_copies(root, SOURCES_FILE) {
+    for copy in files::conflict_copies(folder, SOURCES_FILE) {
         let mut problems = Vec::new();
-        let parsed = files::read_limited(&copy, files::MAX_DOC_BYTES)
-            .and_then(|t| parse(&t.unwrap_or_default(), &mut problems));
+        let parsed = folder
+            .read_doc(&copy)
+            .and_then(|t| parse(&t.map(|(t, _)| t).unwrap_or_default(), &mut problems));
         match parsed {
             Ok(list) => {
-                let newer = files::modified(&copy).unwrap_or(0) > remote_at;
+                let newer = folder.modified(&copy).unwrap_or(0) > remote_at;
                 let (m, notes) = merge::merge_sources(&base, &merged, &list, !newer);
                 plan.notes.extend(
                     notes
@@ -607,32 +679,47 @@ fn plan_sources(
 /// (background, after the interface applied the plan). Returns problems.
 pub fn commit(plan: &Plan, data_dir: &Path, now: i64) -> Vec<String> {
     let mut problems = Vec::new();
-    let root = &plan.root;
+    let Some(folder) = &plan.folder else {
+        return problems;
+    };
+    let root = folder.root();
     for doc in &plan.docs {
-        if let Some((path, text)) = &doc.write
-            && let Err(e) = files::write_atomic(path, text)
-        {
-            // Not in the folder: no new base, the next sync tries again.
-            problems.push(e);
-            continue;
+        let mut base = doc.base.clone();
+        if let Some((path, text)) = &doc.write {
+            match folder.write_doc(path, text, doc.seen.as_deref()) {
+                Ok(Written::There) => {}
+                Ok(Written::Later) => base = base.zip(doc.seen.clone()).map(|((p, _), s)| (p, s)),
+                Err(e) => {
+                    // Not in the folder: no new base, the next sync tries again.
+                    problems.push(e);
+                    if !folder.is_far() {
+                        continue;
+                    }
+                    base = base.zip(doc.seen.clone()).map(|((p, _), s)| (p, s));
+                }
+            }
         }
-        if let Some((path, text)) = &doc.base
+        if let Some((path, text)) = &base
             && let Err(e) = files::write_atomic(path, text)
         {
             problems.push(e);
         }
         for copy in &doc.copies {
-            if let Err(e) = files::move_to_conflicts(root, copy, now) {
+            if let Err(e) = files::move_to_conflicts(folder, copy, now) {
                 problems.push(e);
             }
         }
     }
-    files::delete_older(
-        &files::conflicts_dir(root),
-        now - CONFLICT_KEEP_DAYS * 86_400,
-        false,
-    );
-    files::delete_older(root, now - 86_400, true);
+    // Far away every look costs a request: the desktops tidy up.
+    if !folder.is_far() {
+        files::delete_older(
+            folder,
+            &files::conflicts_dir(root),
+            now - CONFLICT_KEEP_DAYS * 86_400,
+            false,
+        );
+        files::delete_older(folder, root, now - 86_400, true);
+    }
     let mut stand = Stand::load(data_dir, root);
     stand.last = now;
     if let Err(e) = stand.save(data_dir) {
@@ -643,7 +730,7 @@ pub fn commit(plan: &Plan, data_dir: &Path, now: i64) -> Vec<String> {
 
 /// What the device files need for one pass.
 pub struct LogJob<'a> {
-    pub root: &'a Path,
+    pub root: Folder,
     pub data_dir: &'a Path,
     pub device: &'a str,
     /// Read changes on this device since the last pass.
@@ -658,31 +745,53 @@ pub struct LogJob<'a> {
 /// out of it (background).
 pub fn run_logs(logs: &mut Logs, db: &Db, job: &LogJob) -> LogReport {
     let mut report = LogReport::default();
-    let root = job.root;
+    let folder = &job.root;
     if job.device.is_empty() {
         report.problems.push(crate::t!("sync.no_device").into());
         return report;
     }
     if job.initial
-        && let Err(e) = logs.write_initial_reads(root, job.device, db, job.now)
+        && let Err(e) = logs.write_initial_reads(folder, job.device, db, job.now)
     {
         report.problems.push(e);
+        report.events_lost = true;
     }
-    if let Err(e) = logs.write_reads(root, job.device, db, job.events) {
+    if let Err(e) = logs.write_reads(folder, job.device, db, job.events) {
         report.problems.push(e);
+        report.events_lost = true;
     }
-    logs.scan(root, &mut report.problems);
+    logs.scan(folder, &mut report.problems);
     match logs.read_updates(db, job.now) {
         Ok(u) => report.read_updates = u,
         Err(e) => report.problems.push(e),
     }
-    match logs.import_ai(db, job.ai, job.now) {
+    match logs.import_ai(folder, db, job.ai, job.now) {
         Ok(n) => report.ai_imported = n,
         Err(e) => report.problems.push(e),
     }
-    let mut stand = Stand::load(job.data_dir, root);
+    // Half the folder did not answer: nothing that builds on knowing all.
+    if folder.trouble().is_none() {
+        export(logs, db, job, &mut report);
+        logs.prune(folder, job.now);
+    }
+    report.colors_changed = logs
+        .colors
+        .run(folder, job.device, db, &mut report.problems)
+        .changed;
+    report.problems.extend(folder.push());
+    if let Some(trouble) = folder.trouble()
+        && !report.problems.contains(&trouble)
+    {
+        report.problems.push(trouble);
+    }
+    report
+}
+
+/// This device's AI results into the folder.
+fn export(logs: &mut Logs, db: &Db, job: &LogJob, report: &mut LogReport) {
+    let mut stand = Stand::load(job.data_dir, job.root.root());
     let since = stand.ai_since.max(job.now - logs::KEEP_DAYS * 86_400);
-    match logs.export_ai(root, job.device, db, since, job.now) {
+    match logs.export_ai(&job.root, job.device, db, since, job.now) {
         Ok((n, newest)) => {
             report.ai_exported = n;
             if newest > stand.ai_since {
@@ -694,12 +803,6 @@ pub fn run_logs(logs: &mut Logs, db: &Db, job: &LogJob) -> LogReport {
         }
         Err(e) => report.problems.push(e),
     }
-    logs.prune(root, job.now);
-    report.colors_changed = logs
-        .colors
-        .run(root, job.device, db, &mut report.problems)
-        .changed;
-    report
 }
 
 /// What one whole sync did ([`run`]).
@@ -717,7 +820,7 @@ pub struct Report {
 /// tools use this.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
-    root: &Path,
+    root: impl Into<Folder>,
     data_dir: &Path,
     settings_path: &Path,
     db: &mut Db,
@@ -729,8 +832,9 @@ pub fn run(
     initial: bool,
     now: i64,
 ) -> Report {
+    let folder = root.into();
     let plan = plan(
-        root,
+        &folder,
         data_dir,
         db,
         &Local {
@@ -745,6 +849,9 @@ pub fn run(
         problems: plan.problems.clone(),
         ..Report::default()
     };
+    if !plan.reached() {
+        return report;
+    }
     if let Some(new) = &plan.settings {
         if let Err(e) = settings::save(settings_path, new) {
             report.problems.push(e);
@@ -773,7 +880,7 @@ pub fn run(
     report.problems.extend(commit(&plan, data_dir, now));
     let device = settings.sync.device.clone();
     let job = LogJob {
-        root,
+        root: folder,
         data_dir,
         device: &device,
         events,
