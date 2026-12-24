@@ -14,6 +14,8 @@ struct Disk {
     dir: PathBuf,
     online: AtomicBool,
     denied: AtomicBool,
+    /// Lists nothing at all, as an app that fails inside.
+    mute: AtomicBool,
 }
 
 type Answer<T> = std::result::Result<T, StoreError>;
@@ -24,6 +26,7 @@ impl Disk {
             dir: dir.to_path_buf(),
             online: AtomicBool::new(true),
             denied: AtomicBool::new(false),
+            mute: AtomicBool::new(false),
         })
     }
 
@@ -47,6 +50,9 @@ impl SyncStore for Disk {
         match self.reach() {
             Err(StoreError::NoAnswer) => return Ok(Some(Vec::new())),
             other => other?,
+        }
+        if self.mute.load(Ordering::Relaxed) {
+            return Ok(None);
         }
         let Ok(entries) = std::fs::read_dir(self.dir.join(dir)) else {
             return Ok(None);
@@ -238,6 +244,51 @@ fn uebernehmen_und_in_beide_richtungen() {
     assert!(calm(&brisa).changed);
     assert_eq!(titles(&brisa), ["Zwei"]);
     assert_eq!(calm(&brisa), Default::default(), "Ruhe");
+}
+
+/// An app that fails inside lists nothing at all: that is no answer, never
+/// „the folder is gone“, and nothing is deleted on either side.
+#[test]
+fn keine_auflistung_heisst_nicht_weg() {
+    let (data, cloud) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = cloud.path().join("Brisa");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut desk = Desktop::new();
+    desk.sync(&root);
+    let (brisa, _) = open(&data);
+    let disk = Disk::on(&root);
+    let mute = |on| disk.mute.store(on, Ordering::Relaxed);
+
+    mute(true);
+    let choice = choose(&brisa, &disk);
+    assert_eq!(
+        choice.unwrap_err().to_string(),
+        StoreError::NoAnswer.to_string()
+    );
+    mute(false);
+    let choice = choose(&brisa, &disk);
+    assert_eq!(choice.unwrap(), Chosen::Ask);
+    brisa.sync_answer(true).unwrap();
+
+    // Right after the answer, and later once more.
+    for _ in 0..2 {
+        let before = std::fs::read_to_string(root.join(SOURCES_FILE)).unwrap();
+        let had = titles(&brisa);
+        mute(true);
+        brisa.sync_now().unwrap();
+        assert_eq!(
+            brisa.sync_info().problem,
+            Some(StoreError::NoAnswer.to_string())
+        );
+        assert_eq!(titles(&brisa), had);
+        assert_eq!(
+            std::fs::read_to_string(root.join(SOURCES_FILE)).unwrap(),
+            before
+        );
+        mute(false);
+        calm(&brisa);
+        assert_eq!(titles(&brisa), ["Eins"]);
+    }
 }
 
 /// Without a network the folder looks empty: it is not taken for a new one.

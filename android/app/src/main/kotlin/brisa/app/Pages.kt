@@ -1,6 +1,9 @@
 package brisa.app
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
@@ -49,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -184,6 +188,19 @@ private fun Door(@DrawableRes icon: Int, title: String, about: String, problem: 
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+/** For a report: the reason behind the sentence, to copy. */
+@Composable
+private fun Trouble(model: Model, text: String) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val context = LocalContext.current
+    Text(text, style = Type.small, color = palette.muted)
+    SideButton(stringResource(R.string.copy_details)) {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("Brisa", text))
+        // From Android 13 on the system says so itself.
+        if (Build.VERSION.SDK_INT < 33) model.show(Notice(null, R.string.details_copied))
+    }
+}
+
 @Composable
 private fun Sync(model: Model, onBack: () -> Unit) = Frame(stringResource(R.string.sync_folder), onBack) {
     val p = palette
@@ -218,6 +235,7 @@ private fun Sync(model: Model, onBack: () -> Unit) = Frame(stringResource(R.stri
             Text(stringResource(R.string.sync_about), style = Type.body, color = p.text)
         }
         sync.problem?.let { Text(it, style = Type.body, color = p.warning) }
+        model.trouble?.let { Trouble(model, it) }
         when {
             sync.asking -> if (!model.syncing) {
                 Text(stringResource(R.string.sync_ask), style = Type.body, color = p.text)

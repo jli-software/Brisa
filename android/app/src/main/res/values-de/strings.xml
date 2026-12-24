@@ -59,6 +59,8 @@
     <string name="sync_merge">Zusammenführen</string>
     <string name="sync_merge_about">Beides zusammen. Bei gleichen Einträgen gilt der Ordner.</string>
     <string name="not_now">Nicht jetzt</string>
+    <string name="copy_details">Details kopieren</string>
+    <string name="details_copied">Details kopiert</string>
     <string name="sync_now">Jetzt abgleichen</string>
     <string name="sync_other">Anderer Ordner</string>
     <string name="device_name">Name dieses Geräts</string>

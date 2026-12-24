@@ -62,6 +62,8 @@ pub struct StoreEntry {
 #[uniffi::export(with_foreign)]
 pub trait SyncStore: Send + Sync {
     /// What is in a folder now, complete; `None`: there is no such folder.
+    /// That the chosen folder itself is gone only [`StoreError::Gone`] says:
+    /// nothing in its place counts as no answer.
     fn list(&self, dir: String) -> std::result::Result<Option<Vec<StoreEntry>>, StoreError>;
     fn read(&self, file: String) -> std::result::Result<Vec<u8>, StoreError>;
     /// The whole file, new or instead of the old one; missing folders are
@@ -93,7 +95,12 @@ impl Inside {
 
 impl Store for Inside {
     fn list(&self, dir: &str) -> std::result::Result<Option<Vec<Entry>>, String> {
-        let entries = self.store.list(self.path(dir)).map_err(|e| e.to_string())?;
+        let path = self.path(dir);
+        let chosen = path.is_empty();
+        let entries = self.store.list(path).map_err(|e| e.to_string())?;
+        if entries.is_none() && chosen {
+            return Err(StoreError::NoAnswer.to_string());
+        }
         Ok(entries.map(|entries| {
             entries
                 .into_iter()
@@ -317,7 +324,7 @@ fn look(
     store: &dyn SyncStore,
     name: &str,
 ) -> std::result::Result<(&'static str, bool), StoreError> {
-    let top = store.list(String::new())?.ok_or(StoreError::Gone)?;
+    let top = store.list(String::new())?.ok_or(StoreError::NoAnswer)?;
     if top.iter().any(is_doc) {
         return Ok(("", true));
     }

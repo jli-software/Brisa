@@ -26,6 +26,24 @@ fn file(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// Zed's releases, moved so that the newest is from yesterday: only those of
+/// the last days start as unread.
+fn zed_releases() -> Vec<u8> {
+    let text = String::from_utf8(file("releases-zed.atom")).unwrap();
+    let date = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+    let mut parts = text.split("<updated>");
+    let mut moved = parts.next().unwrap().to_string();
+    let mut by = None;
+    for part in parts {
+        let (at, rest) = part.split_once('<').unwrap();
+        let by = *by
+            .get_or_insert_with(|| chrono::Utc::now().timestamp() - 86_400 - date(at).timestamp());
+        let at = date(at) + chrono::TimeDelta::seconds(by);
+        moved += &format!("<updated>{}<{rest}", at.to_rfc3339());
+    }
+    moved.into_bytes()
+}
+
 fn ok(body: Vec<u8>, content_type: &str) -> Result<Fetched, String> {
     Ok(Fetched {
         content_type: Some(content_type.into()),
@@ -52,7 +70,7 @@ pub(super) fn github_fetch(asked: Arc<Mutex<Vec<String>>>) -> FetchFn {
             }
             Kind::Github if url == zed => ok(file("seite-zed.html"), "text/html"),
             Kind::Github | Kind::Feed if url == format!("{zed}/releases.atom") => {
-                ok(file("releases-zed.atom"), "application/atom+xml")
+                ok(zed_releases(), "application/atom+xml")
             }
             Kind::Github if url.starts_with(&format!("{zed}/releases/expanded_assets/")) => {
                 ok(file("assets-zed.html"), "text/html")

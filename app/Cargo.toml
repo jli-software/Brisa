@@ -30,6 +30,7 @@ screenshot = ["gpui-kit/test-support", "dep:image", "dep:anyhow"]
 winresource = "0.1.34"
 
 [dev-dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 gpui-kit = { version = "0.13", features = ["test-support"] }
 semver = "1.0.28"
 tempfile = "3"

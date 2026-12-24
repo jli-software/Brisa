@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.25.1 – 2026-12-25
+
+- **Android, sync folder in kDrive:** „Der Sync-Ordner ist nicht mehr da“
+  right after choosing the folder, though it was there. Brisa asked kDrive for
+  five of its six columns; when kDrive answers from its memory it needs all of
+  them, failed inside and sent nothing. Brisa now asks as Android's own picker
+  does.
+- **No answer is not „gone“:** Brisa asks again a few times, then says that
+  the folder does not answer. Only the phone's own storage can say that a
+  folder is gone. Nothing is deleted in either case.
+- **Details to copy** under the sentence on the page „Sync-Ordner“: versions,
+  the cloud app, the step and the reason; no names of folders or accounts.
+- If the cloud app ends while it is asked, Brisa no longer ends with it.
+
 ## 0.25.0 – 2026-12-23
 
 The sync folder on Android: the phone reads what the computer prepared.

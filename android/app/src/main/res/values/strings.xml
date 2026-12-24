@@ -60,6 +60,8 @@
     <string name="sync_merge">Merge</string>
     <string name="sync_merge_about">Both together. Where entries match, the folder wins.</string>
     <string name="not_now">Not now</string>
+    <string name="copy_details">Copy details</string>
+    <string name="details_copied">Details copied</string>
     <string name="sync_now">Sync now</string>
     <string name="sync_other">Other folder</string>
     <string name="device_name">Name of this device</string>

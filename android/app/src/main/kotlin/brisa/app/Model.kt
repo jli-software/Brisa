@@ -493,6 +493,9 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
 
     var sync by mutableStateOf<SyncInfo?>(null)
         private set
+    /** What exactly went wrong with the folder, for a report. */
+    var trouble by mutableStateOf<String?>(null)
+        private set
     /** Syncs that run or wait for the one that runs. */
     private var syncs by mutableIntStateOf(0)
     val syncing: Boolean get() = syncs > 0
@@ -510,12 +513,13 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
         val info = sync ?: core(Brisa::syncInfo)
         if (!info.on || info.asking) return
         syncs++
+        Tree.trouble = null
         val done = try {
             slow(Brisa::syncNow)
         } finally {
             syncs--
         }
-        sync = core(Brisa::syncInfo)
+        sync = core(Brisa::syncInfo).also { trouble = Tree.trouble.takeIf { _ -> it.problem != null } }
         if (done.changed) {
             // Look, color names, sources, articles: all of it may be new.
             prefs = core(Brisa::prefs)
@@ -554,8 +558,13 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
     /** Another folder, or none; then a sync if [change] says so. */
     private fun link(change: (Brisa) -> Boolean) = launch {
         syncs++
+        Tree.trouble = null
+        trouble = null
         val on = try {
             slow(change)
+        } catch (e: Exception) {
+            trouble = Tree.trouble
+            throw e
         } finally {
             syncs--
             val info = core(Brisa::syncInfo)

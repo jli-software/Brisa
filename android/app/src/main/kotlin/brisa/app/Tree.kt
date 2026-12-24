@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
 import android.database.Cursor
+import android.database.CursorWrapper
 import android.net.Uri
+import android.os.Build
+import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -29,6 +32,13 @@ private const val LOOK_MS = 300L
 private const val PAGE = 100
 private const val QUIET_LONG_MS = 2_000L
 
+/** The storage of the phone itself. */
+private const val PHONE = "com.android.externalstorage.documents"
+
+/** No answer at all: so often it is asked again, after a growing pause. */
+private const val TRIES = 3
+private const val PAUSE_MS = 400L
+
 /** Keeps the name as it is: „text/plain“ would become `quellen.toml.txt`. */
 private const val ANY_TYPE = "application/octet-stream"
 
@@ -37,7 +47,7 @@ private const val ANY_TYPE = "application/octet-stream"
  * user chose in Android's folder picker. Only access; what goes in there and
  * when is the core's business.
  */
-class Tree(context: Context, private val tree: Uri) : SyncStore {
+class Tree(private val context: Context, private val tree: Uri) : SyncStore {
     private class Doc(val id: String, val entry: StoreEntry)
 
     private val resolver = context.contentResolver
@@ -57,25 +67,25 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
     fun name(): String = runCatching { nameOf(rootId) }.getOrNull()
         ?: rootId.substringAfterLast(':').substringAfterLast('/')
 
-    override fun list(dir: String): List<StoreEntry>? = guarded {
+    override fun list(dir: String): List<StoreEntry>? = guarded("list", dir) {
         look(dir)?.values?.map(Doc::entry)
     }
 
-    override fun read(file: String): ByteArray = guarded {
+    override fun read(file: String): ByteArray = guarded("read", file) {
         val doc = find(file) ?: throw FileNotFoundException(file)
-        val input = resolver.openInputStream(uri(doc.id)) ?: throw StoreException.NoAnswer()
+        val input = resolver.openInputStream(uri(doc.id)) ?: silent("nothing to read")
         input.use { it.readBytes() }
     }
 
-    override fun write(file: String, bytes: ByteArray) = guarded {
+    override fun write(file: String, bytes: ByteArray) = guarded("write", file) {
         val dir = parent(file)
         val id = find(file)?.id ?: create(folder(dir), ANY_TYPE, last(file)).also { known.remove(dir) }
         // „t“: what was longer before must not stay behind.
-        val out = resolver.openOutputStream(uri(id), "wt") ?: throw StoreException.NoAnswer()
+        val out = resolver.openOutputStream(uri(id), "wt") ?: silent("nothing to write to")
         out.use { it.write(bytes) }
     }
 
-    override fun makeDir(dir: String) = guarded {
+    override fun makeDir(dir: String) = guarded("make", dir) {
         folder(dir)
         Unit
     }
@@ -86,7 +96,7 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
         remove(file)
     }
 
-    override fun remove(file: String) = guarded {
+    override fun remove(file: String) = guarded("remove", file) {
         find(file)?.let { DocumentsContract.deleteDocument(resolver, uri(it.id)) }
         known.remove(parent(file))
         Unit
@@ -118,7 +128,7 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
 
     private fun create(dir: String, type: String, name: String): String {
         val made = DocumentsContract.createDocument(resolver, uri(dir), type, name)
-            ?: throw StoreException.NoAnswer()
+            ?: silent("not made")
         val id = DocumentsContract.getDocumentId(made)
         // Something of that name was there already: „quellen (1).toml“ would
         // only confuse the other devices.
@@ -126,7 +136,7 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
         if (got != null && got != name) {
             DocumentsContract.deleteDocument(resolver, uri(id))
             known.clear()
-            throw StoreException.NoAnswer()
+            silent("made under another name")
         }
         return id
     }
@@ -135,20 +145,19 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
     private fun look(dir: String): Map<String, Doc>? {
         val id = if (dir.isEmpty()) rootId else find(dir)?.takeIf { it.entry.dir }?.id ?: return null
         val docs = load(id)
-        if (docs == null) {
-            known.remove(dir)
-            if (dir.isEmpty()) throw StoreException.Gone()
-            // Its id may be an old one: the folder above is asked next time.
-            known.remove(parent(dir))
-            return null
+        if (docs == null && dir.isEmpty()) {
+            known.clear()
+            throw StoreException.Gone()
         }
-        if (docs.isEmpty() && dir.isNotEmpty()) {
+        if (docs.isNullOrEmpty() && dir.isNotEmpty()) {
             // Empty, gone or no network? The folder above knows.
             known.remove(dir)
             val above = look(parent(dir))
-            if (above.isNullOrEmpty()) throw StoreException.NoAnswer()
+            if (above.isNullOrEmpty()) silent("empty")
             if (above[last(dir)]?.entry?.dir != true) return null
         }
+        // It is there under a new id: next time.
+        if (docs == null) silent("moved")
         val folder = docs.firstOrNull { it.entry.dir }?.id
         if (dir.isEmpty() && folder != null && folder != aside) {
             aside = folder
@@ -158,34 +167,62 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
     }
 
     /**
-     * All files of a folder. Cloud apps answer at once with nothing or a part
-     * and „loading“, and say later that there is more.
+     * Only the phone's own storage can say that a folder is gone. A cloud app
+     * says the same when it just does not know it, or failed.
+     */
+    private fun missing(id: String): Boolean = tree.authority == PHONE && try {
+        resolver.query(uri(id), null, null, null, null)?.use { it.count == 0 } ?: true
+    } catch (_: IllegalArgumentException) {
+        true
+    }
+
+    /**
+     * All files of a folder; `null`: there is no such folder (see [missing]).
+     * Cloud apps answer at once with nothing or a part and „loading“, and say
+     * later that there is more.
      */
     private fun load(id: String): List<Doc>? {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
         // Asked twice in a row, such an app may repeat its old answer, even
         // one from before Brisa's start.
-        if (asked == id || asked == null) {
-            val other = if (id != rootId) rootId else aside
-            other?.let { query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, it))?.close() }
-        }
+        if (asked == id || asked == null) askElsewhere(id)
         asked = id
         val end = SystemClock.elapsedRealtime() + LIST_MS
         var background = false
         // How many files it had when nobody said that there is more.
         var before = -1
         var told = false
+        var silences = 0
         while (true) {
             val news = Semaphore(0)
             val observer = object : ContentObserver(null) {
                 override fun onChange(selfChange: Boolean) = news.release()
             }
-            val cursor = query(children) ?: return null
+            val cursor = try {
+                query(children)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (cursor == null) {
+                // Not „gone“: also an app that failed inside or was ended
+                // answers with nothing.
+                if (missing(id)) return null
+                if (++silences > TRIES) {
+                    // The id may be an old one: it is looked up next time.
+                    known.clear()
+                    silent("null x$silences")
+                }
+                Thread.sleep(PAUSE_MS * silences)
+                askElsewhere(id)
+                before = -1
+                told = false
+                continue
+            }
             cursor.use {
                 it.registerContentObserver(observer)
                 try {
                     val extras = it.extras
-                    if (extras.getString(DocumentsContract.EXTRA_ERROR) != null) throw StoreException.NoAnswer()
+                    if (extras.getString(DocumentsContract.EXTRA_ERROR) != null) silent("error")
                     val loading = extras.getBoolean(DocumentsContract.EXTRA_LOADING)
                     background = background || loading
                     val docs = rows(it)
@@ -201,7 +238,7 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
                         told = true
                     }
                     before = docs.size
-                    if (SystemClock.elapsedRealtime() > end) throw StoreException.NoAnswer()
+                    if (SystemClock.elapsedRealtime() > end) silent("still loading")
                 } finally {
                     it.unregisterContentObserver(observer)
                 }
@@ -209,21 +246,42 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
         }
     }
 
-    private fun query(children: Uri): Cursor? = try {
-        resolver.query(
-            children,
-            arrayOf(
-                Document.COLUMN_DOCUMENT_ID,
-                Document.COLUMN_DISPLAY_NAME,
-                Document.COLUMN_MIME_TYPE,
-                Document.COLUMN_SIZE,
-                Document.COLUMN_LAST_MODIFIED,
-            ),
-            null, null, null,
-        )
-    } catch (_: IllegalArgumentException) {
-        // So the phone's own storage says „no such folder“.
-        null
+    /** Another folder than [id], so that its app does not repeat itself. */
+    private fun askElsewhere(id: String) {
+        val other = (if (id != rootId) rootId else aside) ?: return
+        try {
+            query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, other))?.close()
+        } catch (_: IllegalArgumentException) {
+            // That one is gone; it was only to ask.
+        }
+    }
+
+    /**
+     * Every column the app has, as Android's own picker asks. With a choice
+     * of columns kDrive fails at the second question for a folder: it copies
+     * its kept answer and expects all of them there.
+     *
+     * Tied loosely to that app: were it to end, Android would otherwise end
+     * Brisa with it.
+     */
+    private fun query(children: Uri): Cursor? {
+        val client = resolver.acquireUnstableContentProviderClient(children) ?: return null
+        var cursor: Cursor? = null
+        try {
+            cursor = client.query(children, null, null, null, null)
+        } catch (_: RemoteException) {
+            // It ended; the next question starts it again.
+        } finally {
+            if (cursor == null) client.close()
+        }
+        return cursor?.let {
+            object : CursorWrapper(it) {
+                override fun close() {
+                    super.close()
+                    client.close()
+                }
+            }
+        }
     }
 
     private fun rows(cursor: Cursor): List<Doc> = buildList {
@@ -245,22 +303,59 @@ class Tree(context: Context, private val tree: Uri) : SyncStore {
         }
     }
 
+    /** No usable answer; [why] is for [trouble]. */
+    private fun silent(why: String): Nothing {
+        silence = why
+        throw StoreException.NoAnswer()
+    }
+
+    private var silence = ""
+
     /** Whatever another app throws becomes one of three reasons. */
-    private inline fun <T> guarded(block: () -> T): T = try {
+    private inline fun <T> guarded(what: String, path: String, block: () -> T): T = try {
         block()
     } catch (e: StoreException) {
         Log.w("Brisa", "sync folder: $e")
+        note(what, path, if (e is StoreException.NoAnswer) silence else "gone")
         throw e
     } catch (e: SecurityException) {
         Log.w("Brisa", "sync folder", e)
-        throw StoreException.Denied()
+        note(what, path, "SecurityException")
+        known.clear()
+        // Cloud apps also refuse what they do not know at the moment.
+        throw if (held()) StoreException.NoAnswer() else StoreException.Denied()
     } catch (e: Exception) {
         Log.w("Brisa", "sync folder", e)
+        note(what, path, e.javaClass.simpleName)
         known.clear()
         throw StoreException.NoAnswer()
     }
 
+    private fun held() = resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }
+
+    /** For a report: no names of folders or accounts, no addresses. */
+    private fun note(what: String, path: String, why: String) {
+        val place = when {
+            path.isEmpty() -> "."
+            '/' in path -> path.substringBefore('/') + "/"
+            path in OWN -> path
+            else -> "*"
+        }
+        val app = tree.authority.orEmpty()
+        val packages = context.packageManager
+        fun version(name: String?) = runCatching { packages.getPackageInfo(name!!, 0).versionName }.getOrNull() ?: "?"
+        val its = runCatching { packages.resolveContentProvider(app, 0)?.packageName }.getOrNull()
+        trouble = "Brisa ${version(context.packageName)}, Android ${Build.VERSION.RELEASE}, $app ${version(its)}, $what $place: $why" +
+            if (held()) "" else ", no permission"
+    }
+
     companion object {
+        private val OWN = setOf("quellen.toml", "einstellungen.toml", "gelesen", "ki", "farben", "konflikte", "Brisa")
+
+        /** What went wrong last, for a report. */
+        @Volatile
+        var trouble: String? = null
+
         private const val ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
         /** The permission outlives the app's end. */
