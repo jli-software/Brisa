@@ -187,7 +187,6 @@ private fun Door(@DrawableRes icon: Int, title: String, about: String, problem: 
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 /** For a report: the reason behind the sentence, to copy. */
 @Composable
 private fun Trouble(model: Model, text: String) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -201,6 +200,7 @@ private fun Trouble(model: Model, text: String) = Column(verticalArrangement = A
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Sync(model: Model, onBack: () -> Unit) = Frame(stringResource(R.string.sync_folder), onBack) {
     val p = palette
