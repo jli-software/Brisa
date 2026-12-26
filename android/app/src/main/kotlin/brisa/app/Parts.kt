@@ -40,9 +40,18 @@ import androidx.compose.ui.unit.dp
 import brisa.core.SignKind
 import brisa.core.Tile
 
-/** The picture of an article; without one its source on a calm ground. */
+/**
+ * The picture of an article; without one its topic on a calm ground, or its
+ * source where no [SourceLine] names it.
+ */
 @Composable
-fun Picture(path: String?, tile: Tile, modifier: Modifier = Modifier, small: Boolean = false) {
+fun Picture(
+    path: String?,
+    tile: Tile,
+    modifier: Modifier = Modifier,
+    small: Boolean = false,
+    source: Boolean = false,
+) {
     val p = palette
     val color = p.categories[tile.categoryColor.toInt()]
     val bitmap = picture(path)
@@ -53,39 +62,57 @@ fun Picture(path: String?, tile: Tile, modifier: Modifier = Modifier, small: Boo
         if (bitmap != null) {
             Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else if (path == null) {
-            Emblem(tile.sourceIcon, tile.initials, color, if (small) 34.dp else 52.dp)
+            if (source) {
+                Emblem(tile.sourceIcon, tile.initials, color, 52.dp)
+            } else {
+                Ph(filled(tile.symbol), null, size = if (small) 30.dp else 44.dp, tint = color)
+            }
         }
     }
 }
 
-/** A source's icon on white, else its initials. */
+/** A source's logo, else its initials. One with gaps stands on white, one without fills the square. */
 @Composable
 fun Emblem(icon: String?, initials: String, color: Color, size: Dp) {
     val bitmap = picture(icon)
     val shape = RoundedCornerShape(size / 4)
     if (bitmap != null) {
+        val edge = when {
+            // Tiny ones (16 or 32 pixels): not blown up over the whole square.
+            bitmap.width < 48 -> size / 5
+            bitmap.hasAlpha -> size / 10
+            else -> 0.dp
+        }
         Image(
             bitmap, null,
-            Modifier.size(size).clip(shape).background(Color.White).padding(size / 8),
+            Modifier.size(size).clip(shape).background(Color.White)
+                .padding(edge),
             contentScale = ContentScale.Fit,
         )
     } else {
         Box(Modifier.size(size).clip(shape).background(color.copy(alpha = .25f)), Alignment.Center) {
-            Text(initials, style = if (size > 40.dp) Type.page else Type.smallStrong, color = color, maxLines = 1)
+            val style = when {
+                size > 40.dp -> Type.page
+                size > 24.dp -> Type.smallStrong
+                else -> Type.tiny
+            }
+            Text(initials, style = style, color = color, maxLines = 1)
         }
     }
 }
 
-/** The category in its color, and what the article is to the user. */
+/** The category with its symbol in its color, and what the article is to the user. */
 @Composable
 fun Label(tile: Tile, modifier: Modifier = Modifier) {
     val p = palette
+    val color = p.categories[tile.categoryColor.toInt()]
     Row(modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Ph(filled(tile.symbol), null, size = 15.dp, tint = color)
         Text(
             tile.category,
             Modifier.weight(1f, fill = false),
             style = Type.smallStrong,
-            color = p.categories[tile.categoryColor.toInt()],
+            color = color,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -103,36 +130,58 @@ fun Label(tile: Tile, modifier: Modifier = Modifier) {
     }
 }
 
-/** Source and age; a dot while it is unread. */
+/** On top of a tile: whose news it is, how old, a dot while it is unread. */
 @Composable
-fun Meta(tile: Tile, modifier: Modifier = Modifier, dot: Boolean = true) {
+fun SourceLine(tile: Tile) {
     val p = palette
-    val source = if (tile.reportedBy.size > 1) {
-        pluralStringResource(R.plurals.sources, tile.reportedBy.size, tile.reportedBy.size)
-    } else {
-        tile.source
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+        Arrangement.spacedBy(9.dp),
+        Alignment.CenterVertically,
+    ) {
+        Emblem(tile.sourceIcon, tile.initials, p.categories[tile.categoryColor.toInt()], 32.dp)
+        Column(Modifier.weight(1f)) {
+            SourceName(tile)
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Age(tile, Modifier.weight(1f, fill = false))
+            }
+        }
     }
+}
+
+@Composable
+private fun SourceName(tile: Tile, modifier: Modifier = Modifier) {
+    val p = palette
+    Text(
+        tile.source,
+        modifier,
+        style = Type.source,
+        color = if (tile.read) p.muted else p.text,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** „3 Quellen · 4 Std.“ and the dot. */
+@Composable
+private fun Age(tile: Tile, modifier: Modifier = Modifier) {
+    val p = palette
+    val many = tile.reportedBy.size
+    val sources = if (many > 1) pluralStringResource(R.plurals.sources, many, many) + " · " else ""
     val state = stringResource(if (tile.read) R.string.read else R.string.unread)
-    Row(modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        Row(Modifier.weight(1f)) {
-            Text(
-                source,
-                Modifier.weight(1f, fill = false),
-                style = Type.small,
-                color = p.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(" · ${tile.age}", style = Type.small, color = p.muted, maxLines = 1)
-        }
-        if (dot) {
-            Box(
-                Modifier.size(8.dp)
-                    .background(if (tile.read) Color.Transparent else p.accent, CircleShape)
-                    .semantics { contentDescription = state },
-            )
-        }
-    }
+    Text(
+        sources + tile.age,
+        modifier,
+        style = Type.small,
+        color = p.muted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Box(
+        Modifier.size(8.dp)
+            .background(if (tile.read) Color.Transparent else p.accent, CircleShape)
+            .semantics { contentDescription = state },
+    )
 }
 
 /** The user's colors on a picture, ringed in white. */
@@ -157,10 +206,14 @@ fun ArticleRow(tile: Tile, onOpen: () -> Unit) {
     val p = palette
     Column(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f).heightIn(min = 76.dp), Arrangement.spacedBy(2.dp)) {
-                Label(tile)
+            Column(Modifier.weight(1f).heightIn(min = 76.dp), Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Emblem(tile.sourceIcon, tile.initials, p.categories[tile.categoryColor.toInt()], 22.dp)
+                    SourceName(tile, Modifier.weight(1f, fill = false))
+                    Age(tile)
+                }
                 Text(tile.fullTitle, style = Type.row, color = if (tile.read) p.muted else p.text)
-                Meta(tile)
+                Label(tile)
             }
             val shape = RoundedCornerShape(12.dp)
             Box(Modifier.size(92.dp, 76.dp).alpha(if (tile.read) .72f else 1f)) {

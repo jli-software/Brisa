@@ -42,7 +42,7 @@ fn answer(net: &Net, url: &str, kind: Kind) -> std::result::Result<Fetched, Stri
         return Err(t!("fetch.no_connection").into());
     }
     let body = match kind {
-        Kind::Image => IMAGE.to_vec(),
+        Kind::Image | Kind::Icon => IMAGE.to_vec(),
         Kind::Page => return Err("HTTP 404".into()),
         _ if url.contains("kaputt") => return Err("HTTP 404".into()),
         _ => feed(url, net.per_feed.load(Ordering::Relaxed)).into_bytes(),

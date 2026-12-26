@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 
+use crate::sources::Symbol;
 use brisa_core::db::{Article, ArticleRow, ImageState};
 use brisa_core::images::Cache;
 use brisa_core::marks::Colors;
 use brisa_core::{ai, ask, html, links, mix, settings::Settings, sources, time};
 
-/// Category colors; the sixth category starts over.
-const CATEGORY_COLORS: usize = 5;
+/// Category colors of the app; the ninth category starts over.
+const CATEGORY_COLORS: usize = 8;
 /// Links listed below the text, as on the desktop.
 const MAX_LINKS: usize = 5;
 
@@ -52,8 +53,9 @@ pub struct Tile {
     /// One sentence by the AI, else the start of the text.
     pub teaser: String,
     pub category: String,
-    /// Which of the five category colors, from 0.
+    /// Which of the eight category colors, from 0.
     pub category_color: u8,
+    pub symbol: Symbol,
     pub sign: Option<Sign>,
     pub source: String,
     /// The source's icon as a file, if it is loaded.
@@ -213,6 +215,7 @@ impl<'a> Tiles<'a> {
                 .unwrap_or_else(|| without_addresses(&row.teaser)),
             category: row.category.clone(),
             category_color: self.colors.of(row.category_id),
+            symbol: sources::symbol(&row.category, self.settings.ai.style(&row.category)).into(),
             sign: mix::sign(row).map(Sign::from),
             source: row.source_title.clone(),
             source_icon: self.icons.get(&row.source_id).cloned(),
@@ -231,7 +234,7 @@ impl<'a> Tiles<'a> {
     }
 }
 
-/// Category id → its color, by position (as on the desktop).
+/// Category id → its color, by position (the first five as on the desktop).
 pub(crate) struct CategoryColors(HashMap<i64, u8>);
 
 impl CategoryColors {
@@ -253,7 +256,7 @@ impl CategoryColors {
 /// The source's icon as a file, if it is loaded.
 pub(crate) fn source_icon(source: &brisa_core::db::Source, images: &Cache) -> Option<String> {
     match (source.icon_state, &source.icon_url) {
-        (ImageState::Ok, Some(url)) => Some(file(images.icon(url))),
+        (ImageState::Ok, Some(url)) => Some(file(images.logo(url))),
         _ => None,
     }
 }

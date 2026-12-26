@@ -460,12 +460,12 @@ pub fn preview_image(page: &str) -> Option<String> {
     og.or(twitter)
 }
 
-/// Icons a page names in its head (`<link rel="icon" …>`), best first:
-/// `apple-touch-icon` (large PNG), then other icons; SVG left out.
+/// Icons a page names in its head (`<link rel="icon" …>`), best first: the
+/// large ones (`apple-touch-icon` before others), then by size; SVG left out.
 pub fn page_icons(page: &str) -> Vec<String> {
     let head_end = page.find("</head").unwrap_or(page.len());
     let head = &page[..head_end];
-    let mut found: Vec<(u8, String)> = Vec::new();
+    let mut found: Vec<(bool, bool, u32, String)> = Vec::new();
     let mut i = 0;
     while let Some(p) = head[i..].find('<') {
         let start = i + p;
@@ -492,17 +492,22 @@ pub fn page_icons(page: &str) -> Vec<String> {
         if kind.contains("svg") || href.to_ascii_lowercase().ends_with(".svg") {
             continue;
         }
-        let rank = if rel.contains("apple-touch-icon") {
-            0
-        } else if rel.split_whitespace().any(|r| r == "icon") {
-            1
-        } else {
+        let apple = rel.contains("apple-touch-icon");
+        if !apple && !rel.split_whitespace().any(|r| r == "icon") {
             continue;
-        };
-        found.push((rank, href));
+        }
+        // „32x32“, „16x16 48x48“; without: what such icons usually have.
+        let side = attribute_of(attrs, "sizes")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .filter_map(|s| s.split_once('x')?.0.parse::<u32>().ok())
+            .max()
+            .unwrap_or(if apple { 180 } else { 32 });
+        found.push((side < crate::images::LOGO_GOOD, !apple, side, href));
     }
-    found.sort_by_key(|(rank, _)| *rank);
-    found.into_iter().map(|(_, h)| h).collect()
+    found.sort_by_key(|(small, other, side, _)| (*small, *other, std::cmp::Reverse(*side)));
+    found.into_iter().map(|(.., href)| href).collect()
 }
 
 /// A tag found by [`elements`]: its name, whether it closes or closes
@@ -971,6 +976,15 @@ mod tests {
             Some("https://o.example/o.jpg?a=1&b=2")
         );
         assert_eq!(page_icons(page), ["/apple.png", "/favicon.ico"]);
+        // Das grösste zuerst; ein kleines apple-touch-icon geht nicht vor.
+        let sizes = r#"<head><link rel="icon" sizes="16x16" href="/16.png">
+            <link rel="icon" sizes="32x32 48x48" href="/48.ico">
+            <link rel="apple-touch-icon" sizes="57x57" href="/57.png">
+            <link rel="icon" sizes="192x192" href="/192.png"></head>"#;
+        assert_eq!(
+            page_icons(sizes),
+            ["/192.png", "/57.png", "/48.ico", "/16.png"]
+        );
         let only_twitter = r#"<head><meta name="twitter:image:src" content="/t.png"></head>"#;
         assert_eq!(preview_image(only_twitter).as_deref(), Some("/t.png"));
         assert_eq!(preview_image("<head><title>x</title></head>"), None);

@@ -514,6 +514,9 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (channel_id, key)
     );
     CREATE INDEX dev_entries_at ON dev_entries(at);",
+    // 17 (0.25.2): the logos are kept in a larger size and found more
+    // often: each source is asked once more.
+    "UPDATE sources SET icon_state = 'pending', icon_checked = NULL;",
 ];
 
 /// Undoes migration 15 (tests that start from an older database).
@@ -919,8 +922,9 @@ pub struct ImageLookup {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconJob {
     pub source_id: i64,
-    /// Where the site lives: the newest article link, else the feed.
-    pub site: String,
+    /// Where the site may live, best first: where most of its newest
+    /// articles are, then the feed itself.
+    pub sites: Vec<String>,
 }
 
 /// Which articles the list shows.
@@ -1571,8 +1575,10 @@ impl Db {
     pub fn icon_jobs(&self, now: i64, retry_after: i64) -> rusqlite::Result<Vec<IconJob>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.url,
-                    (SELECT a.link FROM articles a WHERE a.source_id = s.id AND a.link IS NOT NULL
-                     ORDER BY a.published DESC LIMIT 1)
+                    (SELECT group_concat(link, char(10)) FROM
+                        (SELECT a.link FROM articles a
+                         WHERE a.source_id = s.id AND a.link IS NOT NULL
+                         ORDER BY a.published DESC LIMIT 9))
              FROM sources s
              WHERE s.icon_state = 'pending'
                 OR (s.icon_state IN ('none', 'failed') AND COALESCE(s.icon_checked, 0) < ?1)
@@ -1580,10 +1586,10 @@ impl Db {
         )?;
         stmt.query_map([now - retry_after], |r| {
             let feed: String = r.get(1)?;
-            let link: Option<String> = r.get(2)?;
+            let links: Option<String> = r.get(2)?;
             Ok(IconJob {
                 source_id: r.get(0)?,
-                site: link.unwrap_or(feed),
+                sites: crate::images::icon_sites(&feed, links.as_deref().unwrap_or_default()),
             })
         })?
         .collect()
@@ -2691,7 +2697,8 @@ mod tests {
         assert_eq!(ai.len(), 1);
         assert_eq!(ai[0].language, None);
         assert_eq!(db.month_usage("2026-12").unwrap(), MonthUsage::default());
-        assert_eq!(db.sources().unwrap()[0].icon_state, ImageState::Ok);
+        // Das Logo wird noch einmal gesucht (Schema 17).
+        assert_eq!(db.sources().unwrap()[0].icon_state, ImageState::Pending);
     }
 
     #[test]
@@ -3107,8 +3114,8 @@ mod tests {
         let jobs = db.icon_jobs(now, 86_400).unwrap();
         assert_eq!(jobs.len(), 3);
         // Mit Artikel: die Seite des Artikels, sonst der Feed.
-        assert_eq!(jobs[0].site, "https://example.com/a");
-        assert_eq!(jobs[1].site, "https://zwei.example/feed");
+        assert_eq!(jobs[0].sites[0], "https://example.com");
+        assert_eq!(jobs[1].sites, ["https://zwei.example"]);
         db.set_icon(
             1,
             Some("https://example.com/favicon.ico"),

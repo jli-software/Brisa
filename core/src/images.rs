@@ -33,16 +33,23 @@ pub const JPEG_QUALITY: u8 = 80;
 /// loaded; older ones keep the topic picture (a feed like OpenAI's reaches
 /// back years).
 pub const MAX_AGE: i64 = 30 * 86_400;
-/// Source icons: at most this large.
+/// Source icons in a line of text (desktop): at most this large.
 pub const ICON_SIDE: u32 = 64;
+/// Logos on the cards of the phone, three pixels per point: at most this large.
+pub const LOGO_SIDE: u32 = 192;
+/// Sharp enough for a card; below, Brisa looks for a larger one.
+pub const LOGO_GOOD: u32 = 96;
+/// Most addresses Brisa tries for the logo of one site.
+const LOGO_TRIES: usize = 5;
 /// Most pixels Brisa decodes (against decompression bombs).
 pub const MAX_PIXELS: u64 = 40_000_000;
 /// Longest side Brisa decodes.
 pub const MAX_SIDE: u32 = 12_000;
 /// Smaller article images are icons or emoji, not pictures.
 pub const MIN_SIDE: u32 = 48;
-/// After a failed icon, try again after this many seconds (a week).
-pub const ICON_RETRY: i64 = 7 * 86_400;
+/// After a failed icon, try again after this many seconds (a day: often
+/// the site was only out of reach).
+pub const ICON_RETRY: i64 = 86_400;
 
 /// Work for one [`step`]: how much to do before the interface reloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +248,11 @@ impl Cache {
         self.dir.join(format!("{}-icon", hash(url)))
     }
 
+    /// The same icon, large ([`LOGO_SIDE`]).
+    pub fn logo(&self, url: &str) -> PathBuf {
+        self.dir.join(format!("{}-logo", hash(url)))
+    }
+
     fn has_article_image(&self, url: &str) -> bool {
         self.small(url).is_file() && self.large(url).is_file()
     }
@@ -360,36 +372,69 @@ pub fn ensure_medium(cache: &Cache, url: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Shrinks a source icon and writes it.
+/// Writes the two sizes of a source icon (the large one last: it means both
+/// are there). PNG: JPEG blurs the edges of a logo.
 pub fn store_icon(cache: &Cache, url: &str, image: &DynamicImage) -> Result<(), String> {
-    let icon = if image.width() > ICON_SIDE || image.height() > ICON_SIDE {
-        image.resize(ICON_SIDE, ICON_SIDE, image::imageops::FilterType::Triangle)
-    } else {
-        image.clone()
-    };
-    write_image(&cache.icon(url), &icon)
+    let logo = on_ground(shrink(image, LOGO_SIDE));
+    write_png(&cache.icon(url), &shrink(&logo, ICON_SIDE))?;
+    write_png(&cache.logo(url), &logo)
+}
+
+/// A logo as it can stand on white: a white one with nothing behind it gets
+/// a dark ground, one without any transparency loses its alpha channel (so
+/// the app knows that it fills its square).
+fn on_ground(image: DynamicImage) -> DynamicImage {
+    if !image.color().has_alpha() {
+        return image;
+    }
+    let mut pixels = image.to_rgba8();
+    if pixels.pixels().all(|p| p[3] == 255) {
+        return DynamicImage::ImageRgb8(image.to_rgb8());
+    }
+    let mut seen = pixels.pixels().filter(|p| p[3] > 128).peekable();
+    let white = seen.peek().is_some() && seen.all(|p| p.0[..3].iter().all(|c| *c > 215));
+    if !white {
+        return image;
+    }
+    const GROUND: [u8; 3] = [0x1c, 0x24, 0x2c];
+    for p in pixels.pixels_mut() {
+        let alpha = u32::from(p[3]);
+        for (c, ground) in GROUND.iter().enumerate() {
+            p[c] = ((u32::from(p[c]) * alpha + u32::from(*ground) * (255 - alpha)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(pixels).to_rgb8())
 }
 
 /// JPEG ([`JPEG_QUALITY`]) for opaque images, PNG with transparency. Written to
 /// a temporary file first, so the interface never sees half a file.
 fn write_image(path: &Path, image: &DynamicImage) -> Result<(), String> {
+    if image.color().has_alpha() {
+        return write_png(path, image);
+    }
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
+        .encode_image(&image.to_rgb8())
+        .map_err(|e| crate::t!("image.not_saved", error = e))?;
+    write_file(path, &bytes)
+}
+
+fn write_png(path: &Path, image: &DynamicImage) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .map_err(|e| crate::t!("image.not_saved", error = e))?;
+    write_file(path, &bytes)
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| crate::t!("image.not_saved", error = e);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
     }
-    let mut bytes = Vec::new();
-    if image.color().has_alpha() {
-        image
-            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
-            .map_err(|e| fail(&e))?;
-    } else {
-        let rgb = image.to_rgb8();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
-            .encode_image(&rgb)
-            .map_err(|e| fail(&e))?;
-    }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| fail(&e))?;
+    std::fs::write(&tmp, bytes).map_err(|e| fail(&e))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         fail(&e)
@@ -414,12 +459,19 @@ pub fn step(
 
     // 1. Icons of the sources (few, once).
     let jobs = db.icon_jobs(now, ICON_RETRY).map_err(fail)?;
-    let icons = crate::parallel(&jobs, |job| load_icon(cache, fetch, &job.site));
-    for (job, icon) in jobs.iter().zip(icons) {
-        match icon {
-            Err(e) if crate::fetch::is_offline(&e) => result.offline = true,
+    // Sources of one site share its icon: asked for once.
+    let mut sites: Vec<&[String]> = jobs.iter().map(|job| job.sites.as_slice()).collect();
+    sites.sort_unstable();
+    sites.dedup();
+    let icons = crate::parallel(&sites, |sites| find_icon(cache, fetch, sites));
+    for job in &jobs {
+        let at = sites
+            .binary_search(&job.sites.as_slice())
+            .expect("every job's sites are in the list");
+        match &icons[at] {
+            Err(e) if crate::fetch::is_offline(e) => result.offline = true,
             Ok(url) => {
-                db.set_icon(job.source_id, Some(&url), ImageState::Ok, now)
+                db.set_icon(job.source_id, Some(url), ImageState::Ok, now)
                     .map_err(fail)?;
                 result.icons += 1;
             }
@@ -491,49 +543,144 @@ pub fn step(
     Ok(result)
 }
 
-/// Finds and stores the icon of the site at `site`: the icons its home
-/// page names (`apple-touch-icon` first), else `/favicon.ico`.
-fn load_icon(cache: &Cache, fetch: &FetchFn, site: &str) -> Result<String, String> {
-    let origin = url::Url::parse(site)
-        .ok()
-        .map(|u| u.origin().ascii_serialization())
-        .filter(|o| o.starts_with("http"))
-        .ok_or_else(|| crate::t!("image.no_web_address").to_string())?;
-    let home = format!("{origin}/");
-    let mut candidates: Vec<String> = match fetch(&home, Kind::Page) {
-        Ok(page) => html::page_icons(&String::from_utf8_lossy(&page.body))
-            .into_iter()
-            .filter_map(|href| resolve(&href, &home))
-            .collect(),
-        Err(e) if crate::fetch::is_offline(&e) => return Err(e),
-        Err(_) => Vec::new(),
+/// Services that only deliver the feeds of others: their icon is not the
+/// logo of the source.
+const FEED_SERVICES: [&str; 5] = [
+    "feedburner.com",
+    "feedproxy.google.com",
+    "feedblitz.com",
+    "feedpress.me",
+    "rss.app",
+];
+
+/// Where the logo of a source may be (origins, best first): the site most of
+/// its newest articles are on (`links`, one per line), then the feed's own.
+/// Articles all over the web (a link collection) say nothing about it.
+pub fn icon_sites(feed: &str, links: &str) -> Vec<String> {
+    // The site itself, not the server of its feeds (`feed.zeitung.example`).
+    let without_feed = |origin: String| {
+        let (scheme, host) = origin.split_once("://")?;
+        let rest = ["feed.", "feeds.", "rss."]
+            .iter()
+            .find_map(|p| host.strip_prefix(p))
+            .filter(|rest| rest.contains('.'))?;
+        Some(format!("{scheme}://{rest}"))
     };
-    candidates.push(format!("{origin}/favicon.ico"));
-    candidates.dedup();
-    let mut last = String::from(crate::t!("image.no_icon"));
-    for url in candidates.into_iter().take(3) {
-        if cache.icon(&url).is_file() {
-            return Ok(url);
+    let origin = |address: &str| {
+        let url = url::Url::parse(address.trim()).ok()?;
+        let host = url.host_str()?;
+        let service = FEED_SERVICES.iter().any(|s| {
+            host.strip_suffix(s)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        });
+        let web = matches!(url.scheme(), "http" | "https");
+        (web && !service).then(|| url.origin().ascii_serialization())
+    };
+    let articles: Vec<String> = links.lines().filter_map(origin).collect();
+    let count = |site: &String| articles.iter().filter(|a| *a == site).count();
+    let most = articles
+        .iter()
+        .find(|site| count(site) * 2 > articles.len())
+        .cloned();
+    let mut sites = Vec::new();
+    for site in most.into_iter().chain(origin(feed)) {
+        for site in without_feed(site.clone()).into_iter().chain([site]) {
+            if !sites.contains(&site) {
+                sites.push(site);
+            }
         }
-        let outcome = fetch(&url, Kind::Image)
-            .or_else(|e| {
-                // Many servers send favicons as `image/x-icon` – fine – or
-                // with no or a wrong type: accept those only for `.ico`.
-                if url.ends_with(".ico") && crate::fetch::is_not_raster(&e) {
-                    Ok(crate::fetch::Fetched::default())
-                } else {
-                    Err(e)
+    }
+    sites
+}
+
+/// An icon as it was loaded: its shorter side, address and picture.
+type Found = (u32, String, DynamicImage);
+
+/// Loads the icon at `url`. A picture of a single color is none (tkp.at has
+/// a white square under the usual address).
+fn load_icon(fetch: &FetchFn, url: String) -> Result<Found, String> {
+    let image = decode(&fetch(&url, Kind::Icon)?.body, true)?;
+    let small = image.thumbnail_exact(16, 16).to_rgba8();
+    let first = *small.get_pixel(0, 0);
+    let blank = small
+        .pixels()
+        .all(|p| (0..4).all(|c| p[c].abs_diff(first[c]) < 8));
+    if blank {
+        return Err(crate::t!("image.no_icon").into());
+    }
+    Ok((image.width().min(image.height()), url, image))
+}
+
+/// Finds and stores the icon of a source: the one Brisa knows for a site that
+/// offers only a tiny one ([`crate::directory::logo`]), else a sharp one from
+/// the first of its `sites` that has one, else the largest of all.
+fn find_icon(cache: &Cache, fetch: &FetchFn, sites: &[String]) -> Result<String, String> {
+    let mut best: Option<Found> = None;
+    let mut last = String::from(crate::t!("image.no_web_address"));
+    let known = sites.iter().find_map(|site| {
+        let host = site.split_once("://")?.1;
+        crate::directory::logo(host.split(':').next()?)
+    });
+    let known = known.map(|url| load_icon(fetch, url.to_string()));
+    let looked = sites.iter().map(|site| site_icon(fetch, site));
+    for found in known.into_iter().chain(looked) {
+        match found {
+            Ok(found) => {
+                if best.as_ref().is_none_or(|(side, ..)| found.0 > *side) {
+                    best = Some(found);
                 }
-            })
-            .and_then(|f| decode(&f.body, true))
-            .and_then(|img| store_icon(cache, &url, &img));
-        match outcome {
-            Ok(()) => return Ok(url),
-            Err(e) if crate::fetch::is_offline(&e) => return Err(e),
+                if best.as_ref().is_some_and(|(side, ..)| *side >= LOGO_GOOD) {
+                    break;
+                }
+            }
+            Err(e) if crate::fetch::is_offline(&e) && best.is_none() => return Err(e),
             Err(e) => last = e,
         }
     }
-    Err(last)
+    let (_, url, image) = best.ok_or(last)?;
+    store_icon(cache, &url, &image)?;
+    Ok(url)
+}
+
+/// The icon of the site at `origin`: those its home page names, then the
+/// usual addresses. The first sharp one, else the largest.
+fn site_icon(fetch: &FetchFn, origin: &str) -> Result<Found, String> {
+    let home = format!("{origin}/");
+    let mut candidates: Vec<String> = match fetch(&home, Kind::Page) {
+        Ok(page) => {
+            let base = page.final_url.as_deref().unwrap_or(&home);
+            html::page_icons(&String::from_utf8_lossy(&page.body))
+                .into_iter()
+                .filter_map(|href| resolve(&href, base))
+                .take(LOGO_TRIES - 2)
+                .collect()
+        }
+        Err(e) if crate::fetch::is_offline(&e) => return Err(e),
+        Err(_) => Vec::new(),
+    };
+    for usual in ["apple-touch-icon.png", "favicon.ico"] {
+        candidates.push(format!("{home}{usual}"));
+    }
+    let mut tried = HashSet::new();
+    candidates.retain(|url| tried.insert(url.clone()));
+    let mut best: Option<Found> = None;
+    let mut last = String::from(crate::t!("image.no_icon"));
+    for url in candidates {
+        match load_icon(fetch, url) {
+            Ok(found) => {
+                let side = found.0;
+                if best.as_ref().is_none_or(|(s, ..)| side > *s) {
+                    best = Some(found);
+                }
+                if side >= LOGO_GOOD {
+                    break;
+                }
+            }
+            Err(e) if crate::fetch::is_offline(&e) && best.is_none() => return Err(e),
+            Err(e) => last = e,
+        }
+    }
+    best.ok_or(last)
 }
 
 #[cfg(test)]
@@ -677,11 +824,144 @@ mod tests {
         store_icon(&cache, "https://a.example/favicon.ico", &tiny).unwrap();
         assert_eq!(
             cache.prune(&[url.to_string()]),
-            4,
-            "Icon und das grosse Bild"
+            5,
+            "Icon in zwei Grössen und das grosse Bild"
         );
         assert!(cache.small(url).is_file());
         assert!(!cache.icon("https://a.example/favicon.ico").is_file());
+        assert!(!cache.logo("https://a.example/favicon.ico").is_file());
+    }
+
+    #[test]
+    fn wo_das_logo_wohnt() {
+        let sites = |feed: &str, links: &[&str]| icon_sites(feed, &links.join("\n"));
+        // Der Feed liegt bei einem Dienst: nur die Seite der Artikel zählt.
+        assert_eq!(
+            sites(
+                "https://feeds.feedburner.com/x",
+                &["https://zeitung.example/a?b=1"]
+            ),
+            ["https://zeitung.example"]
+        );
+        // Eine Linksammlung: ihr eigenes Logo, nicht das eines Artikels.
+        assert_eq!(
+            sites(
+                "https://sammlung.example/rss",
+                &[
+                    "https://a.example/1",
+                    "https://b.example/2",
+                    "https://c.example/3"
+                ]
+            ),
+            ["https://sammlung.example"]
+        );
+        assert_eq!(
+            sites(
+                "https://rss.zeitung.example/f",
+                &[
+                    "https://zeitung.example/1",
+                    "https://werbung.example/2",
+                    "https://zeitung.example/3"
+                ]
+            ),
+            ["https://zeitung.example", "https://rss.zeitung.example"]
+        );
+        // Auch die Artikel liegen auf dem Server der Feeds.
+        assert_eq!(
+            sites(
+                "https://feed.zeitung.example/f",
+                &["https://feed.zeitung.example/1"]
+            ),
+            ["https://zeitung.example", "https://feed.zeitung.example"]
+        );
+        assert_eq!(
+            sites("https://zeitung.example/f", &["https://zeitung.example/1"]),
+            ["https://zeitung.example"]
+        );
+        assert!(sites("https://notfeedburner.com/f", &[]).len() == 1);
+        assert!(sites("keine adresse", &[]).is_empty());
+    }
+
+    #[test]
+    fn das_schaerfste_logo_gewinnt() {
+        let picture = |side: u32, ink: u8| {
+            let mut bytes = Vec::new();
+            DynamicImage::ImageLuma8(image::GrayImage::from_fn(side, side, |x, _| {
+                image::Luma([if x < side / 2 { ink } else { 255 }])
+            }))
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+            Ok(Fetched {
+                // Viele Server kennen den Typ nicht.
+                content_type: Some("text/plain".into()),
+                body: bytes,
+                ..Default::default()
+            })
+        };
+        let png = |side: u32| picture(side, 0);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::in_data_dir(dir.path());
+        let find = |fetch: &FetchFn, sites: &[&str]| {
+            let sites: Vec<String> = sites.iter().map(|s| s.to_string()).collect();
+            find_icon(&cache, fetch, &sites)
+        };
+        // Die Startseite ist gesperrt, das kleine Favicon da, das grosse
+        // unter der üblichen Adresse.
+        let locked = |url: &str, _: Kind| match url {
+            "https://a.example/favicon.ico" => png(16),
+            "https://a.example/apple-touch-icon.png" => png(300),
+            _ => Err("HTTP 403".into()),
+        };
+        let url = find(&locked, &["https://a.example"]).unwrap();
+        assert_eq!(url, "https://a.example/apple-touch-icon.png");
+        let side = |path: PathBuf| decode(&std::fs::read(path).unwrap(), true).unwrap().width();
+        assert_eq!((side(cache.logo(&url)), side(cache.icon(&url))), (192, 64));
+        // Nur ein kleines: besser als keines; die zweite Seite hat ein
+        // grösseres.
+        let small = |url: &str, _: Kind| match url {
+            "https://a.example/favicon.ico" => png(16),
+            "https://b.example/favicon.ico" => png(48),
+            _ => Err("HTTP 404".into()),
+        };
+        assert_eq!(
+            find(&small, &["https://a.example"]).unwrap(),
+            "https://a.example/favicon.ico"
+        );
+        assert_eq!(
+            find(&small, &["https://a.example", "https://b.example"]).unwrap(),
+            "https://b.example/favicon.ico"
+        );
+        // Ein leeres weisses Bild ist kein Logo.
+        let empty = |url: &str, _: Kind| match url {
+            "https://a.example/apple-touch-icon.png" => picture(180, 255),
+            "https://a.example/favicon.ico" => png(32),
+            _ => Err("HTTP 404".into()),
+        };
+        assert_eq!(
+            find(&empty, &["https://a.example"]).unwrap(),
+            "https://a.example/favicon.ico"
+        );
+        assert!(find(&small, &["https://c.example"]).is_err());
+        assert!(find(&small, &[]).is_err());
+    }
+
+    #[test]
+    fn weisses_logo_bekommt_einen_grund() {
+        use image::{Rgba, RgbaImage};
+        let logo = |ink: [u8; 3]| {
+            on_ground(DynamicImage::ImageRgba8(RgbaImage::from_fn(
+                8,
+                8,
+                |x, _| Rgba([ink[0], ink[1], ink[2], if x < 4 { 255 } else { 0 }]),
+            )))
+        };
+        let white = logo([255; 3]);
+        assert!(!white.color().has_alpha());
+        assert_eq!(white.to_rgb8().get_pixel(0, 0).0, [255; 3]);
+        assert_eq!(white.to_rgb8().get_pixel(7, 0).0, [0x1c, 0x24, 0x2c]);
+        assert!(logo([200, 0, 0]).color().has_alpha(), "bleibt, wie es ist");
+        let full = DynamicImage::ImageRgba8(RgbaImage::from_pixel(8, 8, Rgba([9, 9, 9, 255])));
+        assert!(!on_ground(full).color().has_alpha());
     }
 
     /// Fake network: pages and images from `testdaten/`.
@@ -700,7 +980,7 @@ mod tests {
             (Kind::Image, "https://news.example/bilder/vorschau.jpg") => {
                 file("bild.jpg", "image/jpeg")
             }
-            (Kind::Image, "https://news.example/apple-touch-icon.png") => {
+            (Kind::Icon, "https://news.example/apple-touch-icon.png") => {
                 file("bild.png", "image/png")
             }
             (Kind::Image, "https://feed.example/bild.webp") => file("bild.webp", "image/webp"),

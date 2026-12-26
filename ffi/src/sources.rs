@@ -10,7 +10,7 @@ pub struct Category {
     pub id: i64,
     pub name: String,
     pub unread: u32,
-    /// Which of the five category colors, from 0.
+    /// Which of the eight category colors, from 0.
     pub color: u8,
     pub symbol: Symbol,
 }

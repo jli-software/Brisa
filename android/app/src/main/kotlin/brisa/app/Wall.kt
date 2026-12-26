@@ -79,7 +79,10 @@ fun lines(tiles: List<Tile>, columns: Int): List<Line> = buildList {
 }
 
 @DrawableRes
-fun symbol(category: Category): Int = when (category.symbol) {
+fun symbol(category: Category): Int = icon(category.symbol)
+
+@DrawableRes
+fun icon(symbol: Symbol): Int = when (symbol) {
     Symbol.AI -> R.drawable.ph_robot
     Symbol.SECURITY -> R.drawable.ph_shield_check
     Symbol.MICROSOFT -> R.drawable.ph_windows_logo
@@ -88,6 +91,19 @@ fun symbol(category: Category): Int = when (category.symbol) {
     Symbol.SCIENCE -> R.drawable.ph_flask
     Symbol.NEWS -> R.drawable.ph_newspaper
     Symbol.OTHER -> R.drawable.ph_hash
+}
+
+/** The same filled: small beside a text, or large in place of a picture. */
+@DrawableRes
+fun filled(symbol: Symbol): Int = when (symbol) {
+    Symbol.AI -> R.drawable.ph_robot_fill
+    Symbol.SECURITY -> R.drawable.ph_shield_check_fill
+    Symbol.MICROSOFT -> R.drawable.ph_windows_logo_fill
+    Symbol.TECH -> R.drawable.ph_cpu_fill
+    Symbol.CODE -> R.drawable.ph_code_fill
+    Symbol.SCIENCE -> R.drawable.ph_flask_fill
+    Symbol.NEWS -> R.drawable.ph_newspaper_fill
+    Symbol.OTHER -> R.drawable.ph_hash_fill
 }
 
 /** „Start“ with its rooms, and „Dringend“. */
@@ -282,18 +298,21 @@ private fun BigTile(tile: Tile, wide: Boolean, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Meta(tile)
         }
     }
     if (wide) {
         // Lying: picture and text side by side, or it would fill the screen.
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).tile(tile, onClick)) {
             TilePicture(tile, Modifier.weight(1f).heightIn(min = 200.dp).fillMaxHeight())
-            text(Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                SourceLine(tile)
+                text(Modifier)
+            }
         }
     } else {
         Column(Modifier.fillMaxWidth().tile(tile, onClick)) {
-            TilePicture(tile, Modifier.fillMaxWidth().aspectRatio(16f / 10))
+            SourceLine(tile)
+            TilePicture(tile, Modifier.fillMaxWidth().aspectRatio(2f))
             text(Modifier)
         }
     }
@@ -303,11 +322,11 @@ private fun BigTile(tile: Tile, wide: Boolean, onClick: () -> Unit) {
 private fun SmallTile(tile: Tile, modifier: Modifier, onClick: () -> Unit) {
     val p = palette
     Column(modifier.tile(tile, onClick)) {
-        TilePicture(tile, Modifier.fillMaxWidth().aspectRatio(4f / 3))
+        SourceLine(tile)
+        TilePicture(tile, Modifier.fillMaxWidth().aspectRatio(16f / 10))
         Column(Modifier.weight(1f).padding(12.dp, 10.dp, 12.dp, 12.dp), Arrangement.spacedBy(4.dp)) {
             Label(tile)
             Text(tile.title, Modifier.weight(1f), style = Type.tile, color = if (tile.read) p.muted else p.text)
-            Meta(tile)
         }
     }
 }

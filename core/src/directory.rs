@@ -38,34 +38,58 @@ pub struct Site {
     pub login: Vec<String>,
 }
 
+/// The logo of a site whose own icon is tiny or out of Brisa's reach.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Logo {
+    /// As in [`Site::hosts`].
+    hosts: Vec<String>,
+    url: String,
+}
+
 #[derive(Deserialize)]
 struct File {
     site: Vec<Site>,
+    #[serde(default)]
+    logo: Vec<Logo>,
+}
+
+fn file() -> &'static File {
+    static FILE: OnceLock<File> = OnceLock::new();
+    FILE.get_or_init(|| {
+        toml::from_str(include_str!("directory.toml")).expect("directory.toml is valid")
+    })
 }
 
 /// All known sites.
 pub fn sites() -> &'static [Site] {
-    static SITES: OnceLock<Vec<Site>> = OnceLock::new();
-    SITES.get_or_init(|| {
-        toml::from_str::<File>(include_str!("directory.toml"))
-            .expect("directory.toml is valid")
-            .site
-    })
+    &file().site
+}
+
+/// The address of the known logo for `host` (subdomains count too).
+pub fn logo(host: &str) -> Option<&'static str> {
+    let entries = file().logo.iter().map(|l| (&l.hosts, l));
+    longest(host, entries).map(|l| l.url.as_str())
 }
 
 /// The known site for `host` (`www.` and other subdomains of a known host
 /// count too).
 pub fn lookup(host: &str) -> Option<&'static Site> {
+    longest(host, sites().iter().map(|s| (&s.hosts, s)))
+}
+
+fn longest<'a, T>(host: &str, entries: impl Iterator<Item = (&'a Vec<String>, T)>) -> Option<T>
+where
+    T: Copy,
+{
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     // The longest matching host wins (msrc.microsoft.com before microsoft.com
     // would not matter here, but keep it exact).
-    sites()
-        .iter()
-        .flat_map(|s| s.hosts.iter().map(move |h| (h, s)))
+    entries
+        .flat_map(|(hosts, entry)| hosts.iter().map(move |h| (h, entry)))
         .filter(|(h, _)| host == h.as_str() || host.ends_with(&format!(".{h}")))
         .max_by_key(|(h, _)| h.len())
-        .map(|(_, s)| s)
+        .map(|(_, entry)| entry)
 }
 
 /// The directory's group of a feed URL, if it lists it.
@@ -101,6 +125,16 @@ mod tests {
                 assert!(crate::links::safe_link(&feed.url).is_some(), "{}", feed.url);
             }
         }
+        for logo in &file().logo {
+            assert!(!logo.hosts.is_empty(), "{}", logo.url);
+            for host in &logo.hosts {
+                assert!(!host.starts_with("www."), "{host}");
+                assert_eq!(super::logo(host), Some(logo.url.as_str()));
+            }
+            assert!(logo.url.starts_with("https://"), "{}", logo.url);
+            assert!(crate::links::safe_link(&logo.url).is_some(), "{}", logo.url);
+        }
+        assert_eq!(super::logo("example.com"), None);
         // Keine Adresse doppelt.
         let mut urls: Vec<&str> = sites
             .iter()

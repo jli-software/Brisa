@@ -174,8 +174,8 @@ private fun Article(model: Model, tile: Tile) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             // The wall's picture at once, the large one when it is there.
             Box(Modifier.fillMaxWidth().height(high)) {
-                Picture(tile.image, tile, Modifier.fillMaxSize())
-                if (reader?.image != null) Picture(reader.image, tile, Modifier.fillMaxSize())
+                Picture(tile.image, tile, Modifier.fillMaxSize(), source = true)
+                if (reader?.image != null) Picture(reader.image, tile, Modifier.fillMaxSize(), source = true)
             }
             SelectionContainer {
                 Column(Modifier.padding(20.dp, 16.dp, 20.dp, 30.dp), Arrangement.spacedBy(11.dp)) {

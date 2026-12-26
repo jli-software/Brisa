@@ -25,6 +25,8 @@ val verifierVersion: String =
 val phosphor = listOf(
     "house", "house-fill", "siren", "siren-fill", "palette", "magnifying-glass",
     "coffee", "robot", "shield-check", "windows-logo", "cpu", "code", "flask", "newspaper", "hash",
+    "robot-fill", "shield-check-fill", "windows-logo-fill", "cpu-fill", "code-fill", "flask-fill", "newspaper-fill",
+    "hash-fill",
     "star-fill", "gear-six", "check", "x", "caret-left", "caret-right", "link", "arrow-square-out",
     "arrow-left", "plus", "trash", "file-arrow-up", "rss", "folder", "arrows-clockwise",
 )

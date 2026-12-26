@@ -44,6 +44,10 @@ pub enum Kind {
     Page,
     /// An image: `Content-Type: image/*` without SVG, at most [`MAX_BYTES`].
     Image,
+    /// The logo of a site, at most [`MAX_BYTES`]. Servers send icons under
+    /// any type (`text/plain`, none at all), so only a page or an SVG is
+    /// refused here; what it really is shows when it is decoded.
+    Icon,
     /// A whole page, feed or API answer of GitHub (stage 24): HTML, Atom
     /// or JSON, at most [`MAX_BYTES`], never conditional, only from
     /// `github.com` and `api.github.com`.
@@ -102,17 +106,6 @@ pub fn is_offline(error: &str) -> bool {
         .any(|l| error == text_in(l, "fetch.timeout") || error == text_in(l, "fetch.no_connection"))
 }
 
-/// The error of [`check_type`] for an image that is none (favicons are
-/// often sent like that).
-pub fn is_not_raster(error: &str) -> bool {
-    use crate::i18n::{Lang, text_in};
-    Lang::ALL.into_iter().any(|l| {
-        let template = text_in(l, "fetch.not_raster");
-        let prefix = template.split('{').next().unwrap_or(template);
-        !prefix.is_empty() && error.starts_with(prefix)
-    })
-}
-
 /// ETag and Last-Modified of a feed's last answer.
 type Validators = (Option<String>, Option<String>);
 
@@ -165,7 +158,12 @@ impl Fetcher {
         }
         if matches!(
             kind,
-            Kind::Candidate | Kind::Page | Kind::Image | Kind::Status | Kind::Changelog
+            Kind::Candidate
+                | Kind::Page
+                | Kind::Image
+                | Kind::Icon
+                | Kind::Status
+                | Kind::Changelog
         ) && crate::links::is_local(url)
         {
             return Err(crate::t!("fetch.local").into());
@@ -193,6 +191,10 @@ impl Fetcher {
             ),
             Kind::Image => (
                 "image/webp, image/jpeg, image/png, image/gif;q=0.9",
+                IMAGE_TIMEOUT,
+            ),
+            Kind::Icon => (
+                "image/png, image/webp, image/x-icon, image/*;q=0.8, */*;q=0.5",
                 IMAGE_TIMEOUT,
             ),
             Kind::Changelog => (
@@ -311,6 +313,7 @@ impl Fetcher {
             | Kind::Check
             | Kind::Candidate
             | Kind::Image
+            | Kind::Icon
             | Kind::Github
             | Kind::Status => {
                 if response.content_length().is_some_and(|n| n > MAX_BYTES) {
@@ -399,7 +402,8 @@ pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> 
         }
         Kind::Github => Err(crate::t!("fetch.not_html", kind = ct)),
         Kind::Image if ct.starts_with("image/") && !ct.contains("svg") => Ok(()),
-        Kind::Image => Err(crate::t!(
+        Kind::Icon if !ct.contains("svg") && !ct.contains("html") => Ok(()),
+        Kind::Image | Kind::Icon => Err(crate::t!(
             "fetch.not_raster",
             kind = if ct.is_empty() {
                 crate::t!("fetch.no_type")
@@ -546,6 +550,11 @@ mod tests {
         assert!(check_type(Kind::Image, Some("image/svg+xml")).is_err());
         assert!(check_type(Kind::Image, Some("text/html; charset=utf-8")).is_err());
         assert!(check_type(Kind::Image, None).is_err());
+        // Icons kommen mit jedem Typ, nur nicht als Seite oder SVG.
+        assert!(check_type(Kind::Icon, Some("text/plain")).is_ok());
+        assert!(check_type(Kind::Icon, None).is_ok());
+        assert!(check_type(Kind::Icon, Some("text/html")).is_err());
+        assert!(check_type(Kind::Icon, Some("image/svg+xml")).is_err());
         assert!(check_type(Kind::Page, Some("text/html; charset=utf-8")).is_ok());
         assert!(check_type(Kind::Page, Some("application/pdf")).is_err());
         assert!(check_type(Kind::Feed, Some("text/plain")).is_ok());
@@ -611,7 +620,13 @@ mod tests {
     fn lokal_nur_fuer_eigene_adressen() {
         let fetcher = Fetcher::new().unwrap();
         // Ohne Netz: wird vor dem Abruf abgelehnt.
-        for kind in [Kind::Candidate, Kind::Page, Kind::Image, Kind::Status] {
+        for kind in [
+            Kind::Candidate,
+            Kind::Page,
+            Kind::Image,
+            Kind::Icon,
+            Kind::Status,
+        ] {
             let err = fetcher.fetch("http://127.0.0.1:9/x", kind).unwrap_err();
             assert!(err.contains("lokalen Netz"), "{kind:?}: {err}");
         }

@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "brisa"
-version = "0.25.1"
+version = "0.25.2"
 dependencies = [
  "anyhow",
  "brisa-core",
@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "brisa-core"
-version = "0.25.1"
+version = "0.25.2"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "brisa-ffi"
-version = "0.25.1"
+version = "0.25.2"
 dependencies = [
  "brisa-core",
  "chrono",

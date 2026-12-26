@@ -71,7 +71,7 @@ fn image_fetch() -> FetchFn {
             ok(testdaten("bild.png"), "image/png")
         }
         (Kind::Page, "https://atom.example/") => ok(testdaten("artikel.html"), "text/html"),
-        (Kind::Image, "https://atom.example/apple-touch-icon.png") => {
+        (Kind::Icon, "https://atom.example/apple-touch-icon.png") => {
             ok(testdaten("bild.png"), "image/png")
         }
         _ => Err("HTTP 404".into()),

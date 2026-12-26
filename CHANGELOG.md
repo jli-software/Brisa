@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.25.2 – 2026-12-26
+
+- **Android, whose news is it:** each tile starts with the logo and the name
+  of its source, above the picture; the age and the dot for unread stand
+  below the name. The same line leads each row in „Farben“ and „Suche“.
+- **What it is about:** the category carries its symbol, and there are eight
+  category colors instead of five, so the sixth category no longer looks like
+  the first. A tile without a picture shows the symbol of its category.
+- **Logos of the sources**, on the phone and the desktop: Brisa takes the
+  sharpest one a site offers instead of the first, also those a server sends
+  under a wrong type (these were always lost). For a feed that comes from
+  another service or links all over the web it asks the right site. White
+  logos get a dark ground. Each source is asked once more after the update;
+  one without a logo again every day instead of every week.
+
 ## 0.25.1 – 2026-12-25
 
 - **Android, sync folder in kDrive:** „Der Sync-Ordner ist nicht mehr da“

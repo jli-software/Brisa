@@ -43,7 +43,7 @@ class Palette(
     val danger: Color,
     val onDanger: Color,
     val warning: Color,
-    /** In the order of the categories. */
+    /** In the order of the categories; the first five as on the desktop. */
     val categories: List<Color>,
     /** The user's colors, red to blue. */
     val marks: List<Color>,
@@ -63,7 +63,7 @@ private val Dark = Palette(
     danger = Color(0xffe5736b),
     onDanger = Color(0xff2a0f0c),
     warning = Color(0xffe3b45e),
-    categories = listOf(0xffe08a5f, 0xff5ea4e3, 0xffa98be6, 0xff6cc09b, 0xffd98cb6).map { Color(it) },
+    categories = listOf(0xffe08a5f, 0xff5ea4e3, 0xffa98be6, 0xff6cc09b, 0xffd98cb6, 0xffb5c26a, 0xff9db4cf, 0xffc9ab90).map { Color(it) },
     marks = listOf(0xffef6461, 0xfff0a04b, 0xffe6cb45, 0xff5dc48a, 0xff5b9cf0).map { Color(it) },
 )
 
@@ -81,7 +81,7 @@ private val Light = Palette(
     danger = Color(0xffc23b2e),
     onDanger = Color(0xffffffff),
     warning = Color(0xff8f5600),
-    categories = listOf(0xffb0521e, 0xff2b70bd, 0xff7552c4, 0xff1f7a54, 0xffb0467f).map { Color(it) },
+    categories = listOf(0xffb0521e, 0xff2b70bd, 0xff7552c4, 0xff1f7a54, 0xffb0467f, 0xff66730f, 0xff4d6a8a, 0xff7d6048).map { Color(it) },
     marks = listOf(0xffd63c35, 0xffd9791a, 0xffc9a50a, 0xff25965a, 0xff2f74d0).map { Color(it) },
 )
 
@@ -109,8 +109,10 @@ object Type {
         fontWeight = FontWeight(weight),
     )
 
+    val tiny = style(10, 1.2f, 600)
     val small = style(13, 1.4f)
     val smallStrong = style(13, 1.4f, 600)
+    val source = style(15, 1.25f, 600)
     val chip = style(15, 1.3f, 500)
     val button = style(15, 1.3f, 600)
     val body = style(16, 1.5f)
