@@ -59,3 +59,27 @@ feeds = [
   { url = "https://devblogs.microsoft.com/feed/", group = "tech" },
 ]
 login = ["Microsoft 365 Service Health", "Microsoft 365 Message Center"]
+
+# Logos of sites whose own icon is tiny or hidden on a page of its own: a
+# picture of the logo on the site's own servers, about square, 96 pixels or
+# more. If one goes, Brisa looks on the site as for any other.
+
+[[logo]]
+hosts = ["cisco.com"]
+url = "https://blogs.cisco.com/gcs/ciscoblogs/1/2024/09/cropped-Cisco-logo-thumb-sky-blue-300x300.jpg"
+
+[[logo]]
+hosts = ["debian.org"]
+url = "https://www.debian.org/logos/openlogo-nd-100.png"
+
+[[logo]]
+hosts = ["fortinet.com", "fortiguard.com"]
+url = "https://www.fortinet.com/content/dam/fortinet/images/favicon/android-chrome-512x512.png"
+
+[[logo]]
+hosts = ["ivanti.com"]
+url = "https://static.ivanti.com/sites/marketing/media/images/icons/ivanti-favicon-152.png"
+
+[[logo]]
+hosts = ["oracle.com"]
+url = "https://www.oracle.com/asset/web/favicons/favicon-192.png"
