@@ -478,7 +478,7 @@ fn bilder_kommen_nach_sonst_themenbild(cx: &mut TestAppContext) {
     let cached = std::fs::read_dir(dir.path().join("bilder"))
         .unwrap()
         .count();
-    assert_eq!(cached, 4, "klein, mittel, gross, Icon");
+    assert_eq!(cached, 5, "klein, mittel, gross, Icon in zwei Grössen");
 
     // Lesebereich mit Bild, Abzeichen und Lesezeit.
     click(cx, "article-1");
