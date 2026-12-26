@@ -509,7 +509,7 @@ fn bilder_kommen_nach_sonst_themenbild(cx: &mut TestAppContext) {
     let cached_again = std::fs::read_dir(dir.path().join("bilder"))
         .unwrap()
         .count();
-    assert_eq!(cached_again, 4);
+    assert_eq!(cached_again, cached);
 }
 
 #[gpui_kit::test]

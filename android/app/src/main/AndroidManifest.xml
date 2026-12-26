@@ -3,12 +3,15 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- largeHeap: Android reads the revocation list of a certificate whole;
+         one of DigiCert's has 9.6 MB and needs more than the usual 192. -->
     <application
         android:name="brisa.app.App"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:theme="@style/Brisa">
         <activity
             android:name="brisa.app.MainActivity"

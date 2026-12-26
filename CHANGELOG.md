@@ -4,7 +4,8 @@
 
 - **Android, whose news is it:** each tile starts with the logo and the name
   of its source, above the picture; the age and the dot for unread stand
-  below the name. The same line leads each row in „Farben“ and „Suche“.
+  below the name. The same line leads each row in „Farben“ and „Suche“, and
+  the open card shows the logo, too.
 - **What it is about:** the category carries its symbol, and there are eight
   category colors instead of five, so the sixth category no longer looks like
   the first. A tile without a picture shows the symbol of its category.
@@ -14,6 +15,10 @@
   another service or links all over the web it asks the right site. White
   logos get a dark ground. Each source is asked once more after the update;
   one without a logo again every day instead of every week.
+- **Pictures that stopped coming:** one site that did not answer held up the
+  pictures of all others. Now only that site waits.
+- **Android:** a site whose certificate comes with a very long revocation list
+  (Fortinet) could end the app; it now has the memory for it.
 
 ## 0.25.1 – 2026-12-25
 

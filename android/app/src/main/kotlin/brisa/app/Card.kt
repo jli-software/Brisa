@@ -187,7 +187,16 @@ private fun Article(model: Model, tile: Tile) {
                         color = p.text,
                     )
                     val minutes = reader?.let { " · " + stringResource(R.string.minutes, it.minutes.toInt()) }
-                    Text("${tile.source} · ${tile.age}${minutes.orEmpty()}", style = Type.small, color = p.muted)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Emblem(tile.sourceIcon, tile.initials, p.categories[tile.categoryColor.toInt()], 32.dp)
+                        Column {
+                            Text(tile.source, style = Type.source, color = p.text)
+                            Text("${tile.age}${minutes.orEmpty()}", style = Type.small, color = p.muted)
+                        }
+                    }
                     if (reader != null) Body(reader) { open(context, model, it) }
                 }
             }

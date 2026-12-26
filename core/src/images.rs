@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use sha2::{Digest as _, Sha256};
@@ -50,6 +51,8 @@ pub const MIN_SIDE: u32 = 48;
 /// After a failed icon, try again after this many seconds (a day: often
 /// the site was only out of reach).
 pub const ICON_RETRY: i64 = 86_400;
+/// After a site that did not answer while others did.
+const ICON_AWAY: i64 = 6 * 3600;
 
 /// Work for one [`step`]: how much to do before the interface reloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,7 +449,8 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Does one round of image work in `db`: source icons, then article pages
 /// (newest first, at most [`MAX_AGE`] old), then image downloads. The interface calls it again
 /// while it [`StepResult::worked`], and reloads in between, so images
-/// appear bit by bit.
+/// appear bit by bit. One site that does not answer holds up nothing else;
+/// only when none does, there is no network ([`StepResult::offline`]).
 pub fn step(
     db: &Db,
     cache: &Cache,
@@ -456,6 +460,17 @@ pub fn step(
 ) -> Result<StepResult, String> {
     let fail = |e: rusqlite::Error| format!("Datenbank: {e}");
     let mut result = StepResult::default();
+    // Did anyone answer, whatever it was?
+    let reached = AtomicBool::new(false);
+    let fetch = &|url: &str, kind: Kind| {
+        let answer = fetch(url, kind);
+        if !matches!(&answer, Err(e) if crate::fetch::is_offline(e)) {
+            reached.store(true, Ordering::Relaxed);
+        }
+        answer
+    };
+    let mut away = 0;
+    let mut icons_away = Vec::new();
 
     // 1. Icons of the sources (few, once).
     let jobs = db.icon_jobs(now, ICON_RETRY).map_err(fail)?;
@@ -469,7 +484,10 @@ pub fn step(
             .binary_search(&job.sites.as_slice())
             .expect("every job's sites are in the list");
         match &icons[at] {
-            Err(e) if crate::fetch::is_offline(e) => result.offline = true,
+            Err(e) if crate::fetch::is_offline(e) => {
+                away += 1;
+                icons_away.push(job.source_id);
+            }
             Ok(url) => {
                 db.set_icon(job.source_id, Some(url), ImageState::Ok, now)
                     .map_err(fail)?;
@@ -481,9 +499,6 @@ pub fn step(
                 result.icons += 1;
             }
         }
-    }
-    if result.offline {
-        return Ok(result);
     }
 
     // 2. Article pages: their preview image.
@@ -499,7 +514,7 @@ pub fn step(
     for (job, found) in lookups.iter().zip(found) {
         let url = match found {
             Err(e) if crate::fetch::is_offline(&e) => {
-                result.offline = true;
+                away += 1;
                 continue;
             }
             Ok(url) => url,
@@ -508,9 +523,6 @@ pub fn step(
         };
         db.set_image_found(job.id, url.as_deref()).map_err(fail)?;
         result.looked_up += 1;
-    }
-    if result.offline {
-        return Ok(result);
     }
 
     // 3. Images: load, shrink, store.
@@ -526,7 +538,7 @@ pub fn step(
     for (url, outcome) in urls.iter().zip(loaded) {
         let state = match outcome {
             Err(e) if crate::fetch::is_offline(&e) => {
-                result.offline = true;
+                away += 1;
                 continue;
             }
             Ok(()) => {
@@ -539,6 +551,14 @@ pub fn step(
             }
         };
         db.set_image_state(url, state).map_err(fail)?;
+    }
+    let reached = reached.load(Ordering::Relaxed);
+    result.offline = away > 0 && !reached;
+    if reached {
+        for id in icons_away {
+            db.set_icon(id, None, ImageState::None, now - ICON_RETRY + ICON_AWAY)
+                .map_err(fail)?;
+        }
     }
     Ok(result)
 }
@@ -633,7 +653,6 @@ fn find_icon(cache: &Cache, fetch: &FetchFn, sites: &[String]) -> Result<String,
                     break;
                 }
             }
-            Err(e) if crate::fetch::is_offline(&e) && best.is_none() => return Err(e),
             Err(e) => last = e,
         }
     }
@@ -676,8 +695,13 @@ fn site_icon(fetch: &FetchFn, origin: &str) -> Result<Found, String> {
                     break;
                 }
             }
-            Err(e) if crate::fetch::is_offline(&e) && best.is_none() => return Err(e),
-            Err(e) => last = e,
+            Err(e) => {
+                last = e;
+                // It does not answer: no use in asking for more.
+                if crate::fetch::is_offline(&last) {
+                    break;
+                }
+            }
         }
     }
     best.ok_or(last)
@@ -1086,5 +1110,55 @@ mod tests {
         assert!(result.offline);
         let row = &db.articles(Filter::All, 1).unwrap()[0];
         assert_eq!(row.image_state, ImageState::Pending, "später nochmals");
+    }
+
+    #[test]
+    fn eine_stumme_seite_haelt_die_anderen_nicht_auf() {
+        use crate::db::{Filter, NewArticle, SeedCategory};
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::in_data_dir(dir.path());
+        let mut db = Db::open_in_memory().unwrap();
+        db.seed(&[SeedCategory {
+            name: "Security",
+            sources: &[
+                ("Stumm", "https://stumm.example/feed"),
+                ("News", "https://news.example/feed"),
+            ],
+        }])
+        .unwrap();
+        let now = 1_800_000_000;
+        let article = |guid: &str, image: &str| NewArticle {
+            guid: guid.into(),
+            link: None,
+            title: guid.into(),
+            content: String::new(),
+            published: Some(now),
+            image: Some(image.into()),
+            revised: false,
+        };
+        db.insert_articles(1, &[article("a", "https://stumm.example/a.jpg")], now)
+            .unwrap();
+        db.insert_articles(2, &[article("b", "https://feed.example/bild.webp")], now)
+            .unwrap();
+        let fetch = |url: &str, kind: Kind| {
+            if url.contains("stumm.example") {
+                return Err("Keine Verbindung".into());
+            }
+            fake(url, kind)
+        };
+        let result = step(&db, &cache, &fetch, Batch::default(), now).unwrap();
+        assert_eq!((result.icons, result.stored), (1, 1), "{result:?}");
+        assert!(!result.offline);
+        let rows = db.articles(Filter::All, 10).unwrap();
+        let state = |title: &str| rows.iter().find(|r| r.title == title).unwrap().image_state;
+        assert_eq!(state("a"), ImageState::Pending, "später nochmals");
+        assert_eq!(state("b"), ImageState::Ok);
+        // Die stumme Seite wird erst in ein paar Stunden wieder gefragt.
+        assert!(db.icon_jobs(now + 60, ICON_RETRY).unwrap().is_empty());
+        let later = db.icon_jobs(now + ICON_AWAY + 60, ICON_RETRY).unwrap();
+        assert_eq!(later.len(), 1);
+        // Sonst nichts zu tun: kein Netz, wie es aussieht.
+        let again = step(&db, &cache, &fetch, Batch::default(), now).unwrap();
+        assert!(again.offline && !again.worked(), "{again:?}");
     }
 }

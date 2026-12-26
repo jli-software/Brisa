@@ -86,6 +86,8 @@ fun Emblem(icon: String?, initials: String, color: Color, size: Dp) {
         Image(
             bitmap, null,
             Modifier.size(size).clip(shape).background(Color.White)
+                // White on white: a fine edge holds it together.
+                .then(if (palette.dark) Modifier else Modifier.border(1.dp, palette.line, shape))
                 .padding(edge),
             contentScale = ContentScale.Fit,
         )
