@@ -162,7 +162,35 @@ pub fn article_text(page: &str) -> Option<String> {
         (Some(m), _) => Some(m),
         (None, d) => d,
     }
-    .map(|t| t.chars().take(html::MAX_CHARS).collect())
+    .map(|t| {
+        without_ad_labels(&t)
+            .chars()
+            .take(html::MAX_CHARS)
+            .collect()
+    })
+}
+
+/// Lines that only point at an advertisement which is not there any more.
+const AD_LABELS: &[&str] = &[
+    "anzeige",
+    "werbung",
+    "weiterlesen nach der anzeige",
+    "artikel wird nach der anzeige fortgesetzt",
+    "advertisement",
+    "article continues below advertisement",
+    "continue reading below",
+    "story continues below advertisement",
+];
+
+fn without_ad_labels(text: &str) -> String {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let words = line.trim_matches(|c: char| !c.is_alphanumeric());
+            !AD_LABELS.contains(&words.to_lowercase().as_str())
+        })
+        .collect();
+    kept.join("\n")
 }
 
 /// `articleBody` of the page's JSON-LD.
@@ -409,6 +437,18 @@ mod tests {
     use super::*;
     use crate::db::{NewArticle, SeedCategory};
     use crate::fetch::Fetched;
+
+    #[test]
+    fn hinweise_auf_werbung_fallen_weg() {
+        let page = format!(
+            "<article>{}<p>Weiterlesen nach der Anzeige</p>{}<div>Anzeige</div></article>",
+            paragraph(1).repeat(3),
+            "<p>Die Anzeige bei der Polizei ist erstattet, und das bleibt natürlich stehen.</p>"
+        );
+        let text = article_text(&page).unwrap();
+        assert!(!text.contains("Weiterlesen"), "{text}");
+        assert!(text.contains("Die Anzeige bei der Polizei"), "{text}");
+    }
 
     const TITLE: &str = "Exchange: Lücke wird aktiv ausgenutzt";
     const TEASER: &str = "Angreifer übernehmen Exchange-Server über eine neue Lücke.";

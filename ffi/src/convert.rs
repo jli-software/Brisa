@@ -47,11 +47,14 @@ impl From<mix::Sign> for Sign {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Tile {
     pub id: i64,
-    /// Cut for a tile (at most about eight words).
+    /// The AI's short title, else the whole one: a tile has the lines for
+    /// it, and cut after a few words it says little.
     pub title: String,
     pub full_title: String,
     /// One sentence by the AI, else the start of the text.
     pub teaser: String,
+    /// The sentence is the AI's: worth its place on a small tile, too.
+    pub prepared: bool,
     pub category: String,
     /// Which of the eight category colors, from 0.
     pub category_color: u8,
@@ -91,6 +94,10 @@ pub struct Reader {
     pub minutes: u32,
     /// The AI's short version, if there is one.
     pub summary: Option<String>,
+    /// News: what is behind it, technically.
+    pub technical: Option<String>,
+    /// Words of the text, explained.
+    pub terms: Vec<Term>,
     /// The text; empty if the feed brings none.
     pub blocks: Vec<Block>,
     /// The links the text names.
@@ -100,6 +107,13 @@ pub struct Reader {
     pub read: bool,
     pub colors: Vec<u32>,
     pub image: Option<String>,
+}
+
+/// A word and what it means.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Term {
+    pub term: String,
+    pub text: String,
 }
 
 /// A piece of an article's text.
@@ -207,12 +221,16 @@ impl<'a> Tiles<'a> {
     pub fn tile(&self, row: &ArticleRow) -> Tile {
         Tile {
             id: row.id,
-            title: row.short_title(),
+            title: match &row.short {
+                Some(short) if !short.trim().is_empty() => short.clone(),
+                _ => row.title.clone(),
+            },
             full_title: row.title.clone(),
             teaser: row
                 .gist
                 .clone()
                 .unwrap_or_else(|| without_addresses(&row.teaser)),
+            prepared: row.gist.is_some(),
             category: row.category.clone(),
             category_color: self.colors.of(row.category_id),
             symbol: sources::symbol(&row.category, self.settings.ai.style(&row.category)).into(),
@@ -299,6 +317,15 @@ pub(crate) fn reader(
         date: time::date_time(article.published),
         minutes,
         summary,
+        technical: article.technical_de.filter(|t| !t.trim().is_empty()),
+        terms: article
+            .glossary
+            .into_iter()
+            .map(|t| Term {
+                term: t.term,
+                text: t.text,
+            })
+            .collect(),
         blocks,
         links,
         link: article

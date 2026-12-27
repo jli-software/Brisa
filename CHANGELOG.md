@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.26.0 – 2026-12-27
+
+Articles prepared for reading, on the phone too.
+
+- **DeepSeek** as a third provider beside Claude and Codex: V4.1 Flash with
+  your own API key, on the desktop and on Android. Each provider keeps its own
+  key; the budget counts both.
+- **Android has its own AI:** settings → „KI“: provider, key, style, amount,
+  what you use, budget. The key is encrypted with the Android Keystore and is
+  in no backup, no sync folder and no log.
+- **Android in the background:** fetches and prepares every 3 hours (or every
+  hour, or never), only on Wi-Fi and not on a low battery.
+- **Your style:** matter-of-fact, simple or casual; short, normal or detailed;
+  and a wish of your own. For new articles.
+- **Whole articles:** when a feed delivers only a teaser, Brisa fetches the
+  article's page once and reads the text from there, also without AI.
+- **Faster:** what is on the wall comes first, in small packets side by side.
+- **Android tiles:** small tiles show the AI's sentence, and a title without
+  AI is no longer cut after eight words. The card shows „Technisch erklärt“
+  and the explained terms.
+
 ## 0.25.2 – 2026-12-26
 
 - **Android, whose news is it:** each tile starts with the logo and the name

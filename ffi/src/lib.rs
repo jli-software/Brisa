@@ -13,6 +13,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod ai;
 mod convert;
 mod prefs;
 mod sources;
@@ -30,7 +31,8 @@ use brisa_core::mix::Hold;
 use brisa_core::settings::{self, LanguageChoice, Settings};
 use brisa_core::{i18n, paths, refresh, t, tn};
 
-pub use convert::{Block, Colored, Link, Reader, Sign, SignKind, Tile};
+pub use ai::{AiInfo, AiRound, Choice, KeyVault, MakeFn, VaultError};
+pub use convert::{Block, Colored, Link, Reader, Sign, SignKind, Term, Tile};
 pub use prefs::{Language, Look, Prefs};
 pub use sources::{Category, FoundFeed, FoundSite, Imported, Source, Symbol, address_in};
 pub use sync::{Chosen, StoreEntry, StoreError, SyncInfo, SyncStore, Synced};
@@ -122,6 +124,8 @@ pub struct Brisa {
     loading: Mutex<bool>,
     /// The same for the sync folder, with what is known of its files.
     syncing: Mutex<brisa_core::sync::Logs>,
+    /// The AI's provider and the keys; held only for a moment.
+    pub(crate) thinking: Mutex<ai::Thinking>,
 }
 
 #[uniffi::export]
@@ -238,6 +242,17 @@ fn unreached(sources: &[brisa_core::db::Source]) -> bool {
 impl Brisa {
     /// [`Brisa::open`] with a given way to fetch (tests: no network).
     pub fn open_with(data_dir: &str, language: &str, fetch: FetchFn) -> Result<Arc<Self>> {
+        let make = Box::new(brisa_core::ai::Access::connect);
+        Self::open_with_ai(data_dir, language, fetch, make)
+    }
+
+    /// The same with a given AI.
+    pub fn open_with_ai(
+        data_dir: &str,
+        language: &str,
+        fetch: FetchFn,
+        make: MakeFn,
+    ) -> Result<Arc<Self>> {
         let dir = paths::checked_data_dir(data_dir)?;
         let settings_path = settings::settings_file(&dir);
         let settings = settings::load(&settings_path)?;
@@ -261,6 +276,7 @@ impl Brisa {
             refreshing: Mutex::new(()),
             loading: Mutex::new(false),
             syncing: Mutex::default(),
+            thinking: Mutex::new(ai::Thinking::new(make)),
         }))
     }
 
@@ -287,5 +303,7 @@ pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
+mod ai_tests;
 #[cfg(test)]
 mod tests;

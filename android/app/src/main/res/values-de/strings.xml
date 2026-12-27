@@ -69,6 +69,33 @@
     <string name="sync_off_about">Die Dateien bleiben im Ordner.</string>
     <string name="no_picker">Keine App auf diesem Handy kann Ordner wählen</string>
 
+    <string name="ai">KI</string>
+    <string name="off">Aus</string>
+    <string name="key">Schlüssel</string>
+    <string name="key_saved">Schlüssel gespeichert</string>
+    <string name="key_get">Schlüssel bei %s holen</string>
+    <string name="key_about">Bleibt verschlüsselt auf diesem Handy, auch nicht im Sync-Ordner.</string>
+    <string name="test">Testen</string>
+    <string name="month_cost">%s diesen Monat</string>
+    <string name="ai_open">%d offen</string>
+    <string name="tone">Stil</string>
+    <string name="depth">Umfang</string>
+    <string name="depth_about">Gilt für neue Artikel.</string>
+    <string name="wish">Eigener Wunsch</string>
+    <string name="wish_example">z. B. Zahlen zuerst</string>
+    <string name="products">Was du nutzt</string>
+    <string name="products_example">z. B. Windows, iPhone</string>
+    <string name="companies">Firmen, die dich betreffen</string>
+    <string name="companies_example">mit Komma getrennt</string>
+    <string name="budget">Budget pro Monat (Fr.)</string>
+    <string name="ai_privacy">Titel und Texte der Artikel und diese Angaben gehen an %s. Nichts Vertrauliches eintragen.</string>
+    <string name="background">Im Hintergrund</string>
+    <string name="every_hours">Alle %d Std.</string>
+    <string name="background_about">Holt und bereitet auf, nur im WLAN.</string>
+    <string name="preparing">Wird aufbereitet …</string>
+    <string name="technical">Technisch erklärt</string>
+    <string name="terms">Kurz erklärt</string>
+
     <string name="sources_title">Quellen</string>
     <string name="add_source">Quelle hinzufügen</string>
     <string name="import_opml">OPML importieren</string>

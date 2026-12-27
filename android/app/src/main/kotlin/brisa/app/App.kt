@@ -16,11 +16,18 @@ class App : Application() {
         Tls.init(this)
         Brisa.open(File(filesDir, "brisa").path, systemLanguage(this))
             .also { brisa ->
+                brisa.attachKeys(Keys(this))
                 val folder = brisa.syncAddress()
                 if (folder != null) brisa.syncAttach(Tree(this, Uri.parse(folder)))
                 Tree.holdOnly(this, folder)
                 Log.i("Brisa", "open: ${SystemClock.elapsedRealtime() - start} ms")
             }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Without the background Brisa still works.
+        runCatching { Background.plan(this) }.onFailure { Log.w("Brisa", "plan", it) }
     }
 
     override fun onTrimMemory(level: Int) {

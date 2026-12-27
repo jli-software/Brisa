@@ -34,7 +34,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -52,15 +57,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import brisa.core.Choice
 import brisa.core.FoundFeed
 import brisa.core.FoundSite
 import brisa.core.Language
@@ -77,7 +85,7 @@ fun Pages(model: Model, page: Page) {
                 Page.SETTINGS -> null
                 Page.SOURCES -> Page.SETTINGS
                 Page.ADD -> Page.SOURCES
-                Page.SYNC -> Page.SETTINGS
+                Page.SYNC, Page.AI -> Page.SETTINGS
             },
         )
     }
@@ -87,6 +95,7 @@ fun Pages(model: Model, page: Page) {
         Page.SOURCES -> Sources(model, back)
         Page.ADD -> Add(model, back)
         Page.SYNC -> Sync(model, back)
+        Page.AI -> Ai(model, back)
     }
 }
 
@@ -131,6 +140,17 @@ private fun Settings(model: Model, onBack: () -> Unit) = Frame(stringResource(R.
                 stringResource(R.string.sources_title),
                 if (model.sources.isEmpty()) "" else "${model.sources.size}",
             ) { model.turn(Page.SOURCES) }
+            val ai = model.ai
+            Door(
+                R.drawable.ph_brain,
+                stringResource(R.string.ai),
+                when {
+                    ai == null -> ""
+                    ai.hasKey -> ai.providers.first { it.chosen }.label
+                    else -> stringResource(R.string.off)
+                },
+                problem = model.aiProblem,
+            ) { model.turn(Page.AI) }
             val sync = model.sync
             Door(
                 R.drawable.ph_folder,
@@ -139,6 +159,19 @@ private fun Settings(model: Model, onBack: () -> Unit) = Frame(stringResource(R.
                 problem = sync?.problem,
             ) { model.turn(Page.SYNC) }
         }
+        Group(stringResource(R.string.background))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (hours in Background.CHOICES) {
+                val name = if (hours == 0) stringResource(R.string.off) else stringResource(R.string.every_hours, hours)
+                Chip(name, model.hours == hours) { model.every(hours) }
+            }
+        }
+        Text(
+            stringResource(R.string.background_about),
+            Modifier.padding(top = 8.dp),
+            style = Type.small,
+            color = p.muted,
+        )
         Group(stringResource(R.string.look))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip(stringResource(R.string.as_system), prefs.look == Look.SYSTEM) { model.look(Look.SYSTEM) }
@@ -185,6 +218,139 @@ private fun Door(@DrawableRes icon: Int, title: String, about: String, problem: 
         }
         Ph(R.drawable.ph_caret_right, null, size = 18.dp, tint = p.muted)
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Ai(model: Model, onBack: () -> Unit) = Frame(stringResource(R.string.ai), onBack) {
+    val p = palette
+    val ai = model.ai ?: return@Frame
+    val context = LocalContext.current
+    val provider = ai.providers.first { it.chosen }
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 8.dp, 16.dp, 24.dp),
+        Arrangement.spacedBy(10.dp),
+    ) {
+        Choices(ai.providers, model::provider)
+        if (ai.hasKey) {
+            Row(
+                Modifier.padding(top = 4.dp),
+                Arrangement.spacedBy(10.dp),
+                Alignment.CenterVertically,
+            ) {
+                Ph(R.drawable.ph_check, null, tint = p.accent)
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.key_saved), style = Type.bodyStrong, color = p.text)
+                    val open = ai.open.toInt()
+                    val month = stringResource(R.string.month_cost, ai.month)
+                    Text(
+                        if (open > 0) "$month · ${stringResource(R.string.ai_open, open)}" else month,
+                        style = Type.small,
+                        color = p.muted,
+                    )
+                }
+                if (model.testing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+            }
+            model.aiProblem?.let { Text(it, style = Type.body, color = p.warning) }
+            var asking by remember(provider.key) { mutableStateOf(false) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (asking) {
+                    SideButton(stringResource(R.string.remove), icon = R.drawable.ph_trash, color = p.danger) {
+                        asking = false
+                        model.forgetKey()
+                    }
+                    SideButton(stringResource(R.string.keep)) { asking = false }
+                } else {
+                    SideButton(stringResource(R.string.test)) { if (!model.testing) model.testKey() }
+                    SideButton(stringResource(R.string.remove), icon = R.drawable.ph_trash) { asking = true }
+                }
+            }
+        } else {
+            KeyField(provider.key, "${stringResource(R.string.key)} ${ai.keyExample}", model::keepKey)
+            SideButton(
+                stringResource(R.string.key_get, provider.label),
+                icon = R.drawable.ph_arrow_square_out,
+            ) { open(context, model, ai.keyPage) }
+            Text(stringResource(R.string.key_about), style = Type.small, color = p.muted)
+        }
+        Group(stringResource(R.string.tone))
+        Choices(ai.tones, model::tone)
+        Group(stringResource(R.string.depth))
+        Choices(ai.depths, model::depth)
+        Text(stringResource(R.string.depth_about), style = Type.small, color = p.muted)
+        Line(R.string.wish, R.string.wish_example, ai.wish) { model.wish(it) }
+        Line(R.string.products, R.string.products_example, ai.products) { model.profile(it, ai.companies) }
+        Line(R.string.companies, R.string.companies_example, ai.companies) { model.profile(ai.products, it) }
+        Line(R.string.budget, R.string.budget, ai.budget, KeyboardType.Decimal) { model.budget(it) }
+        Text(stringResource(R.string.ai_privacy, provider.label), style = Type.small, color = p.muted)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Choices(choices: List<Choice>, onPick: (String) -> Unit) =
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (choice in choices) Chip(choice.label, choice.chosen) { onPick(choice.key) }
+    }
+
+/** A setting to write: kept with „done“ or the button that appears. */
+@Composable
+private fun Line(
+    @StringRes title: Int,
+    @StringRes example: Int,
+    kept: String,
+    keyboard: KeyboardType = KeyboardType.Text,
+    onKeep: (String) -> Unit,
+) {
+    Group(stringResource(title))
+    var text by rememberSaveable(kept) { mutableStateOf(kept) }
+    Field(
+        text,
+        { text = it },
+        stringResource(example),
+        keyboard = keyboard,
+        action = ImeAction.Done,
+        onDone = { onKeep(text) },
+    )
+    if (text.trim() != kept) SideButton(stringResource(R.string.save), icon = R.drawable.ph_check) { onKeep(text) }
+}
+
+/** The field for a key: dots, no suggestions, and never kept with the screen's state. */
+@Composable
+private fun KeyField(provider: String, hint: String, onKeep: (String) -> Unit) {
+    val p = palette
+    val state = remember(provider) { TextFieldState() }
+    val keep = {
+        if (state.text.isNotBlank()) {
+            onKeep(state.text.toString())
+            state.clearText()
+        }
+    }
+    BasicSecureTextField(
+        state,
+        Modifier.fillMaxWidth().semantics { contentDescription = hint },
+        textStyle = Type.body.copy(color = p.text),
+        cursorBrush = SolidColor(p.accent),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+        onKeyboardAction = { keep() },
+        decorator = { inner ->
+            Box(
+                Modifier.heightIn(min = 50.dp).clip(CircleShape).background(p.surface)
+                    .border(1.dp, p.line, CircleShape).padding(horizontal = 18.dp),
+                Alignment.CenterStart,
+            ) {
+                if (state.text.isEmpty()) Text(hint, style = Type.body, color = p.muted, maxLines = 1)
+                inner()
+            }
+        },
+    )
+    MainButton(
+        stringResource(R.string.save),
+        Modifier.fillMaxWidth(),
+        icon = R.drawable.ph_check,
+        enabled = state.text.isNotBlank(),
+        onClick = keep,
+    )
 }
 
 /** For a report: the reason behind the sentence, to copy. */

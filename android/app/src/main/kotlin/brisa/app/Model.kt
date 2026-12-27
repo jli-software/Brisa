@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import brisa.core.AiInfo
 import brisa.core.Brisa
 import brisa.core.Category
 import brisa.core.Chosen
@@ -41,7 +42,7 @@ import kotlinx.coroutines.withContext
 enum class Tab { START, URGENT, COLORS, SEARCH }
 
 /** What lies over everything else. */
-enum class Page { SETTINGS, SOURCES, ADD, SYNC }
+enum class Page { SETTINGS, SOURCES, ADD, SYNC, AI }
 
 /** A line that shows for a moment: a text of the core, or one of the app. */
 class Notice(val text: String?, @param:StringRes val id: Int = 0, vararg val args: Any)
@@ -56,6 +57,9 @@ class Reading(val tiles: List<Tile>, val start: Int)
 
 /** Rounds of image work after a refresh, as on the desktop. */
 private const val IMAGE_ROUNDS = 12
+
+/** Steps of the AI in a row; more come with the next fetch. */
+private const val AI_STEPS = 60
 
 /** While the app is in front: look for due sources this often. */
 private const val EVERY_MS = 5 * 60_000L
@@ -122,6 +126,7 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
                 core { it.setLanguage(systemLanguage(app)) }
                 prefs = core(Brisa::prefs)
                 sync = core(Brisa::syncInfo)
+                ai = core(Brisa::aiInfo)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -194,7 +199,12 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
         page = to
         saved["page"] = to?.name
         when (to) {
-            Page.SOURCES, Page.SETTINGS -> launch { sources = core(Brisa::sources) }
+            Page.SOURCES -> launch { sources = core(Brisa::sources) }
+            Page.SETTINGS -> launch {
+                sources = core(Brisa::sources)
+                ai = core(Brisa::aiInfo)
+            }
+            Page.AI -> launch { ai = core(Brisa::aiInfo) }
             Page.SYNC -> launch { sync = core(Brisa::syncInfo) }
             Page.ADD -> {}
             null -> launch(::reload)
@@ -266,8 +276,16 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
             fetching = false
         }
         loadImages()
-        // What other devices know of the new articles.
-        if (!offline) launch { sync() }
+        if (!offline) {
+            launch {
+                // What other devices know of the new articles, then the rest.
+                try {
+                    sync()
+                } finally {
+                    think()
+                }
+            }
+        }
     }
 
     /** Pictures come bit by bit; the wall is read again after each round. */
@@ -287,6 +305,124 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
         core(Brisa::showNew)
         mix++
         reload()
+    }
+
+    // ---- the AI
+
+    var ai by mutableStateOf<AiInfo?>(null)
+        private set
+    /** Why the AI stopped, until it works again. */
+    var aiProblem by mutableStateOf<String?>(null)
+        private set
+    /** The open article the AI has in hand or takes next. */
+    var preparing by mutableStateOf<Long?>(null)
+        private set
+    private var thinks: Job? = null
+
+    /** Step by step until all is prepared; the wall follows after each. */
+    private fun think() {
+        if (thinks?.isActive == true || broken != null) return
+        thinks = launch {
+            var worked = false
+            try {
+                for (step in 1..AI_STEPS) {
+                    val first = preparing
+                    val round = slow { it.think(first) }
+                    aiProblem = round.problem
+                    if (round.changed) {
+                        worked = true
+                        reload()
+                        for (id in readers.keys.toList()) core { it.article(id) }?.let { readers[id] = it }
+                    }
+                    // Another one was opened meanwhile: that one, too.
+                    val another = preparing != first
+                    if (!another) preparing = null
+                    if (!round.more && !another) break
+                }
+            } finally {
+                preparing = null
+            }
+            ai = core(Brisa::aiInfo)
+            // The other devices need not ask again.
+            if (worked) sync()
+        }
+    }
+
+    /** The whole article if the feed had only a teaser, then its reading help. */
+    private fun prepare(id: Long) = launch {
+        if (slow { it.loadPage(id) }) core { it.article(id) }?.let { readers[id] = it }
+        if (ai?.hasKey == true && core { it.unprepared(id) }) {
+            preparing = id
+            think()
+        }
+    }
+
+    /** A change on the page „KI“, then its new state. */
+    private fun tune(change: (Brisa) -> Unit) = launch {
+        try {
+            core(change)
+        } finally {
+            ai = core(Brisa::aiInfo)
+        }
+    }
+
+    fun provider(key: String) {
+        aiProblem = null
+        tune { it.chooseProvider(key) }
+    }
+
+    fun tone(key: String) = tune { it.chooseTone(key) }
+
+    fun depth(key: String) = tune { it.chooseDepth(key) }
+
+    fun wish(text: String) = tune { it.setWish(text) }
+
+    fun profile(products: String, companies: String) = tune { it.setProfile(products, companies) }
+
+    fun budget(francs: String) = tune { it.setBudget(francs) }
+
+    fun forgetKey() {
+        aiProblem = null
+        tune(Brisa::removeKey)
+    }
+
+    /** The key is being tried. */
+    var testing by mutableStateOf(false)
+        private set
+
+    /** Keeps the key, tries it, and the AI starts. */
+    fun keepKey(key: String) = launch {
+        core { it.saveKey(key) }
+        ai = core(Brisa::aiInfo)
+        test()
+    }
+
+    fun testKey() = launch { test() }
+
+    private suspend fun test() {
+        testing = true
+        aiProblem = null
+        try {
+            show(Notice(slow(Brisa::testKey)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            aiProblem = e.message
+            return
+        } finally {
+            testing = false
+        }
+        think()
+    }
+
+    // ---- the background
+
+    var hours by mutableIntStateOf(Background.hours(app))
+        private set
+
+    fun every(hours: Int) {
+        Background.choose(app, hours)
+        this.hours = hours
     }
 
     // ---- the card
@@ -315,6 +451,7 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
     fun arrive(id: Long) = launch {
         saved["open"] = id
         core { it.setRead(id, true) }
+        prepare(id)
         reload()
     }
 
@@ -524,6 +661,7 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
             // Look, color names, sources, articles: all of it may be new.
             prefs = core(Brisa::prefs)
             colors = core(Brisa::colors)
+            ai = core(Brisa::aiInfo)
             if (page == Page.SETTINGS || page == Page.SOURCES) sources = core(Brisa::sources)
             readAgain()
         }
@@ -587,6 +725,8 @@ class Model(private val app: Application, private val saved: SavedStateHandle) :
         prefs = core(Brisa::prefs)
         // Ages, color names and signs are texts of the core.
         colors = core(Brisa::colors)
+        ai = core(Brisa::aiInfo)
+        aiProblem = null
         readAgain()
     }
 

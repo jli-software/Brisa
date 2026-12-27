@@ -197,7 +197,7 @@ private fun Article(model: Model, tile: Tile) {
                             Text("${tile.age}${minutes.orEmpty()}", style = Type.small, color = p.muted)
                         }
                     }
-                    if (reader != null) Body(reader) { open(context, model, it) }
+                    if (reader != null) Body(reader, model.preparing == tile.id) { open(context, model, it) }
                 }
             }
         }
@@ -205,12 +205,14 @@ private fun Article(model: Model, tile: Tile) {
 }
 
 @Composable
-private fun Body(reader: Reader, onLink: (String) -> Unit) {
+private fun Body(reader: Reader, preparing: Boolean, onLink: (String) -> Unit) {
     val p = palette
-    reader.summary?.let { summary ->
+    val summary = reader.summary
+    if (summary != null || preparing) {
         Column(Modifier.fillMaxWidth().background(p.surface, RoundedCornerShape(16.dp)).padding(16.dp, 13.dp)) {
             Text(stringResource(R.string.in_short), style = Type.smallStrong, color = p.accent)
-            Text(summary, style = Type.bodyStrong, color = p.text)
+            if (summary != null) Text(summary, style = Type.bodyStrong, color = p.text)
+            if (preparing) Text(stringResource(R.string.preparing), style = Type.teaser, color = p.muted)
         }
     }
     if (reader.blocks.isEmpty()) {
@@ -239,6 +241,29 @@ private fun Body(reader: Reader, onLink: (String) -> Unit) {
                 style = Type.reading.copy(fontStyle = FontStyle.Italic),
                 color = p.muted,
             )
+        }
+    }
+    reader.technical?.let { technical ->
+        Text(
+            stringResource(R.string.technical),
+            Modifier.padding(top = 8.dp).semantics { heading() },
+            style = Type.heading,
+            color = p.text,
+        )
+        Text(technical, style = Type.reading, color = p.text)
+    }
+    if (reader.terms.isNotEmpty()) {
+        Text(
+            stringResource(R.string.terms),
+            Modifier.padding(top = 8.dp).semantics { heading() },
+            style = Type.heading,
+            color = p.text,
+        )
+        for (term in reader.terms) {
+            Column {
+                Text(term.term, style = Type.bodyStrong, color = p.accent)
+                Text(term.text, style = Type.body, color = p.text)
+            }
         }
     }
     if (reader.links.isNotEmpty()) {
@@ -320,7 +345,7 @@ private fun Tools(model: Model, tile: Tile, reader: Reader?) {
 }
 
 /** Opens an address the core has let through (`checked_url`). */
-private fun open(context: Context, model: Model, url: String) {
+fun open(context: Context, model: Model, url: String) {
     val view = Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
     try {
         context.startActivity(view)

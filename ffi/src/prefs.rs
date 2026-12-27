@@ -70,7 +70,7 @@ impl Brisa {
 
 impl Brisa {
     /// Changes the settings: on disk first, so what shows is what is kept.
-    fn change(&self, edit: impl FnOnce(&mut Settings)) -> Result<()> {
+    pub(crate) fn change(&self, edit: impl FnOnce(&mut Settings)) -> Result<()> {
         self.keep(edit)?;
         self.state().sync.settings_changed();
         Ok(())

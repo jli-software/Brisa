@@ -12,7 +12,7 @@ with the JavaScript framework of the same name.
 - The same article from two feeds of one site (a site's „latest“ feed and its sections) is shown once, read once
 - Your own sources in your own categories: paste a site's address and Brisa finds all its feeds (RSS, Atom, JSON Feed; also YouTube, GitHub, Mastodon, Bluesky, Substack, Medium), tick the ones you want; manage them as tiles with their state, OPML import and export (or drop the file on the window)
 - Full-text search, light and dark theme, a command palette (Ctrl+K)
-- In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku with your own key, or your ChatGPT subscription through Codex)
+- In German or English (switch any time, per device), and every article readable in your language: what it means for you, hard terms explained, and a reading version of articles in another language (AI via Claude Haiku or DeepSeek with your own key, or your ChatGPT subscription through Codex)
 - Two kinds of categories: **Sicherheit** rated by your own radar (🔴 critical · 🟡 relevant · ⚪ info, with a reason), **News** rated on the merits (⭐ important, marks like „Neues Modell“)
 - **GitHub**: discover the projects of the day, week or month as a wall of their own pictures, browse hundreds of fresh projects by area (AI agents, skills and MCP, frameworks, tools, self-hosted, apps), save what interests you, and follow projects you use – Brisa shows their important versions only, with what is new in your language
 - **Status and ticker**: one light per service you depend on (Claude, GitHub, Cloudflare, Azure, Microsoft 365 … or any status page you paste), open incidents at a glance, and one ticker of what just happened – fast sources, status events, your watch words; notifications only if you switch them on
@@ -84,8 +84,13 @@ certificate, for a check with AppVerifier (`io.github.jli_software.brisa`):
 
 The app is for reading: the wall, the card, colors, search and your sources.
 With a [sync folder](#sync-folder) it also shows what the AI on your computer
-found. An AI key of its own, notifications, GitHub, Status and Entwickler are
-on the desktop only for now.
+found. With a key of its own (settings → „KI“, Claude or DeepSeek) the phone
+prepares articles itself, after each fetch. **In the background** it fetches
+and prepares every 3 hours (or every hour, or never), only on Wi-Fi and not
+on a low battery; Android decides the exact moment. For this the app asks for
+`RECEIVE_BOOT_COMPLETED` (the round survives a restart) and
+`ACCESS_NETWORK_STATE` (to wait for Wi-Fi). Notifications, GitHub, Status and
+Entwickler are on the desktop only for now.
 
 **Updates** – Brisa looks for a new release shortly after the start and
 every 24 hours, downloads it in the background and replaces itself; the new
@@ -260,10 +265,23 @@ starts without fetching (and without looking for updates),
 
 ## AI
 
-Brisa works with one of two providers, chosen per device in the settings
-(KI / AI, „Anbieter“ / Provider): **Claude Haiku 5.5** with your own API
-key (the default), or your **ChatGPT subscription** through the sign-in of
-the Codex app (see below). Both get the same requests and the same checks.
+Brisa works with one of three providers, chosen per device in the settings
+(KI / AI, „Anbieter“ / Provider): **Claude Haiku 5.5** (the default) or
+**DeepSeek V4.1 Flash**, each with your own API key, or your **ChatGPT
+subscription** through the sign-in of the Codex app (see below; desktop
+only). All get the same requests and the same checks, and Brisa never
+switches between them by itself.
+
+**How it writes** („Aufbereitung“ / Preparation): the style (matter-of-fact,
+simple or casual), how much („Kurz“, „Normal“, „Ausführlich“) and a wish of
+your own in one sentence. A change applies to new articles.
+
+**The whole article:** many feeds deliver only a teaser. When an article is
+opened or gets a reading help and its text is short, Brisa fetches its web
+page once and takes the text from there. That text stays on the device.
+
+**First what you see:** the articles on the wall come first, in small packets
+sent side by side.
 
 ### Claude (API key)
 
@@ -316,13 +334,23 @@ before, and security articles naming a product from your radar
   shows them.
 - **„Betrifft mich“** in the sidebar shows 🔴 and 🟡 only; **„Wichtig“**
   shows ⭐, and each mark has its own filter (only with news categories).
-- A **monthly budget** (default 5 francs) stops all requests when it is used
+- A **monthly budget** (default 5 francs, Claude and DeepSeek together, per
+  device) stops all requests when it is used
   up; the settings (KI) show the cost of the month. The status line names
   the AI only when it needs a hand (no key, an error).
 
 Your radar („Produkte“, „Firmen“, „Brisant“), the names of your categories and the title and text of the articles (up to 15 000
-characters) go to the provider (Anthropic or OpenAI) with every request: do
+characters) go to the provider (Anthropic, DeepSeek in China, or OpenAI) with every request: do
 not enter internal server names, IP addresses or personal data.
+
+### DeepSeek (API key)
+
+Choose „DeepSeek“ on the AI page and enter a key from
+[platform.deepseek.com](https://platform.deepseek.com/api_keys); the account
+needs credit. The key lives in the same place as the one for Claude, beside
+it. Brisa uses `deepseek-flash` without its thinking mode. DeepSeek charges
+double at its peak hours; Brisa's estimate knows them. The texts go to a
+company in China.
 
 ### ChatGPT subscription (Codex)
 
@@ -599,7 +627,7 @@ this device and leaves the files. Without a sync folder nothing changes.
 opens Android's folder picker; choose the same `Brisa/` folder in your cloud
 app (or the folder above it). Brisa may then open that folder and nothing
 else. It syncs on opening, after a fetch and on leaving the app – not while
-it is closed. AI results are only read there. The cloud app uploads in its own
+it is closed, except in the background round (see Android). The cloud app uploads in its own
 time: if it holds back a change of the sources or settings for long and a
 computer changes the same file meanwhile, the later upload wins; the version
 history of the cloud has the other one.
@@ -699,8 +727,9 @@ AI has no tools, and its answer must match a JSON schema and is checked
 again before anything is stored. The reading version is shown as
 plain text with the reader's own marks, never as HTML. A manipulated rating cannot hide a
 security article that names one of your products or companies (safety
-net). The API key is only
-in the system keyring, never in `settings.toml`, the database, a log or an
+net). An API key is only
+in the system keyring (on Android encrypted with a key of the Android
+Keystore, outside the backup), never in `settings.toml`, the database, a log or an
 error message. The Codex sign-in stays in Codex' own `auth.json`; Brisa
 only reads it and renews it in place (see AI).
 

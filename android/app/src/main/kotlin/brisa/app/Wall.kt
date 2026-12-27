@@ -326,7 +326,23 @@ private fun SmallTile(tile: Tile, modifier: Modifier, onClick: () -> Unit) {
         TilePicture(tile, Modifier.fillMaxWidth().aspectRatio(16f / 10))
         Column(Modifier.weight(1f).padding(12.dp, 10.dp, 12.dp, 12.dp), Arrangement.spacedBy(4.dp)) {
             Label(tile)
-            Text(tile.title, Modifier.weight(1f), style = Type.tile, color = if (tile.read) p.muted else p.text)
+            Text(
+                tile.title,
+                style = Type.tile,
+                color = if (tile.read) p.muted else p.text,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // Only the AI's sentence: the start of a text says little here.
+            if (tile.prepared) {
+                Text(
+                    tile.teaser,
+                    style = Type.small,
+                    color = p.muted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
