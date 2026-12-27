@@ -391,7 +391,7 @@ fn answer_text(
     db.add_usage(
         &crate::ai::usage_month(kind, now),
         reply.usage,
-        crate::ai::provider_cost_chf(kind, reply.usage),
+        crate::ai::provider_cost_chf(kind, reply.usage, now),
     )
     .map_err(fail)?;
     Ok(Some(match reply.answer {

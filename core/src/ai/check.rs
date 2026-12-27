@@ -25,15 +25,15 @@ pub const MAX_SHORT_CHARS: usize = 120;
 pub const MAX_SHORT_WORDS: usize = 12;
 /// Longest reason (one sentence).
 pub const MAX_REASON_CHARS: usize = 400;
-/// Longest gist for a card (the prompt asks for at most 20 words).
-pub const MAX_GIST_CHARS: usize = 300;
-/// Longest „Für dich“ / „Kurz gesagt“ (2–4 sentences, at most 90 words,
-/// with room).
-pub const MAX_ASSESSMENT_CHARS: usize = 900;
-/// Longest „Technisch erklärt“ (2–4 sentences, at most 90 words).
-pub const MAX_TECHNICAL_CHARS: usize = 900;
+/// Longest gist for a card (the prompt asks for at most 40 words).
+pub const MAX_GIST_CHARS: usize = 400;
+/// Longest „Für dich“ / „Kurz gesagt“ (at most 170 words with
+/// `Depth::Long`, with room).
+pub const MAX_ASSESSMENT_CHARS: usize = 1_600;
+/// Longest „Technisch erklärt“ (the same).
+pub const MAX_TECHNICAL_CHARS: usize = 1_600;
 /// Terms in „Kurz erklärt“ at most; more are dropped.
-pub const MAX_TERMS: usize = 3;
+pub const MAX_TERMS: usize = 5;
 /// Longest term („RCE – Remote Code Execution“).
 pub const MAX_TERM_CHARS: usize = 80;
 /// Longest explanation of a term (one sentence).
@@ -615,12 +615,13 @@ mod tests {
         assert!(reading(&json("  ", "[]", "Text"), true, Style::Security).is_err());
         let long = "Wort ".repeat(MAX_ASSESSMENT_CHARS / 4);
         assert!(reading(&json(&long, "[]", "Text"), true, Style::Security).is_err());
-        // Zu viele Begriffe: die ersten drei; leere und zu lange fliegen raus.
+        // Zu viele Begriffe: die ersten fünf; leere und zu lange fliegen raus.
         let terms = r#"[{"term":"A","text":"a"},{"term":"","text":"leer"},
-            {"term":"B","text":"b"},{"term":"C","text":"c"},{"term":"D","text":"d"}]"#;
+            {"term":"B","text":"b"},{"term":"C","text":"c"},{"term":"D","text":"d"},
+            {"term":"E","text":"e"},{"term":"F","text":"f"}]"#;
         let help = reading(&json("Für dich.", terms, ""), true, Style::Security).unwrap();
         let names: Vec<&str> = help.glossary.iter().map(|t| t.term.as_str()).collect();
-        assert_eq!(names, ["A", "B", "C"]);
+        assert_eq!(names, ["A", "B", "C", "D", "E"]);
         let too_long = format!(r#"[{{"term":"X","text":"{}"}}]"#, "x".repeat(301));
         assert!(
             reading(&json("Für dich.", &too_long, ""), true, Style::Security)

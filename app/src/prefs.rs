@@ -21,8 +21,8 @@ use brisa_core::db::Db;
 use brisa_core::github::Level;
 use brisa_core::secret;
 use brisa_core::settings::{
-    AiSettings, Appearance, FeedSettings, LanguageChoice, MAX_DAYS, MAX_INTERVAL_MIN,
-    MIN_INTERVAL_MIN, Settings, StartView, Style, UpdateSettings,
+    AiSettings, Appearance, Depth, FeedSettings, LanguageChoice, MAX_DAYS, MAX_INTERVAL_MIN,
+    MIN_INTERVAL_MIN, Settings, StartView, Style, Tone, UpdateSettings,
 };
 use brisa_core::{t, tn};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -41,6 +41,8 @@ mod ask_page;
 
 /// Where the user creates the key, loads credit and sets a spending limit.
 pub const CONSOLE_URL: &str = "https://platform.claude.com/";
+/// The same at DeepSeek.
+pub const DEEPSEEK_URL: &str = "https://platform.deepseek.com/api_keys";
 
 /// The pages of the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +212,10 @@ pub struct SettingsView {
     codex_month: SharedString,
     /// What the server last refused (until a test goes through).
     codex_refused: Option<LoginProblem>,
+    /// „Aufbereitung“: how the AI writes and how much (0.26).
+    tone: Tone,
+    depth: Depth,
+    wish: Entity<InputState>,
     /// „Weiterfragen“.
     ask: ask_page::AskPage,
     /// „Automatisch aktualisieren“ (and the rest of `[update]` as it was).
@@ -343,9 +349,12 @@ impl Brisa {
         });
     }
 
-    /// „Bisher 0.42 Fr. diesen Monat“ (Claude, in the interface language).
+    /// „Bisher 0.42 Fr. diesen Monat“ (Claude and DeepSeek together).
     pub(crate) fn month_line(&self) -> SharedString {
-        let cost = self.month_usage(AiProvider::Claude).cost_chf;
+        let cost = AiProvider::WITH_KEY
+            .map(|p| self.month_usage(p).cost_chf)
+            .iter()
+            .sum();
         t!("prefs.month", cost = ai::francs(cost)).into()
     }
 
@@ -394,7 +403,7 @@ impl SettingsView {
         let key = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(key_placeholder(has_key))
+                .placeholder(key_placeholder(has_key, ai.provider()))
         });
         let language = cx.new(|cx| {
             InputState::new(window, cx)
@@ -421,6 +430,11 @@ impl SettingsView {
         });
         let budget =
             cx.new(|cx| InputState::new(window, cx).default_value(format_budget(ai.budget_chf)));
+        let wish = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(ai.wish.clone())
+                .placeholder(t!("prefs.wish_example"))
+        });
         let categories = categories
             .iter()
             .map(|name| CategoryRow {
@@ -475,6 +489,9 @@ impl SettingsView {
             codex_home: None,
             codex_month: SharedString::default(),
             codex_refused: None,
+            tone: ai.tone(),
+            depth: ai.depth(),
+            wish,
             ask,
             update: settings.update.clone(),
             update_line: SharedString::default(),
@@ -510,10 +527,25 @@ impl SettingsView {
         self.codex_month = month;
     }
 
-    fn set_provider(&mut self, provider: AiProvider, cx: &mut Context<Self>) {
+    fn set_provider(&mut self, provider: AiProvider, window: &mut Window, cx: &mut Context<Self>) {
         if self.provider != provider {
             self.provider = provider;
             self.test = Test::None;
+            self.rerate = Rerate::None;
+            if provider.has_key() {
+                // Each provider has its own key; a typed one belonged to
+                // the other.
+                self.has_key = self.no_keyring.is_none()
+                    && self
+                        .brisa
+                        .read_with(cx, |b, _| b.ai_parts())
+                        .is_ok_and(|p| matches!(p.keys.get(provider), Ok(Some(_))));
+                let hint = key_placeholder(self.has_key, provider);
+                self.key.update(cx, |k, cx| {
+                    k.set_value("", window, cx);
+                    k.set_placeholder(hint, window, cx);
+                });
+            }
             if provider == AiProvider::Codex {
                 // Maybe signed in since the dialog opened.
                 let (home, month) = (self.codex_home.clone(), self.codex_month.clone());
@@ -604,6 +636,9 @@ impl SettingsView {
         };
         ai.set_provider(self.provider);
         ai.set_codex_model(&self.codex_model);
+        ai.set_tone(self.tone);
+        ai.set_depth(self.depth);
+        ai.set_wish(&self.wish.read(cx).value());
         for row in &self.categories {
             ai.set_category(&row.name, row.style, &row.focus.read(cx).value());
             ai.set_fold(&row.name, row.fold);
@@ -636,14 +671,14 @@ impl SettingsView {
 
     /// The typed key, checked; `Ok(None)` if the field is empty.
     fn typed_key(&self, cx: &App) -> Result<Option<String>, String> {
-        if self.no_keyring.is_some() {
+        if self.no_keyring.is_some() || !self.provider.has_key() {
             return Ok(None);
         }
         let typed = self.key.read(cx).value().to_string();
         if typed.trim().is_empty() {
             return Ok(None);
         }
-        secret::check_key(&typed)
+        secret::check_key(self.provider, &typed)
             .map(Some)
             .map_err(|e| t!("prefs.bad_key", error = e))
     }
@@ -685,19 +720,16 @@ impl SettingsView {
         }
     }
 
-    /// „Verbindung testen“: Claude with the typed key, else the saved one;
+    /// „Verbindung testen“: with the typed key, else the saved one;
     /// Codex with its sign-in and the model chosen here.
     fn test_connection(&mut self, cx: &mut Context<Self>) {
-        let typed = match self.provider {
-            AiProvider::Claude => match self.typed_key(cx) {
-                Ok(k) => k,
-                Err(e) => {
-                    self.test = Test::Failed(e);
-                    cx.notify();
-                    return;
-                }
-            },
-            AiProvider::Codex => None,
+        let typed = match self.typed_key(cx) {
+            Ok(k) => k,
+            Err(e) => {
+                self.test = Test::Failed(e);
+                cx.notify();
+                return;
+            }
         };
         let Ok(parts) = self.brisa.read_with(cx, |b, _| b.ai_parts()) else {
             return;
@@ -708,14 +740,17 @@ impl SettingsView {
         cx.notify();
         let job = cx.background_executor().spawn(async move {
             let access = match provider {
-                AiProvider::Claude => Access::Key(match typed {
-                    Some(k) => k,
-                    None => match parts.keys.get() {
-                        Ok(Some(k)) => k,
-                        Ok(None) => return Err(t!("prefs.no_key_saved").to_string()),
-                        Err(e) => return Err(e),
-                    },
-                }),
+                AiProvider::Claude | AiProvider::DeepSeek => {
+                    let key = match typed {
+                        Some(k) => k,
+                        None => match parts.keys.get(provider) {
+                            Ok(Some(k)) => k,
+                            Ok(None) => return Err(t!("prefs.no_key_saved").to_string()),
+                            Err(e) => return Err(e),
+                        },
+                    };
+                    Access::with_key(provider, key)
+                }
                 AiProvider::Codex => match parts.codex_home {
                     Some(home) => Access::Codex { home, model },
                     None => return Err(LoginProblem::Missing.describe()),
@@ -748,15 +783,16 @@ impl SettingsView {
     fn remove_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = self
             .brisa
-            .update(cx, |brisa, cx| brisa.remove_key(cx))
+            .update(cx, |brisa, cx| brisa.remove_key(self.provider, cx))
             .unwrap_or(Ok(()));
         match result {
             Ok(()) => {
                 self.has_key = false;
                 self.test = Test::None;
+                let provider = self.provider;
                 self.key.update(cx, |k, cx| {
                     k.set_value("", window, cx);
-                    k.set_placeholder(key_placeholder(false), window, cx);
+                    k.set_placeholder(key_placeholder(false, provider), window, cx);
                 });
             }
             Err(e) => self.error = Some(e.into()),
@@ -790,9 +826,11 @@ impl SettingsView {
 
     /// After a language switch: the texts kept in fields and lines.
     pub(crate) fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let has_key = self.has_key;
-        self.key.update(cx, |s, cx| {
-            s.set_placeholder(key_placeholder(has_key), window, cx)
+        let hint = key_placeholder(self.has_key, self.provider);
+        self.key
+            .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        self.wish.update(cx, |s, cx| {
+            s.set_placeholder(t!("prefs.wish_example"), window, cx)
         });
         self.language.update(cx, |s, cx| {
             s.set_placeholder(target_language_placeholder(), window, cx)
@@ -835,7 +873,10 @@ impl SettingsView {
             .unwrap_or(0);
         self.rerate = Rerate::Asking {
             articles,
-            cost: (self.provider == AiProvider::Claude).then(|| ai::estimate_chf(articles)),
+            cost: self
+                .provider
+                .has_key()
+                .then(|| ai::estimate_chf(self.provider, articles, brisa_core::now())),
         };
         cx.notify();
     }
@@ -860,11 +901,11 @@ fn capitalized(text: &str) -> String {
 }
 
 /// The key field: says whether a key is saved.
-fn key_placeholder(has_key: bool) -> &'static str {
-    if has_key {
-        t!("prefs.key_saved")
-    } else {
-        "sk-ant-…"
+fn key_placeholder(has_key: bool, provider: AiProvider) -> &'static str {
+    match provider {
+        _ if has_key => t!("prefs.key_saved"),
+        AiProvider::DeepSeek => "sk-…",
+        _ => "sk-ant-…",
     }
 }
 
@@ -1947,21 +1988,24 @@ impl SettingsView {
 
     fn render_ai(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let provider = segmented(cx).children(AiProvider::ALL.map(|p| {
-            let active = self.provider == p;
-            let key = p.key();
-            div()
-                .debug_selector(move || format!("settings-provider-{key}"))
-                .child(
-                    Button::new(SharedString::from(format!("settings-provider-{key}")))
-                        .small()
-                        .label(p.label())
-                        .map(|b| if active { b.primary() } else { b.ghost() })
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_provider(p, cx))),
-                )
-        }));
+        let provider =
+            segmented(cx).children(AiProvider::ALL.map(|p| {
+                let active = self.provider == p;
+                let key = p.key();
+                div()
+                    .debug_selector(move || format!("settings-provider-{key}"))
+                    .child(
+                        Button::new(SharedString::from(format!("settings-provider-{key}")))
+                            .small()
+                            .label(p.label())
+                            .map(|b| if active { b.primary() } else { b.ghost() })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.set_provider(p, window, cx)
+                            })),
+                    )
+            }));
         let access = match self.provider {
-            AiProvider::Claude => self.render_claude_key(&theme, cx),
+            AiProvider::Claude | AiProvider::DeepSeek => self.render_key(&theme, cx),
             AiProvider::Codex => self.render_codex(&theme, cx),
         };
         let rerate = match &self.rerate {
@@ -2020,8 +2064,9 @@ impl SettingsView {
             ),
         };
         let money = match self.provider {
-            AiProvider::Claude => div().child(
+            AiProvider::Claude | AiProvider::DeepSeek => div().child(
                 line(t!("prefs.budget"))
+                    .tip("settings-budget", t!("prefs.budget_hint"))
                     .sub(self.month.clone())
                     .control(amount(&self.budget, t!("prefs.francs"), cx)),
             ),
@@ -2042,6 +2087,7 @@ impl SettingsView {
                     )
                     .lines(access),
             )
+            .child(self.render_writing(cx))
             .child(
                 group(Ph::Translate, t!("prefs.language")).line(
                     line(t!("prefs.target_language"))
@@ -2053,8 +2099,63 @@ impl SettingsView {
             .child(group(Ph::ArrowClockwise, t!("prefs.rerate")).line(rerate))
     }
 
-    /// Claude: the key field, its status and the way to the Console.
-    fn render_claude_key(
+    /// „Aufbereitung“: tone, amount, the user's own wish.
+    fn render_writing(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tone = segmented(cx).children(Tone::ALL.map(|t| {
+            let active = self.tone == t;
+            let id = format!("settings-tone-{}", t.key());
+            div()
+                .debug_selector({
+                    let id = id.clone();
+                    move || id
+                })
+                .child(
+                    Button::new(SharedString::from(id))
+                        .small()
+                        .label(t.label())
+                        .map(|b| if active { b.primary() } else { b.ghost() })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tone = t;
+                            cx.notify();
+                        })),
+                )
+        }));
+        let depth = segmented(cx).children(Depth::ALL.map(|d| {
+            let active = self.depth == d;
+            let id = format!("settings-depth-{}", d.key());
+            div()
+                .debug_selector({
+                    let id = id.clone();
+                    move || id
+                })
+                .child(
+                    Button::new(SharedString::from(id))
+                        .small()
+                        .label(d.label())
+                        .map(|b| if active { b.primary() } else { b.ghost() })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.depth = d;
+                            cx.notify();
+                        })),
+                )
+        }));
+        group(Ph::BookOpen, t!("prefs.writing"))
+            .line(line(t!("prefs.tone")).control(tone))
+            .line(
+                line(t!("prefs.depth"))
+                    .tip("settings-depth", t!("prefs.depth_hint"))
+                    .control(depth),
+            )
+            .line(
+                line(t!("prefs.wish"))
+                    .tip("settings-wish", t!("prefs.wish_hint"))
+                    .below(Input::new(&self.wish).small()),
+            )
+    }
+
+    /// Claude and DeepSeek: the key field, its status and the way to the
+    /// provider's console.
+    fn render_key(
         &mut self,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
@@ -2115,7 +2216,15 @@ impl SettingsView {
                         .on_click(cx.listener(|this, _, window, cx| this.remove_key(window, cx))),
                 )
             });
-        // Status on the left, the way to the Console on the right.
+        let (sub, console, url) = match self.provider {
+            AiProvider::DeepSeek => (
+                t!("prefs.key_sub_deepseek"),
+                "DeepSeek Platform",
+                DEEPSEEK_URL,
+            ),
+            _ => (t!("prefs.key_sub"), "Claude Console", CONSOLE_URL),
+        };
+        // Status on the left, the way to the console on the right.
         let key_status = div()
             .flex()
             .items_center()
@@ -2139,14 +2248,14 @@ impl SettingsView {
                         .ghost()
                         .xsmall()
                         .icon(gpui_kit::component::IconName::ExternalLink)
-                        .label("Claude Console")
+                        .label(console)
                         .tooltip(t!("prefs.console_tip"))
-                        .on_click(|_, _, cx| cx.open_url(CONSOLE_URL)),
+                        .on_click(move |_, _, cx| cx.open_url(url)),
                 ),
             );
         vec![
             line(t!("prefs.key_label"))
-                .sub(t!("prefs.key_sub"))
+                .sub(sub)
                 .tip(
                     "settings-key",
                     t!("prefs.key_hint", keyring = secret::keyring_name()),

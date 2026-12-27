@@ -600,7 +600,9 @@ fn group(rows: &[ArticleRow], members: &[usize], merge: bool) -> Vec<Pick> {
 /// seats to the others. The sources take turns: first every source with
 /// something fresh gets a tile, then (with [`MixSettings::two_per_source`])
 /// a second one, and so on – a quiet Linux feed is there as much as the
-/// loud security one. Fewer fresh articles: fewer tiles, nothing older.
+/// loud security one. What the AI calls small stuff (significance 1) gets
+/// its source's first tile, but no second one before everything else is
+/// in (0.26). Fewer fresh articles: fewer tiles, nothing older.
 pub fn top(rows: &[ArticleRow], now: i64, mix: &MixSettings) -> Top {
     top_held(rows, &Hold::new(now, mix))
 }
@@ -649,6 +651,8 @@ pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
     // Turns: at most `turn` tiles per source; when no category has a card
     // left under it, the next turn.
     let mut turn = 1usize;
+    let small = |p: &Pick| rows[p.row].significance == Some(1);
+    let mut small_too = false;
     while picks.len() < want {
         // Per category the first card whose source may still have one.
         let ready: Vec<Option<usize>> = queues
@@ -656,6 +660,7 @@ pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
             .map(|(_, _, q)| {
                 q.iter().position(|p| {
                     per_source.get(&rows[p.row].source_id).copied().unwrap_or(0) < turn
+                        && (turn == 1 || small_too || !small(p))
                 })
             })
             .collect();
@@ -675,6 +680,10 @@ pub fn top_held(rows: &[ArticleRow], hold: &Hold) -> Top {
         let Some(q) = next else {
             if queues.iter().all(|(_, _, q)| q.is_empty()) {
                 break;
+            }
+            if turn > 1 && !small_too && queues.iter().all(|(_, _, q)| q.iter().all(small)) {
+                small_too = true;
+                turn = 1;
             }
             turn = if mix.two_per_source {
                 turn + 1

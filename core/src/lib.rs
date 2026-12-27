@@ -23,6 +23,7 @@ pub mod mix;
 pub mod net;
 pub mod notify;
 pub mod opml;
+pub mod page;
 pub mod paths;
 pub mod refresh;
 pub mod secret;

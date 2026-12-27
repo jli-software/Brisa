@@ -706,19 +706,19 @@ fn finish(text: String) -> String {
     out
 }
 
-struct Tag {
+pub(crate) struct Tag {
     /// Bytes from `<` to `>` inclusive.
-    len: usize,
+    pub(crate) len: usize,
     /// Lower-case element name; `!` for `<!DOCTYPE …>`, `?` for `<?xml …?>`.
-    name: String,
-    closing: bool,
-    self_closing: bool,
+    pub(crate) name: String,
+    pub(crate) closing: bool,
+    pub(crate) self_closing: bool,
     href: Option<String>,
 }
 
 /// Reads a tag at the start of `s` (which starts with `<`). `None` if it is
 /// not a tag, e.g. `a < b`.
-fn parse_tag(s: &str) -> Option<Tag> {
+pub(crate) fn parse_tag(s: &str) -> Option<Tag> {
     let bytes = s.as_bytes();
     let mut pos = 1;
     let closing = bytes.get(pos) == Some(&b'/');
@@ -772,7 +772,7 @@ fn parse_tag(s: &str) -> Option<Tag> {
 }
 
 /// The value of attribute `wanted` in a whole tag (`<img src="…">`).
-fn attribute_of(tag: &str, wanted: &str) -> Option<String> {
+pub(crate) fn attribute_of(tag: &str, wanted: &str) -> Option<String> {
     let inner = tag.strip_prefix('<')?.strip_suffix('>')?;
     let name_end = inner
         .find(|c: char| c.is_whitespace() || c == '/')

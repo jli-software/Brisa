@@ -16,7 +16,8 @@
 //!
 //! The provider is swappable ([`Provider`]); the first one is Claude Haiku
 //! 5.5 over HTTP ([`claude`]), the second (0.10) the ChatGPT subscription
-//! through the sign-in of the Codex CLI ([`codex`], unofficial). Both get
+//! through the sign-in of the Codex CLI ([`codex`], unofficial), the third
+//! (0.26) DeepSeek Flash with its own key ([`deepseek`]). All get
 //! the same [`Task`] and the same schema; their answers go through the
 //! same check. Article text is untrusted: the AI gets no
 //! tools, its answer must match a JSON schema and is checked again here
@@ -27,6 +28,7 @@
 pub mod check;
 pub mod claude;
 pub mod codex;
+pub mod deepseek;
 pub mod fake;
 pub mod net;
 pub mod prompt;
@@ -35,7 +37,7 @@ pub mod work;
 use std::time::Duration;
 
 use crate::settings::AiSettings;
-pub use crate::settings::{AiProvider, Style};
+pub use crate::settings::{AiProvider, Depth, Style, Tone};
 
 /// How an article is rated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -267,24 +269,27 @@ pub fn cost_chf(usage: Usage) -> f64 {
 /// a reading help with reading version for about a third), in Swiss
 /// francs. For the question before „Neu einstufen“ and before a category
 /// changes its style.
-pub fn estimate_chf(articles: usize) -> f64 {
+pub fn estimate_chf(provider: AiProvider, articles: usize, now: i64) -> f64 {
     // Per request: the higher prices apply per prompt, not in total.
     // Since stage 20 every entry carries the fields of both styles, its
     // category and significance: about 500 tokens more per packet.
-    let packet = cost_chf(Usage {
-        input_tokens: 8_000,
-        output_tokens: 3_000,
-        ..Usage::default()
-    });
+    // Small packets repeat the rules (0.26): 5000 tokens each, counted as
+    // not cached.
+    let size = work::packet(provider);
+    let cost = |input_tokens, output_tokens| {
+        let usage = Usage {
+            input_tokens,
+            output_tokens,
+            ..Usage::default()
+        };
+        provider_cost_chf(provider, usage, now)
+    };
+    let packet = cost(5_000 + 120 * size as u64, 120 * size as u64);
     // An English article: about 3000 tokens in, 2000 out (plan, „Nachtrag
     // zu Etappe 3“), news with „Technisch erklärt“ about 300 more – German
     // sources cost less, so this errs high.
-    let reading = cost_chf(Usage {
-        input_tokens: 3_000,
-        output_tokens: 2_300,
-        ..Usage::default()
-    });
-    articles.div_ceil(work::PACKET) as f64 * packet + articles.div_ceil(3) as f64 * reading
+    let reading = cost(3_000, 2_300);
+    articles.div_ceil(size) as f64 * packet + articles.div_ceil(3) as f64 * reading
 }
 
 /// Francs for the interface: `0.42 Fr.`, below a rappen `< 0.01 Fr.`.
@@ -538,7 +543,7 @@ pub enum AiError {
     Unauthorized,
     /// 403: key without permission.
     Forbidden,
-    /// 402: no credit left in the Claude Console.
+    /// 402: no credit left with the provider.
     NoCredit,
     /// 429 with `enforced_spend_limit_reached`: the spending limit set in
     /// the Console is used up.
@@ -604,11 +609,12 @@ impl AiError {
     }
 }
 
-/// What a provider is made from: the key for Claude, the Codex home and
+/// What a provider is made from: the key for Claude or DeepSeek, the Codex home and
 /// model for Codex (the sign-in is read there for every request).
 #[derive(Clone, PartialEq, Eq)]
 pub enum Access {
     Key(String),
+    DeepSeek(String),
     Codex {
         home: std::path::PathBuf,
         model: String,
@@ -619,27 +625,78 @@ impl std::fmt::Debug for Access {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Access::Key(_) => f.write_str("Access::Key(***)"),
+            Access::DeepSeek(_) => f.write_str("Access::DeepSeek(***)"),
             Access::Codex { model, .. } => write!(f, "Access::Codex({model})"),
         }
     }
 }
 
+impl Access {
+    /// The access of a provider that works with a key.
+    pub fn with_key(provider: AiProvider, key: String) -> Access {
+        match provider {
+            AiProvider::DeepSeek => Access::DeepSeek(key),
+            AiProvider::Claude | AiProvider::Codex => Access::Key(key),
+        }
+    }
+
+    /// The access `settings` ask for: the key from `keys`, or Codex's
+    /// sign-in in `codex_home`. `Err`: why the AI cannot work.
+    pub fn of(
+        settings: &crate::settings::AiSettings,
+        keys: &dyn crate::secret::KeyStore,
+        codex_home: Option<std::path::PathBuf>,
+    ) -> Result<Access, work::Stop> {
+        let provider = settings.provider();
+        if provider.has_key() {
+            return match keys.get(provider) {
+                Ok(Some(key)) => Ok(Access::with_key(provider, key)),
+                Ok(None) => Err(work::Stop::NoKey),
+                Err(e) => Err(work::Stop::Error(AiError::BadResponse(e))),
+            };
+        }
+        match codex_home {
+            Some(home) => Ok(Access::Codex {
+                home,
+                model: settings.codex_model(),
+            }),
+            None => Err(work::Stop::Error(AiError::CodexLogin(
+                codex::auth::LoginProblem::Missing,
+            ))),
+        }
+    }
+
+    /// The provider that talks to the network.
+    pub fn connect(&self) -> Result<std::sync::Arc<dyn Provider>, String> {
+        Ok(match self {
+            Access::Key(key) => std::sync::Arc::new(claude::Claude::new(key)?),
+            Access::DeepSeek(key) => std::sync::Arc::new(deepseek::DeepSeek::new(key)?),
+            Access::Codex { home, model } => {
+                std::sync::Arc::new(codex::Codex::new(home.clone(), model)?)
+            }
+        })
+    }
+}
+
 /// The key in the usage table for the month of `now`: Claude counts under
 /// `2026-12` (francs, budget), Codex apart under `codex-2026-12` (requests
-/// only; the subscription costs nothing per request).
+/// only; the subscription costs nothing per request), DeepSeek under
+/// `deepseek-2026-12` (francs; shares the budget with Claude).
 pub fn usage_month(provider: AiProvider, now: i64) -> String {
     let month = work::month_key(now);
     match provider {
         AiProvider::Claude => month,
         AiProvider::Codex => format!("codex-{month}"),
+        AiProvider::DeepSeek => format!("deepseek-{month}"),
     }
 }
 
-/// What `usage` costs with `provider`, in Swiss francs.
-pub fn provider_cost_chf(provider: AiProvider, usage: Usage) -> f64 {
+/// What `usage` costs with `provider` at `now`, in Swiss francs.
+pub fn provider_cost_chf(provider: AiProvider, usage: Usage, now: i64) -> f64 {
     match provider {
         AiProvider::Claude => cost_chf(usage),
         AiProvider::Codex => 0.0,
+        AiProvider::DeepSeek => deepseek::cost_chf(usage, now),
     }
 }
 
@@ -709,16 +766,17 @@ mod tests {
 
     #[test]
     fn schaetzung_und_franken() {
-        assert_eq!(estimate_chf(0), 0.0);
-        // ≈ 280 Artikel der letzten 7 Tage: ≈ 0.13 Fr. (12 Pakete, ≈ 94
+        let estimate = |n| estimate_chf(AiProvider::Claude, n, 0);
+        assert_eq!(estimate(0), 0.0);
+        // ≈ 280 Artikel der letzten 7 Tage: ≈ 0.13 Fr. (28 Pakete, ≈ 94
         // Lesehilfen mit Lesefassung).
-        let week = estimate_chf(280);
+        let week = estimate(280);
         assert!(week > 0.1 && week < 0.2, "{week}");
         // Eine Lesefassung (englisch, ≈ 3000 rein, 2000 raus) ≈ 0.1 Rappen;
         // ≈ 30 am Tag ≈ 1 Fr. im Monat.
-        let one = estimate_chf(3) - estimate_chf(1);
+        let one = estimate(3) - estimate(1);
         assert!(one.abs() < 1e-12, "gleich viele Pakete und Lesehilfen");
-        let reading = estimate_chf(4) - estimate_chf(3);
+        let reading = estimate(4) - estimate(3);
         assert!(reading > 0.0008 && reading < 0.0015, "{reading}");
         assert!(reading * 30.0 * 31.0 < 1.5);
         assert_eq!(francs(0.0), "0.00 Fr.");

@@ -42,6 +42,10 @@ pub enum Kind {
     Candidate,
     /// An HTML page, read only up to `</head>` (at most [`PAGE_MAX_BYTES`]).
     Page,
+    /// The whole page of an article ([`crate::page`]): HTML, at most
+    /// [`ARTICLE_MAX_BYTES`], [`CANDIDATE_TIMEOUT`] (the reader waits),
+    /// never into the local network.
+    Article,
     /// An image: `Content-Type: image/*` without SVG, at most [`MAX_BYTES`].
     Image,
     /// The logo of a site, at most [`MAX_BYTES`]. Servers send icons under
@@ -66,6 +70,9 @@ pub enum Kind {
 
 /// Largest changelog Brisa reads.
 pub const CHANGELOG_MAX_BYTES: u64 = 12 * 1024 * 1024;
+
+/// Largest article page Brisa reads.
+pub const ARTICLE_MAX_BYTES: u64 = 3 * 1024 * 1024;
 
 /// Status pages: short, Brisa asks again soon anyway.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -160,6 +167,7 @@ impl Fetcher {
             kind,
             Kind::Candidate
                 | Kind::Page
+                | Kind::Article
                 | Kind::Image
                 | Kind::Icon
                 | Kind::Status
@@ -185,6 +193,7 @@ impl Fetcher {
                 CANDIDATE_TIMEOUT,
             ),
             Kind::Page => ("text/html, application/xhtml+xml;q=0.9", IMAGE_TIMEOUT),
+            Kind::Article => ("text/html, application/xhtml+xml;q=0.9", CANDIDATE_TIMEOUT),
             Kind::Github => (
                 "text/html, application/json;q=0.9, application/atom+xml;q=0.9",
                 TIMEOUT,
@@ -300,6 +309,7 @@ impl Fetcher {
         };
         let body = match kind {
             Kind::Page => read_head(response, PAGE_MAX_BYTES)?,
+            Kind::Article => read_limited(response, ARTICLE_MAX_BYTES)?,
             Kind::Changelog => {
                 if response
                     .content_length()
@@ -390,8 +400,8 @@ pub fn check_type(kind: Kind, content_type: Option<&str>) -> Result<(), String> 
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     match kind {
         Kind::Feed | Kind::Check | Kind::Candidate | Kind::Status | Kind::Changelog => Ok(()),
-        Kind::Page if ct.is_empty() || ct.contains("html") => Ok(()),
-        Kind::Page => Err(crate::t!("fetch.not_html", kind = ct)),
+        Kind::Page | Kind::Article if ct.is_empty() || ct.contains("html") => Ok(()),
+        Kind::Page | Kind::Article => Err(crate::t!("fetch.not_html", kind = ct)),
         Kind::Github
             if ct.is_empty()
                 || ct.contains("html")

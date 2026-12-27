@@ -132,16 +132,11 @@ fn network_fetch() -> view::FetchFn {
     Arc::new(move |url, kind| fetcher.as_ref().map_err(Clone::clone)?.fetch(url, kind))
 }
 
-/// The real AI provider: Claude Haiku 5.5 with the key from the keyring,
-/// or the ChatGPT subscription through the sign-in of the Codex CLI.
+/// The real AI provider: Claude Haiku 5.5 or DeepSeek Flash with the key
+/// from the keyring, or the ChatGPT subscription through the sign-in of
+/// the Codex CLI.
 fn real_provider() -> view::ProviderFn {
-    use brisa_core::ai::{Access, Provider, claude::Claude, codex::Codex};
-    Arc::new(|access: &Access| match access {
-        Access::Key(key) => Ok(Arc::new(Claude::new(key)?) as Arc<dyn Provider>),
-        Access::Codex { home, model } => {
-            Ok(Arc::new(Codex::new(home.clone(), model)?) as Arc<dyn Provider>)
-        }
-    })
+    Arc::new(brisa_core::ai::Access::connect)
 }
 
 /// Where the key lives and which provider makes the AI's answers.

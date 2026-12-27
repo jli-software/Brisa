@@ -111,16 +111,21 @@ fn usage_of(usage: &Value) -> Usage {
     }
 }
 
+/// The `retry-after` header (seconds), at most an hour.
+pub(super) fn wait_of(retry_after: Option<&str>) -> Option<Duration> {
+    retry_after
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| Duration::from_secs_f64(s.min(3600.0)))
+}
+
 /// An error answer: `{"type": "error", "error": {"type", "message",
 /// "details": {"error_code"}}}`.
 fn error_for(status: u16, retry_after: Option<&str>, body: &[u8]) -> AiError {
     let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let error = &value["error"];
     let code = error["details"]["error_code"].as_str().unwrap_or_default();
-    let retry_after = retry_after
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|s| s.is_finite() && *s >= 0.0)
-        .map(|s| Duration::from_secs_f64(s.min(3600.0)));
+    let retry_after = wait_of(retry_after);
     match status {
         401 => AiError::Unauthorized,
         402 => AiError::NoCredit,
@@ -196,7 +201,7 @@ impl Provider for Claude {
     }
 }
 
-fn network(e: reqwest::Error) -> AiError {
+pub(super) fn network(e: reqwest::Error) -> AiError {
     AiError::Network(if e.is_timeout() {
         crate::t!("fetch.timeout").into()
     } else if e.is_connect() {

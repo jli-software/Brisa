@@ -662,6 +662,7 @@ fn migration_von_schema_15() {
     }
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(crate::db::UNDO_18).unwrap();
         conn.execute_batch(crate::db::UNDO_16).unwrap();
         conn.execute_batch("PRAGMA user_version = 15;").unwrap();
     }

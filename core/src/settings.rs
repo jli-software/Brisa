@@ -46,16 +46,27 @@ pub enum AiProvider {
     /// The ChatGPT subscription through the sign-in of the Codex CLI
     /// (unofficial, may break).
     Codex,
+    /// DeepSeek Flash with its own API key (0.26, paid per request).
+    DeepSeek,
 }
 
 impl AiProvider {
-    pub const ALL: [AiProvider; 2] = [AiProvider::Claude, AiProvider::Codex];
+    pub const ALL: [AiProvider; 3] = [AiProvider::Claude, AiProvider::DeepSeek, AiProvider::Codex];
+    /// Those with an API key: they cost per request and run on every
+    /// device (Android has no Codex sign-in).
+    pub const WITH_KEY: [AiProvider; 2] = [AiProvider::Claude, AiProvider::DeepSeek];
+
+    /// Works with an API key and costs per request.
+    pub fn has_key(self) -> bool {
+        AiProvider::WITH_KEY.contains(&self)
+    }
 
     /// The name in `settings.toml`.
     pub fn key(self) -> &'static str {
         match self {
             AiProvider::Claude => "claude",
             AiProvider::Codex => "codex",
+            AiProvider::DeepSeek => "deepseek",
         }
     }
 
@@ -63,6 +74,7 @@ impl AiProvider {
     pub fn from_key(key: &str) -> Self {
         match key.trim() {
             "codex" => AiProvider::Codex,
+            "deepseek" => AiProvider::DeepSeek,
             _ => AiProvider::Claude,
         }
     }
@@ -72,9 +84,96 @@ impl AiProvider {
         match self {
             AiProvider::Claude => crate::t!("provider.claude"),
             AiProvider::Codex => crate::t!("provider.codex"),
+            AiProvider::DeepSeek => crate::t!("provider.deepseek"),
         }
     }
 }
+
+/// How the AI writes (0.26): its sentences, never the facts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Tone {
+    /// Sober, like a news agency.
+    #[default]
+    Factual,
+    /// Plain words, short sentences, terms explained in passing.
+    Simple,
+    /// Like a colleague telling it.
+    Casual,
+}
+
+impl Tone {
+    pub const ALL: [Tone; 3] = [Tone::Factual, Tone::Simple, Tone::Casual];
+
+    /// The name in `settings.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Tone::Factual => "factual",
+            Tone::Simple => "simple",
+            Tone::Casual => "casual",
+        }
+    }
+
+    /// Unknown or empty: factual.
+    pub fn from_key(key: &str) -> Self {
+        Tone::ALL
+            .into_iter()
+            .find(|t| t.key() == key.trim())
+            .unwrap_or_default()
+    }
+
+    /// Name for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tone::Factual => crate::t!("tone.factual"),
+            Tone::Simple => crate::t!("tone.simple"),
+            Tone::Casual => crate::t!("tone.casual"),
+        }
+    }
+}
+
+/// How much the AI tells about an article (0.26).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Depth {
+    /// The essence; the reading version is condensed.
+    Short,
+    #[default]
+    Normal,
+    /// More sentences, background and terms.
+    Long,
+}
+
+impl Depth {
+    pub const ALL: [Depth; 3] = [Depth::Short, Depth::Normal, Depth::Long];
+
+    /// The name in `settings.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Depth::Short => "short",
+            Depth::Normal => "normal",
+            Depth::Long => "long",
+        }
+    }
+
+    /// Unknown or empty: normal.
+    pub fn from_key(key: &str) -> Self {
+        Depth::ALL
+            .into_iter()
+            .find(|d| d.key() == key.trim())
+            .unwrap_or_default()
+    }
+
+    /// Name for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Depth::Short => crate::t!("depth.short"),
+            Depth::Normal => crate::t!("depth.normal"),
+            Depth::Long => crate::t!("depth.long"),
+        }
+    }
+}
+
+/// Longest „Eigener Wunsch“ (it goes into every request).
+pub const MAX_WISH_CHARS: usize = 300;
 
 /// A model name as `settings.toml` may hold it: letters, digits, `.`, `-`,
 /// `_`, at most 64; anything else is dropped (the default applies).
@@ -680,6 +779,12 @@ pub struct AiSettings {
     pub provider: String,
     /// The Codex model; empty: [`DEFAULT_CODEX_MODEL`]. Per device.
     pub codex_model: String,
+    /// [`Tone::key`]; empty: factual.
+    pub tone: String,
+    /// [`Depth::key`]; empty: normal.
+    pub depth: String,
+    /// „Eigener Wunsch“: how the AI should write, in the user's words.
+    pub wish: String,
 }
 
 impl Default for AiSettings {
@@ -694,6 +799,9 @@ impl Default for AiSettings {
             categories: BTreeMap::new(),
             provider: String::new(),
             codex_model: String::new(),
+            tone: String::new(),
+            depth: String::new(),
+            wish: String::new(),
         }
     }
 }
@@ -709,6 +817,38 @@ impl AiSettings {
             AiProvider::Claude => String::new(),
             other => other.key().to_string(),
         };
+    }
+
+    /// How the AI writes.
+    pub fn tone(&self) -> Tone {
+        Tone::from_key(&self.tone)
+    }
+
+    /// Sets the tone; the default is kept as empty.
+    pub fn set_tone(&mut self, tone: Tone) {
+        self.tone = match tone {
+            Tone::Factual => String::new(),
+            other => other.key().to_string(),
+        };
+    }
+
+    /// How much the AI tells.
+    pub fn depth(&self) -> Depth {
+        Depth::from_key(&self.depth)
+    }
+
+    /// Sets the depth; the default is kept as empty.
+    pub fn set_depth(&mut self, depth: Depth) {
+        self.depth = match depth {
+            Depth::Normal => String::new(),
+            other => other.key().to_string(),
+        };
+    }
+
+    /// Sets „Eigener Wunsch“: one line, at most [`MAX_WISH_CHARS`].
+    pub fn set_wish(&mut self, wish: &str) {
+        let wish = wish.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.wish = wish.chars().take(MAX_WISH_CHARS).collect();
     }
 
     /// The Codex model on this device.
@@ -966,6 +1106,11 @@ pub fn to_toml(settings: &Settings) -> String {
     if !ai.codex_model.is_empty() {
         table.insert("codex_model".into(), ai.codex_model.clone().into());
     }
+    for (key, value) in [("tone", &ai.tone), ("depth", &ai.depth), ("wish", &ai.wish)] {
+        if !value.is_empty() {
+            table.insert(key.into(), value.clone().into());
+        }
+    }
     let mut categories = toml::Table::new();
     for (name, c) in &ai.categories {
         let mut entry = toml::Table::new();
@@ -1123,6 +1268,10 @@ impl Settings {
         ai.set_provider(provider);
         let model = ai.codex_model.clone();
         ai.set_codex_model(&model);
+        ai.set_tone(ai.tone());
+        ai.set_depth(ai.depth());
+        let wish = ai.wish.clone();
+        ai.set_wish(&wish);
         // Through `set_category_all`: defaults and unknown styles drop out,
         // „Worauf achten“ gets its limits.
         let entries: Vec<(String, Style, String, bool)> = ai

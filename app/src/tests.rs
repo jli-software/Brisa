@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use brisa_core::ai::fake::Fake;
-use brisa_core::ai::{JobState, Mark, Rating, Style, TaskKind};
+use brisa_core::ai::{AiProvider, JobState, Mark, Rating, Style, TaskKind};
 use brisa_core::db::{Db, Filter, ImageState};
 use brisa_core::fetch::{Fetched, Kind};
 use brisa_core::images::Cache;
@@ -151,7 +151,9 @@ impl Ai {
         let (fake, codex) = (self.fake.clone(), self.codex.clone());
         Arc::new(move |access: &brisa_core::ai::Access| {
             Ok(match access {
-                brisa_core::ai::Access::Key(_) => fake.clone() as Arc<dyn brisa_core::ai::Provider>,
+                brisa_core::ai::Access::Key(_) | brisa_core::ai::Access::DeepSeek(_) => {
+                    fake.clone() as Arc<dyn brisa_core::ai::Provider>
+                }
                 brisa_core::ai::Access::Codex { .. } => codex.clone(),
             })
         })
@@ -867,7 +869,7 @@ fn einstellungen_oeffnen_und_speichern(cx: &mut TestAppContext) {
     });
     wait_ai(&brisa, cx);
     assert_eq!(
-        ai.keys.get().unwrap().as_deref(),
+        ai.keys.get(AiProvider::Claude).unwrap().as_deref(),
         Some("sk-ant-test-0000000000000000")
     );
     let text = std::fs::read_to_string(dir.path().join("settings.toml")).unwrap();

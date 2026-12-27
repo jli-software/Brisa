@@ -517,7 +517,14 @@ const MIGRATIONS: &[&str] = &[
     // 17 (0.25.2): the logos are kept in a larger size and found more
     // often: each source is asked once more.
     "UPDATE sources SET icon_state = 'pending', icon_checked = NULL;",
+    // 18 (0.26): the page of an article with only a teaser is looked at
+    // once (`crate::page`); the longer text takes the teaser's place.
+    "ALTER TABLE articles ADD COLUMN page_tried INTEGER NOT NULL DEFAULT 0;",
 ];
+
+/// Undoes migration 18 (tests that start from an older database).
+#[cfg(test)]
+pub(crate) const UNDO_18: &str = "ALTER TABLE articles DROP COLUMN page_tried;";
 
 /// Undoes migration 15 (tests that start from an older database).
 #[cfg(test)]
@@ -859,6 +866,9 @@ pub struct AiRow {
     pub ai_style: Option<Style>,
     /// News: ⭐ important.
     pub important: bool,
+    pub source_id: i64,
+    /// Its page was not looked at yet ([`crate::page`]).
+    pub page_open: bool,
 }
 
 /// An unread article for the counters on the left.
@@ -1627,9 +1637,48 @@ impl Db {
         Ok(())
     }
 
+    /// The article if its page is worth a look: only a teaser, a web
+    /// address, not tried yet.
+    pub fn page_job(&self, id: i64) -> rusqlite::Result<Option<crate::page::Job>> {
+        let job = self
+            .conn
+            .query_row(
+                "SELECT id, title, content, link FROM articles
+                  WHERE id = ?1 AND page_tried = 0 AND link IS NOT NULL",
+                [id],
+                |r| {
+                    Ok(crate::page::Job {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        content: r.get(2)?,
+                        link: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(job.filter(|j| {
+            crate::page::is_teaser(&j.content) && crate::links::safe_link(&j.link).is_some()
+        }))
+    }
+
+    /// The page was looked at: its text takes the teaser's place; `None`:
+    /// nothing usable there.
+    pub fn set_page_text(&self, id: i64, text: Option<&str>) -> rusqlite::Result<()> {
+        match text {
+            Some(text) => self.conn.execute(
+                "UPDATE articles SET page_tried = 1, content = ?2 WHERE id = ?1",
+                params![id, text],
+            )?,
+            None => self
+                .conn
+                .execute("UPDATE articles SET page_tried = 1 WHERE id = ?1", [id])?,
+        };
+        Ok(())
+    }
+
     const AI_COLUMNS: &str = "a.id, a.title, a.content, s.title, c.name, s.language, a.published,
          a.read, a.title_de, a.rating, a.overview_state, a.summary_state, a.ai_style,
-         a.importance, sc.name";
+         a.importance, sc.name, a.source_id, a.page_tried = 0 AND a.link IS NOT NULL";
 
     fn ai_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AiRow> {
         Ok(AiRow {
@@ -1648,6 +1697,8 @@ impl Db {
             ai_style: style_of(r.get(12)?),
             important: important_of(r.get(13)?),
             source_category: r.get(14)?,
+            source_id: r.get(15)?,
+            page_open: r.get(16)?,
         })
     }
 

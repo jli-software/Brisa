@@ -486,7 +486,11 @@ fn prio_kommt_auf_dem_anderen_geraet_an() {
 fn kein_schluessel_im_ordner() {
     use crate::secret::{KeyStore as _, MemoryKeyStore};
     let keys = MemoryKeyStore::with("sk-ant-geheim-0000000000000000");
-    assert!(keys.get().unwrap().is_some());
+    assert!(
+        keys.get(crate::settings::AiProvider::Claude)
+            .unwrap()
+            .is_some()
+    );
     let (_tmp, root) = folder();
     let mut a = Device::new("mac", A_SOURCES);
     a.settings.ai.products = vec![s("Exchange")];

@@ -7,7 +7,8 @@ use std::path::Path;
 use brisa_core::ai::{self, AiProvider};
 use brisa_core::db::Db;
 use brisa_core::i18n::{self, Lang};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use brisa_core::secret::KeyStore as _;
+use gpui_kit::{Entity, TestAppContext, VisualTestContext, point, px};
 
 use super::{Ai, Fake, ai_fetch, click, primary, refresh, wait_ai, window_ai, write_settings};
 use crate::view::Brisa;
@@ -125,6 +126,59 @@ fn anbieter_wechseln_in_der_seite_ki(cx: &mut TestAppContext) {
     assert!(text.contains("codex_model"), "{text}");
 }
 
+/// DeepSeek wie Claude: eigener Schlüssel, Franken und Budget; dazu Stil
+/// und Umfang der Aufbereitung.
+#[gpui_kit::test]
+fn deepseek_mit_eigenem_schluessel_und_aufbereitung(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write_settings(dir.path(), "");
+    let ai = Ai::with_key(Fake::inventing());
+    let (brisa, cx) = window_ai(dir.path(), ai_fetch(), &ai, cx);
+    cx.simulate_keystrokes(&primary(","));
+    cx.run_until_parked();
+    click(cx, "settings-tab-ki");
+    click(cx, "settings-provider-deepseek");
+    assert!(cx.debug_bounds("settings-key-status").is_some());
+    let page = cx.debug_bounds("settings").unwrap();
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: page.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-350.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    click(cx, "settings-tone-casual");
+    click(cx, "settings-depth-long");
+    click(cx, "settings-save");
+    wait_ai(&brisa, cx);
+    let text = std::fs::read_to_string(dir.path().join("settings.toml")).unwrap();
+    for wanted in [
+        "provider = \"deepseek\"",
+        "tone = \"casual\"",
+        "depth = \"long\"",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    // Der Schlüssel von Claude gilt hier nicht.
+    let (text, alarm) = status(&brisa, cx);
+    assert!(alarm, "{text}");
+    cx.update(|_, cx| {
+        brisa.update(cx, |b, cx| {
+            assert!(!b.ai.has_key);
+            let settings = b.settings.clone();
+            b.apply_settings(
+                settings,
+                Some("sk-0123456789abcdef0123456789abcdef".into()),
+                cx,
+            )
+            .unwrap();
+            assert!(b.ai.has_key);
+        })
+    });
+    let key = |p| ai.keys.get(p).unwrap();
+    assert!(key(AiProvider::DeepSeek).unwrap().starts_with("sk-0123"));
+    assert!(key(AiProvider::Claude).is_some(), "bleibt daneben");
+}
+
 #[gpui_kit::test]
 fn mit_abo_arbeitet_codex_ohne_budget(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -211,11 +265,9 @@ fn abgelehnte_anmeldung_haelt_an(cx: &mut TestAppContext) {
     refresh(&brisa, cx);
     wait_ai(&brisa, cx);
     let asked = ai.codex.tasks().len();
-    // Ein Schritt: höchstens die zwei Pakete, die gleichzeitig laufen.
-    assert!(
-        (1..=brisa_core::ai::work::PARALLEL).contains(&asked),
-        "{asked}"
-    );
+    // Ein Schritt: höchstens die Pakete, die gleichzeitig laufen.
+    let most = brisa_core::ai::work::parallel(AiProvider::Codex);
+    assert!((1..=most).contains(&asked), "{asked}");
     let (text, alarm) = status(&brisa, cx);
     assert_eq!(text, "KI aus: Codex-Anmeldung prüfen – Einstellungen");
     assert!(alarm);

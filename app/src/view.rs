@@ -399,6 +399,8 @@ pub struct Brisa {
     pub(crate) ai: AiState,
     /// The article just opened: the AI does it first.
     ai_priority: Option<i64>,
+    /// The page of the open article is being fetched.
+    page_task: Option<Task<()>>,
     ai_task: Option<Task<()>>,
     /// Transient errors in a row; decides the pause.
     ai_failures: u32,
@@ -485,7 +487,9 @@ impl Brisa {
         let no_keyring = options.keys.available().err();
         let has_key = match no_keyring {
             Some(_) => false,
-            None => match options.keys.get() {
+            // Codex: looked at below (`refresh_access`).
+            None if !settings.ai.provider().has_key() => false,
+            None => match options.keys.get(settings.ai.provider()) {
                 Ok(key) => key.is_some(),
                 Err(e) => {
                     status = e.into();
@@ -615,6 +619,7 @@ impl Brisa {
                 ..AiState::default()
             },
             ai_priority: None,
+            page_task: None,
             ai_task: None,
             ai_failures: 0,
             ai_retry_task: None,
@@ -873,14 +878,14 @@ impl Brisa {
         }
     }
 
-    /// Whether the chosen provider can work: Claude has a key in the
-    /// keyring, Codex is signed in (`auth.json`, read without network).
+    /// Whether the chosen provider can work: Claude and DeepSeek have a key
+    /// in the keyring, Codex is signed in (`auth.json`, read without network).
     pub(crate) fn refresh_access(&mut self) {
         match self.settings.ai.provider() {
-            AiProvider::Claude => {
+            provider @ (AiProvider::Claude | AiProvider::DeepSeek) => {
                 self.ai.codex_login = None;
                 self.ai.has_key =
-                    self.ai.no_keyring.is_none() && matches!(self.keys.get(), Ok(Some(_)));
+                    self.ai.no_keyring.is_none() && matches!(self.keys.get(provider), Ok(Some(_)));
             }
             AiProvider::Codex => {
                 let state = match &self.codex_home {
@@ -924,6 +929,7 @@ impl Brisa {
         let keys = self.keys.clone();
         let make = self.provider.clone();
         let codex_home = self.codex_home.clone();
+        let fetch = self.fetch.clone();
         cx.notify();
         self.ai_task = Some(cx.spawn(async move |this, cx| {
             let mut provider: Option<Arc<dyn Provider>> = None;
@@ -942,17 +948,20 @@ impl Brisa {
                     provider = None;
                 }
                 made_for = Some(wanted);
-                let (keys, make, given, home) = (
+                let (keys, make, given, home, fetch) = (
                     keys.clone(),
                     make.clone(),
                     provider.clone(),
                     codex_home.clone(),
+                    fetch.clone(),
                 );
                 let path = path.clone();
                 let (made, result) = cx
                     .background_executor()
                     .spawn(async move {
-                        ai_step(&path, given, &*keys, home, &make, &settings, priority)
+                        ai_step(
+                            &path, given, &*keys, home, &make, &fetch, &settings, priority,
+                        )
                     })
                     .await;
                 provider = made;
@@ -1028,6 +1037,36 @@ impl Brisa {
         }
     }
 
+    /// The feed had only a teaser: the whole article from its page first
+    /// (`brisa_core::page`), then the AI. Also without AI.
+    fn load_page(&mut self, cx: &mut Context<Self>) {
+        let (Some(db), Some(current)) = (&self.db, &self.current) else {
+            return;
+        };
+        let id = current.id;
+        if !matches!(db.page_job(id), Ok(Some(_))) {
+            self.ask_ai_for_current(cx);
+            return;
+        }
+        let (path, fetch) = (self.db_path.clone(), self.fetch.clone());
+        let job = cx.background_executor().spawn(async move {
+            let db = Db::open(&path)?;
+            brisa_core::page::fill(&db, &*fetch, id)
+        });
+        self.page_task = Some(cx.spawn(async move |this, cx| {
+            let changed = matches!(job.await, Ok(true));
+            let _ = this.update(cx, |this, cx| {
+                if changed {
+                    this.reload_current_ai();
+                }
+                if this.current.as_ref().is_some_and(|c| c.id == id) {
+                    this.ask_ai_for_current(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     /// The AI should do the open article first (summary on opening).
     fn ask_ai_for_current(&mut self, cx: &mut Context<Self>) {
         let Some(article) = &self.current else {
@@ -1050,7 +1089,7 @@ impl Brisa {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if let Some(key) = &key {
-            self.keys.set(key)?;
+            self.keys.set(settings.ai.provider(), key)?;
         }
         let mut settings = settings;
         // The sync folder is set in its own section, not by this dialog.
@@ -1086,8 +1125,12 @@ impl Brisa {
         Ok(())
     }
 
-    pub(crate) fn remove_key(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        self.keys.delete()?;
+    pub(crate) fn remove_key(
+        &mut self,
+        provider: AiProvider,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.keys.delete(provider)?;
         self.refresh_access();
         self.ai.problem = None;
         cx.notify();
@@ -1149,7 +1192,11 @@ impl Brisa {
             "restyle.question",
             articles,
             days = work::DAYS,
-            cost = ai::francs(ai::estimate_chf(articles))
+            cost = ai::francs(ai::estimate_chf(
+                self.settings.ai.provider(),
+                articles,
+                brisa_core::now()
+            ))
         );
         Some((names, detail))
     }
@@ -1384,7 +1431,7 @@ impl Brisa {
         self.reload_counts();
         self.reveal_cursor();
         self.reader_scroll.set_offset(point(px(0.), px(0.)));
-        self.ask_ai_for_current(cx);
+        self.load_page(cx);
         if let Some(id) = now_read {
             self.sync_read(id, true, cx);
         }
@@ -3546,12 +3593,14 @@ impl Brisa {
 /// One AI step on its own connection (background thread). Makes the
 /// provider (from the key, or the Codex home and model) on the first step
 /// and hands it back for the next.
+#[allow(clippy::too_many_arguments)]
 fn ai_step(
     path: &std::path::Path,
     provider: Option<Arc<dyn Provider>>,
     keys: &dyn KeyStore,
     codex_home: Option<PathBuf>,
     make: &ProviderFn,
+    fetch: &FetchFn,
     settings: &AiSettings,
     priority: Option<i64>,
 ) -> (Option<Arc<dyn Provider>>, Result<work::StepReport, String>) {
@@ -3565,21 +3614,9 @@ fn ai_step(
     let provider = match provider {
         Some(p) => p,
         None => {
-            let access = match settings.provider() {
-                AiProvider::Claude => match keys.get() {
-                    Ok(Some(key)) => Access::Key(key),
-                    Ok(None) => return stopped(Stop::NoKey),
-                    Err(e) => return (None, Err(e)),
-                },
-                AiProvider::Codex => match codex_home {
-                    Some(home) => Access::Codex {
-                        home,
-                        model: settings.codex_model(),
-                    },
-                    None => {
-                        return stopped(Stop::Error(AiError::CodexLogin(LoginProblem::Missing)));
-                    }
-                },
+            let access = match Access::of(settings, keys, codex_home) {
+                Ok(access) => access,
+                Err(stop) => return stopped(stop),
             };
             match make(&access) {
                 Ok(p) => p,
@@ -3589,7 +3626,7 @@ fn ai_step(
     };
     let result = Db::open(path).and_then(|mut db| {
         let now = brisa_core::now();
-        let report = work::step(&db, &*provider, settings, priority, now)?;
+        let report = work::step_with(&db, &*provider, settings, priority, Some(&**fetch), now)?;
         if report.more || report.stop.is_some() {
             return Ok(report);
         }

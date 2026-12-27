@@ -4,14 +4,13 @@
 //!
 //! 1. the article the user just opened (`priority`): overview and reading
 //!    help in one request if it has no overview yet, else its reading help;
-//! 2. the overview: articles of the last 7 days without one, Security
-//!    first, then the newest, in packets of 25 of one style of their
-//!    source („Sicherheit“ first, then „News“), two packets at the same
-//!    time. The AI chooses each article's category from the user's (stage
+//! 2. the overview: articles of the last 7 days without one, what
+//!    „Start“ shows first ([`by_need`]), in packets of one style of their
+//!    source ([`packet`]), several at the same time ([`parallel`]). The AI chooses each article's category from the user's (stage
 //!    20; the source's is a hint and the fallback). A declined packet is
 //!    halved until the single article; a single declined article is
 //!    marked and never asked again;
-//! 3. reading help for 🔴, 🟡 and ⭐ (🔴 first), two at the same time: „Für
+//! 3. reading help for 🔴, 🟡 and ⭐ (🔴 first), several at the same time: „Für
 //!    dich“ or „Kurz gesagt“ (news: with „Technisch erklärt“), „Kurz
 //!    erklärt“ and – unless the article is in the target language – the
 //!    reading version. Cut off in the reading version, the rest is kept and
@@ -21,6 +20,9 @@
 //! style was changed) are left as they are until the user agrees to
 //! prepare them again ([`restyles`], `Db::restyle`) – never silently.
 //!
+//! Before a reading help the whole article is fetched when the feed has
+//! only a teaser ([`crate::page`]; only with a fetcher, [`step_with`]).
+//!
 //! Before each step the monthly budget is checked. Every answer is counted
 //! (tokens and francs per month) – declined and cut-off ones too, they are
 //! billed. The app calls [`step`] again while it reports `more`, and waits
@@ -28,14 +30,29 @@
 
 use super::check::{self, Overview};
 use super::prompt::{self, Input};
-use super::{AiError, Answer, JobState, Provider, Rating, Style, Task, TaskKind, Usage, net};
+use super::{
+    AiError, AiProvider, Answer, JobState, Provider, Rating, Style, Task, TaskKind, Usage, net,
+};
 use crate::db::{AiRow, Db};
+use crate::fetch::FetchFn;
 use crate::settings::AiSettings;
 
-/// Articles per overview request.
-pub const PACKET: usize = 25;
+/// Articles per overview request: small with a key, so the first titles
+/// are there within seconds (the rules are cached and cost next to
+/// nothing); the subscription counts requests, so fewer and larger ones.
+pub fn packet(provider: AiProvider) -> usize {
+    if provider.has_key() { 10 } else { 25 }
+}
+
 /// Requests at the same time.
-pub const PARALLEL: usize = 2;
+pub fn parallel(provider: AiProvider) -> usize {
+    if provider.has_key() { 4 } else { 2 }
+}
+
+/// „Start“ shows articles of the last two days.
+const START_SECS: i64 = 2 * 86_400;
+/// So many of each source come first: „Start“ shows every source.
+const FIRST_PER_SOURCE: usize = 2;
 /// The overview covers this many days.
 pub const DAYS: i64 = 7;
 pub const WINDOW_SECS: i64 = DAYS * 86_400;
@@ -93,7 +110,7 @@ pub fn month_key(now: i64) -> String {
 pub struct Status {
     /// Overviews and automatic reading helps still to do.
     pub open: usize,
-    /// Claude: what this month cost (Codex: 0).
+    /// What this month cost, Claude and DeepSeek together (Codex: 0).
     pub month_cost_chf: f64,
     /// Requests this month with the provider chosen now.
     pub month_requests: u64,
@@ -107,26 +124,40 @@ pub fn status(db: &Db, settings: &AiSettings, now: i64) -> Result<Status, String
         .iter()
         .filter(|r| r.overview == JobState::Pending)
         .count();
-    let summaries = summary_jobs(&rows, settings).len();
+    let summaries = summary_jobs(&rows, settings, false).len();
     let month = db
         .month_usage(&super::usage_month(settings.provider(), now))
         .map_err(fail)?;
     Ok(Status {
         open: overviews + summaries,
-        month_cost_chf: month.cost_chf,
+        month_cost_chf: if settings.provider().has_key() {
+            month_cost_chf(db, now)?
+        } else {
+            0.0
+        },
         month_requests: month.requests,
     })
 }
 
-/// The budget is used up. Only Claude has one: the ChatGPT subscription
+/// What the providers with a key cost together this month, in Swiss francs.
+pub fn month_cost_chf(db: &Db, now: i64) -> Result<f64, String> {
+    let mut sum = 0.0;
+    for provider in super::AiProvider::WITH_KEY {
+        let month = db.month_usage(&super::usage_month(provider, now));
+        sum += month.map_err(fail)?.cost_chf;
+    }
+    Ok(sum)
+}
+
+/// The budget is used up. It holds for what the providers with a key cost
+/// together (Claude and DeepSeek): the ChatGPT subscription
 /// costs nothing per request and stops by its own limit (decided
 /// 11.12.2026: no limit of Brisa's own).
 pub fn budget_used_up(db: &Db, settings: &AiSettings, now: i64) -> Result<bool, String> {
-    if settings.provider() == super::AiProvider::Codex {
+    if !settings.provider().has_key() {
         return Ok(false);
     }
-    let month = db.month_usage(&month_key(now)).map_err(fail)?;
-    Ok(month.cost_chf >= settings.budget_chf)
+    Ok(month_cost_chf(db, now)? >= settings.budget_chf)
 }
 
 fn fail(e: rusqlite::Error) -> String {
@@ -139,6 +170,46 @@ pub fn step(
     provider: &dyn Provider,
     settings: &AiSettings,
     priority: Option<i64>,
+    now: i64,
+) -> Result<StepReport, String> {
+    step_with(db, provider, settings, priority, None, now)
+}
+
+/// The order of the overview: first what „Start“ shows – of the last two
+/// days everything about security and the newest of each source –, then the
+/// rest of these days, then the older ones; in each part „Sicherheit“ first
+/// (whatever the category is called), then the newest (`rows` is newest
+/// first).
+fn by_need<'a>(rows: &'a [AiRow], settings: &AiSettings, now: i64) -> Vec<&'a AiRow> {
+    let mut seen: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    let mut pending: Vec<((u8, bool), &AiRow)> = Vec::new();
+    for row in rows {
+        // Articles that are done count too: their source is on „Start“.
+        let nth = seen.entry(row.source_id).or_default();
+        *nth += 1;
+        if row.overview != JobState::Pending {
+            continue;
+        }
+        let security = settings.style(&row.source_category) == Style::Security;
+        let part = match row.published >= now - START_SECS {
+            true if security || *nth <= FIRST_PER_SOURCE => 0,
+            true => 1,
+            false => 2,
+        };
+        pending.push(((part, !security), row));
+    }
+    pending.sort_by_key(|(rank, _)| *rank);
+    pending.into_iter().map(|(_, row)| row).collect()
+}
+
+/// [`step`] with a fetcher: an article whose feed has only a teaser gets
+/// its whole text before the reading help.
+pub fn step_with(
+    db: &Db,
+    provider: &dyn Provider,
+    settings: &AiSettings,
+    priority: Option<i64>,
+    fetch: Option<&FetchFn<'_>>,
     now: i64,
 ) -> Result<StepReport, String> {
     let mut report = StepReport::default();
@@ -161,6 +232,9 @@ pub fn step(
         choices: &choices,
         now,
     };
+    if let (Some(id), Some(fetch)) = (priority, fetch) {
+        crate::page::fill(db, fetch, id)?;
+    }
     if let Some(id) = priority
         && let Some(row) = db.ai_article(id).map_err(fail)?
         && ctx.priority(&row, &mut report)?
@@ -169,32 +243,27 @@ pub fn step(
         return Ok(report);
     }
     let rows = db.ai_rows(now - WINDOW_SECS).map_err(fail)?;
-    let mut pending: Vec<&AiRow> = rows
-        .iter()
-        .filter(|r| r.overview == JobState::Pending)
-        .collect();
-    // Style „Sicherheit“ of the source first (whatever the category is
-    // called), then the newest (`ai_rows` is newest first). A packet holds
-    // one style of the sources: the fallback when the AI names no known
-    // category.
-    pending.sort_by_key(|r| settings.style(&r.source_category) != Style::Security);
+    let pending = by_need(&rows, settings, now);
+    let (size, threads) = (packet(provider.kind()), parallel(provider.kind()));
     let ask = ctx.ask();
+    // A packet holds one style of the sources: the fallback when the AI
+    // names no known category.
     if !pending.is_empty() {
         let mut packets: Vec<Vec<Input>> = Vec::new();
         for row in pending {
             let input = ctx.overview_input(row);
             let fits = packets
                 .last()
-                .is_some_and(|last| last.len() < PACKET && last[0].style == input.style);
+                .is_some_and(|last| last.len() < size && last[0].style == input.style);
             if fits {
                 packets.last_mut().expect("checked").push(input);
-            } else if packets.len() == PARALLEL {
+            } else if packets.len() == threads {
                 break;
             } else {
                 packets.push(vec![input]);
             }
         }
-        let outcomes = crate::parallel_n(&packets, PARALLEL, |inputs| {
+        let outcomes = crate::parallel_n(&packets, threads, |inputs| {
             let mut out = PacketOutcome::default();
             run_packet(provider, &ask, inputs, &mut out);
             out
@@ -205,10 +274,37 @@ pub fn step(
         report.more = report.stop.is_none();
         return Ok(report);
     }
-    let jobs = summary_jobs(&rows, settings);
+    let jobs = summary_jobs(&rows, settings, fetch.is_some());
     if !jobs.is_empty() {
-        let take: Vec<Input> = jobs.iter().take(PARALLEL).map(|r| ctx.input(r)).collect();
-        let replies = crate::parallel_n(&take, PARALLEL, |input| {
+        let ids: Vec<i64> = jobs.iter().take(threads).map(|r| r.id).collect();
+        if let Some(fetch) = fetch {
+            let mut pages = Vec::new();
+            for id in &ids {
+                pages.extend(db.page_job(*id).map_err(fail)?);
+            }
+            let found = crate::parallel_n(&pages, threads, |job| crate::page::load(fetch, job));
+            for (job, found) in pages.iter().zip(found) {
+                crate::page::save(db, job, found).map_err(fail)?;
+            }
+        }
+        let mut take: Vec<Input> = Vec::new();
+        let mut waits = false;
+        for id in &ids {
+            let Some(row) = db.ai_article(*id).map_err(fail)? else {
+                continue;
+            };
+            if crate::detect::title_only(&row.title, &row.content) {
+                // Still only a title: without network the page is tried
+                // again later, else the article drops out of the jobs.
+                waits |= row.page_open;
+            } else {
+                take.push(ctx.input(&row));
+            }
+        }
+        if take.is_empty() && waits {
+            return Ok(report);
+        }
+        let replies = crate::parallel_n(&take, threads, |input| {
             let task = reading_task(&ask, input, false);
             (
                 input.id,
@@ -240,7 +336,7 @@ pub fn ping(db: &Db, provider: &dyn Provider, now: i64) -> Result<(), AiError> {
     let _ = db.add_usage(
         &super::usage_month(kind, now),
         reply.usage,
-        super::provider_cost_chf(kind, reply.usage),
+        super::provider_cost_chf(kind, reply.usage, now),
     );
     match reply.answer {
         Answer::Text(_) | Answer::Truncated(_) => Ok(()),
@@ -321,12 +417,15 @@ fn reading_task(ask: &Ask<'_>, input: &Input, full: bool) -> Task {
 /// Articles of the window whose reading help comes automatically: overview
 /// done in the style their category has now, none yet; „Sicherheit“ 🔴 or
 /// 🟡 (with the safety net), „News“ ⭐. 🔴 first, then 🟡 and ⭐.
-fn summary_jobs<'a>(rows: &'a [AiRow], settings: &AiSettings) -> Vec<&'a AiRow> {
+///
+/// `pages`: an article that is only a title counts too while its page was
+/// not looked at.
+fn summary_jobs<'a>(rows: &'a [AiRow], settings: &AiSettings, pages: bool) -> Vec<&'a AiRow> {
     let mut jobs: Vec<(u8, &AiRow)> = rows
         .iter()
         .filter(|r| r.overview == JobState::Done && r.summary == JobState::Pending)
         // Only a title: nothing to explain (the reader says so).
-        .filter(|r| !crate::detect::title_only(&r.title, &r.content))
+        .filter(|r| (pages && r.page_open) || !crate::detect::title_only(&r.title, &r.content))
         .filter_map(|r| {
             let style = settings.style(&r.category);
             if r.ai_style != Some(style) {
@@ -484,7 +583,7 @@ impl Ctx<'_> {
             .add_usage(
                 &super::usage_month(kind, self.now),
                 usage,
-                super::provider_cost_chf(kind, usage),
+                super::provider_cost_chf(kind, usage, self.now),
             )
             .map_err(fail)
     }
@@ -734,9 +833,82 @@ mod tests {
     }
 
     #[test]
-    fn pakete_zu_25_security_zuerst_nur_7_tage() {
+    fn kleine_pakete_das_sichtbare_zuerst() {
         let db = db_with(40, 30);
         let fake = Fake::inventing();
+        let report = step(&db, &fake, &settings(), None, NOW).unwrap();
+        assert_eq!((report.requests, report.saved), (4, 40));
+        let tasks = fake.tasks();
+        let sizes: Vec<usize> = tasks.iter().map(|t| t.ids.len()).collect();
+        assert_eq!(sizes, [10; 4]);
+        // Security ganz, dazu die neuesten der anderen Quelle.
+        let done = |category: &str| {
+            let rows = db.ai_rows(0).unwrap();
+            rows.iter()
+                .filter(|r| r.category == category && r.overview == JobState::Done)
+                .count()
+        };
+        assert_eq!((done("Security"), done("KI")), (30, 10));
+        // Reihenfolge: jede Quelle zuerst mit zweien, Älteres zuletzt.
+        let mut db = db_with(3, 0);
+        let old = |n: usize, days: i64| article(n, &format!("Alt {n}"), days * 86_400 + n as i64);
+        db.insert_articles(2, &[old(1, 3)], NOW).unwrap();
+        let rows = db.ai_rows(NOW - WINDOW_SECS).unwrap();
+        let order: Vec<&str> = by_need(&rows, &settings(), NOW)
+            .iter()
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(order, ["Modell 0", "Modell 1", "Modell 2", "Alt 1"]);
+    }
+
+    #[test]
+    fn ganzer_artikel_vor_der_lesehilfe() {
+        use crate::fetch::{Fetched, Kind};
+        let mut db = db_with(0, 0);
+        let mut teaser = article(1, "Exchange: Lücke wird aktiv ausgenutzt", 60);
+        teaser.link = Some("https://sec.example/1".into());
+        teaser.content = "Angreifer nutzen die Lücke in Exchange.".into();
+        db.insert_articles(2, &[teaser], NOW).unwrap();
+        let body = "<p>Angreifer nutzen die Lücke in Exchange aktiv aus, der ganze Artikel \
+                    steht nur auf der Seite.</p>"
+            .repeat(8);
+        let fetch = |_: &str, kind: Kind| {
+            assert_eq!(kind, Kind::Article);
+            Ok(Fetched {
+                body: format!("<html><body><article>{body}</article></body></html>").into_bytes(),
+                ..Fetched::default()
+            })
+        };
+        let fake = Fake::inventing();
+        for _ in 0..3 {
+            step_with(&db, &fake, &settings(), None, Some(&fetch), NOW).unwrap();
+        }
+        let tasks = fake.tasks();
+        assert_eq!(tasks.len(), 2, "Überblick und Lesehilfe");
+        assert!(!tasks[0].user.contains("nur auf der Seite"));
+        assert!(tasks[1].user.contains("nur auf der Seite"));
+    }
+
+    #[test]
+    fn deepseek_und_claude_teilen_das_budget() {
+        let db = db_with(2, 0);
+        let mut s = settings();
+        s.set_provider(AiProvider::DeepSeek);
+        s.budget_chf = 1.0;
+        for provider in AiProvider::WITH_KEY {
+            assert!(!budget_used_up(&db, &s, NOW).unwrap());
+            let month = super::super::usage_month(provider, NOW);
+            db.add_usage(&month, Usage::default(), 0.6).unwrap();
+        }
+        assert!(budget_used_up(&db, &s, NOW).unwrap());
+        s.set_provider(AiProvider::Codex);
+        assert!(!budget_used_up(&db, &s, NOW).unwrap());
+    }
+
+    #[test]
+    fn abo_pakete_zu_25_security_zuerst_nur_7_tage() {
+        let db = db_with(40, 30);
+        let fake = Fake::inventing().as_codex();
         let report = step(&db, &fake, &settings(), None, NOW).unwrap();
         assert!(report.more);
         assert_eq!(report.requests, 2);
@@ -777,9 +949,9 @@ mod tests {
                 .all(|r| r.overview == JobState::Done)
         );
         // Verbrauch gezählt.
-        let month = db.month_usage(&month_key(NOW)).unwrap();
+        let month = super::super::usage_month(AiProvider::Codex, NOW);
+        let month = db.month_usage(&month).unwrap();
         assert_eq!(month.requests as usize, fake.tasks().len());
-        assert!(month.cost_chf > 0.0);
     }
 
     #[test]
@@ -823,7 +995,7 @@ mod tests {
         // Reihenfolge der Anfragen selbst ist daher offen).
         step(&db, &fake, &settings(), None, NOW).unwrap();
         let rows = db.ai_rows(0).unwrap();
-        let jobs: Vec<&str> = summary_jobs(&rows, &settings())
+        let jobs: Vec<&str> = summary_jobs(&rows, &settings(), false)
             .iter()
             .map(|r| r.title.as_str())
             .collect();

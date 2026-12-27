@@ -5,6 +5,9 @@
 //! $env:ANTHROPIC_API_KEY = "sk-ant-…"
 //! cargo run -p brisa-core --example ai_probe -- <brisa.db> [--ping] [--steps N]
 //!
+//! # DeepSeek mit dem Schlüssel aus DEEPSEEK_API_KEY:
+//! cargo run -p brisa-core --example ai_probe -- <brisa.db> --deepseek [--ping]
+//!
 //! # ChatGPT-Abo über die Anmeldung von Codex (`codex login`), ohne Schlüssel:
 //! cargo run -p brisa-core --example ai_probe -- <brisa.db> --codex [--model gpt-6-luna] [--ping]
 //! ```
@@ -19,10 +22,14 @@
 //! (`settings.toml`) come from the folder of the database. The key is read
 //! from the environment only and never printed.
 
+use brisa_core::settings::AiProvider;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().filter(|a| !a.starts_with("--")) else {
-        eprintln!("Aufruf: ai_probe <brisa.db> [--codex [--model M]] [--ping] [--steps N]");
+        eprintln!(
+            "Aufruf: ai_probe <brisa.db> [--deepseek | --codex [--model M]] [--ping] [--steps N]"
+        );
         std::process::exit(2);
     };
     let path = std::path::PathBuf::from(path);
@@ -45,12 +52,22 @@ fn main() {
         println!("Anbieter: ChatGPT-Abo (Codex), Modell {model}");
         Box::new(brisa_core::ai::codex::Codex::new(home, &model).expect("HTTP-Client"))
     } else {
-        let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
-        if let Err(e) = brisa_core::secret::check_key(&key) {
-            eprintln!("ANTHROPIC_API_KEY: {e}");
+        let deepseek = args.iter().any(|a| a == "--deepseek");
+        let (kind, name) = if deepseek {
+            (AiProvider::DeepSeek, "DEEPSEEK_API_KEY")
+        } else {
+            (AiProvider::Claude, "ANTHROPIC_API_KEY")
+        };
+        let key = std::env::var(name).unwrap_or_default();
+        if let Err(e) = brisa_core::secret::check_key(kind, &key) {
+            eprintln!("{name}: {e}");
             std::process::exit(2);
         }
-        Box::new(brisa_core::ai::claude::Claude::new(&key).expect("HTTP-Client"))
+        if deepseek {
+            Box::new(brisa_core::ai::deepseek::DeepSeek::new(&key).expect("HTTP-Client"))
+        } else {
+            Box::new(brisa_core::ai::claude::Claude::new(&key).expect("HTTP-Client"))
+        }
     };
     let steps: usize = value("--steps").and_then(|n| n.parse().ok()).unwrap_or(30);
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
